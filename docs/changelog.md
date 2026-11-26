@@ -87,6 +87,15 @@ collapsed. -->
 
     ### Added
 
+    - **Inkling-2-Mini example:** `examples/inkling/inkling_chat.cpp` chats
+      with Thinking Machines' 26B-parameter mixture of experts in the terminal,
+      and `examples/inkling/chat/server.py` serves a chat page around it. The
+      model's 20 GB of NVFP4 and MXFP8 experts run from the mapped file, and
+      `--gpu-layers BEGIN:END` places a range of layers on a GPU. On a Ryzen 7
+      7800X3D it decodes 4.4 positions per second on the CPU alone and 14.3
+      with layers 4 to 17 and the output head on an RTX 5070, at context 4096.
+      Its logits match transformers 5.24's within 6e-6 of the largest logit on
+      a 25-token prompt. See [examples](api.md#examples).
     - **e2m1, e4m3 and e8m0 inputs:** `packed()` keeps the element and scale
       formats NVFP4 and MXFP8 weights are built from: `StorageType::E2M1`, 4-bit
       floats two to a byte in NVFP4's order, `E4M3`, PyTorch's
@@ -260,6 +269,36 @@ collapsed. -->
 
     ### Performance
 
+    - A reduction reads the rows a gather picks straight from the table when it
+      is the gather's only reader, as in `sum(gather(table, ids) * x, {2})`,
+      instead of a stage storing the rows as float32 first. A mixture of
+      experts' mat-vec over 8 of 128 NVFP4 matrices of `[2304, 2304]` takes
+      0.91 ms on a Ryzen 7 7800X3D against 5.71 ms, and 0.159 ms on an RTX 5070
+      against 0.733 ms; a stored gather, such as one with two readers, is
+      unchanged. See [gathered rows](performance.md#gathered-rows).
+    - C split sums vectorize at the full register width. clang's SLP vectorizer
+      started at the pairwise additions that combine a sum's partial sums and
+      ran the whole loop two floats wide; the JIT now compiles C with
+      `-mllvm -slp-vectorize-hor=false`, and `intellect_e4m3` decodes without a
+      branch, so 8 partial sums take a `ymm` and 16 a `zmm`. On a Ryzen 7
+      7800X3D, one thread, row sums of 16 to 4,096 terms took 0.57 to 0.88 of
+      their time, and SmolLM2-360M's CPU decode went from 52 to 54.5 tokens per
+      second. Results keep their bits. See
+      [the vectorizer and the partial sums](performance.md#the-vectorizer-and-the-partial-sums).
+    - A resident `jit()` function updates a tensor in place when its new value
+      is a `scatter` or `scatter_add` into it, as a decode step's key and value
+      caches are: the tensor has one buffer instead of two, and the scatter
+      writes only the rows its ids name. On a Ryzen 7 7800X3D a step that
+      writes one row into each of 16 caches of `[8, 4096, 128]` takes 0.013 ms
+      instead of 12.4 ms and holds 256 MiB less, and a decode of
+      SmolLM2-360M's shape at context 512 runs at 59.9 tokens per second
+      instead of 52.5. C and WebGPU programs do this by default. CUDA and
+      Nerve programs do it when `FunctionOptions::in_place_states` asks: they
+      then hold 256 MiB less of an RTX 5070's memory for those caches, but
+      there a copy costs about a launch and leaves the cache where the
+      attention reads it fastest, and the same decode ran at 312 tokens per
+      second in place against 347. Results keep their bits. See
+      [states updated in place](api.md#states-updated-in-place). ([#332](https://github.com/KrispWaffle/intellect/pull/332))
     - `nn::load` maps the checkpoint file on Linux and macOS instead of reading
       it, as llama.cpp does, and a CUDA, Nerve or WebGPU kernel or program that
       keeps its copy of a mapped tensor asks the OS to take the tensor's host

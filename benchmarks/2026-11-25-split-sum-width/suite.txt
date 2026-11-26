@@ -1,0 +1,36 @@
+== base-1: anja, Release, 7fb5f74 Merge pull request #329 from KrispWaffle/fix/viz-relay-log-wait
+cpu   compile.transformer-step             0.6816 s        new
+cpu   kernels.matmul-1024                   326.5 GFLOP/s  new
+cpu   kernels.sum-8192x8192-axis1           88.79 GB/s     new
+cpu   kernels.attention-1024x8              12.27 ms       new
+cpu   llm.gpt2-124m-decode                  17.26 tok/s    new
+cpu   llm.smollm2-360m-decode               52.02 tok/s    new
+cpu   training.mnist-step                    0.37 ms       new
+cpu   training.transformer-step            0.4237 ms       new
+== new-1: anja, Release, 0900ee9 perf(cpu): split sums vectorize at full width (#196)
+cpu   compile.transformer-step             0.6767 s          -0.7%  better (was 0.6816, 7fb5f74)
+cpu   kernels.matmul-1024                   334.6 GFLOP/s    +2.5%  better (was 326.5, 7fb5f74)
+cpu   kernels.sum-8192x8192-axis1            88.2 GB/s       -0.7%  worse  (was 88.79, 7fb5f74)
+cpu   kernels.attention-1024x8              13.08 ms         +6.6%  worse  (was 12.27, 7fb5f74)
+cpu   llm.gpt2-124m-decode                  17.34 tok/s      +0.4%  better (was 17.26, 7fb5f74)
+cpu   llm.smollm2-360m-decode               54.47 tok/s      +4.7%  better (was 52.02, 7fb5f74)
+cpu   training.mnist-step                   0.376 ms         +1.6%  worse  (was 0.37, 7fb5f74)
+cpu   training.transformer-step            0.3788 ms        -10.6%  better (was 0.4237, 7fb5f74)
+== base-2: anja, Release, 7fb5f74 Merge pull request #329 from KrispWaffle/fix/viz-relay-log-wait
+cpu   compile.transformer-step             0.6732 s          -0.5%  noise  (was 0.6767, 0900ee9, noise 1.2%)
+cpu   kernels.matmul-1024                   339.7 GFLOP/s    +1.5%  noise  (was 334.6, 0900ee9, noise 4.0%)
+cpu   kernels.sum-8192x8192-axis1           89.14 GB/s       +1.1%  better (was 88.2, 0900ee9, noise 0.4%)
+cpu   kernels.attention-1024x8              13.09 ms         +0.1%  noise  (was 13.08, 0900ee9, noise 6.7%)
+cpu   llm.gpt2-124m-decode                  17.32 tok/s      -0.1%  noise  (was 17.34, 0900ee9, noise 0.3%)
+cpu   llm.smollm2-360m-decode               51.03 tok/s      -6.3%  worse  (was 54.47, 0900ee9, noise 1.9%)
+cpu   training.mnist-step                  0.3961 ms         +5.4%  noise  (was 0.376, 0900ee9, noise 7.1%)
+cpu   training.transformer-step            0.4034 ms         +6.5%  worse  (was 0.3788, 0900ee9, noise 5.0%)
+== new-2: anja, Release, 0900ee9 perf(cpu): split sums vectorize at full width (#196)
+cpu   compile.transformer-step             0.6931 s          +2.9%  worse  (was 0.6732, 7fb5f74, noise 2.4%)
+cpu   kernels.matmul-1024                   335.7 GFLOP/s    -1.2%  noise  (was 339.7, 7fb5f74, noise 4.0%)
+cpu   kernels.sum-8192x8192-axis1           89.14 GB/s       -0.0%  noise  (was 89.14, 7fb5f74, noise 1.1%)
+cpu   kernels.attention-1024x8              12.21 ms         -6.7%  better (was 13.09, 7fb5f74, noise 7.0%)
+cpu   llm.gpt2-124m-decode                  17.18 tok/s      -0.8%  noise  (was 17.32, 7fb5f74, noise 0.9%)
+cpu   llm.smollm2-360m-decode               54.47 tok/s      +6.7%  better (was 51.03, 7fb5f74, noise 1.9%)
+cpu   training.mnist-step                  0.3762 ms         -5.0%  noise  (was 0.3961, 7fb5f74, noise 7.1%)
+cpu   training.transformer-step            0.3894 ms         -3.5%  noise  (was 0.4034, 7fb5f74, noise 5.0%)

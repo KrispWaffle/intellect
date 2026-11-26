@@ -83,7 +83,8 @@ std::vector<size_t> cpu_stage_outputs(const std::vector<BufferBinding> &bindings
 // CUDA source qualifies input pointers const and __restrict__, and C stage
 // functions qualify their pointers restrict unless they call powf.
 // Callers allocate byte_size bytes per scratch/output buffer; initialization
-// is unnecessary. These buffers must not overlap each other or any input.
+// is unnecessary, except that the output of a ScatterInPlace stage must hold
+// its table. These buffers must not overlap each other or any input.
 // Inputs are read-only and may alias each other.
 struct GeneratedKernel {
   std::string source;

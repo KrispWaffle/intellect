@@ -221,7 +221,9 @@ int main() {
 
 - Each value of the program has its own GPU buffer, except that values the
   program no longer needs share buffers, as on CUDA. A resident program
-  keeps two buffers per state tensor and swaps them after each call. The swap
+  keeps two buffers per state tensor and swaps them after each call, or one
+  buffer for a state it is asked to
+  [update in place](api.md#states-updated-in-place). The swap
   rewrites those buffers' addresses in the stages that read or write them and
   asks the GPU to drop what it cached of them, in the same submission.
 - A call uploads its inputs, and a captured tensor only when its `version`

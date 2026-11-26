@@ -62,7 +62,8 @@ modes are:
   scalar except [CPU](#cpu-scatters) and most [CUDA](#cuda-scatters) scatters,
   whose results match the scalar form bit for bit. Its only fusion is the
   [reduction prologue](#reduction-prologues): a
-  reduction evaluates its single-consumer elementwise input in its own loop.
+  reduction evaluates its single-consumer elementwise input in its own loop,
+  and reads the [rows a gather picks](#gathered-rows) from the table there.
   It is the reference `Default` is compared with.
 - `Default`, the default: fuses [matmul epilogues](#matmul-epilogues) such as
   `relu(matmul + bias)`, single-consumer elementwise reduction inputs, and
@@ -190,6 +191,7 @@ why a stage has its schedule:
 | `CUDA walk by id position` | a CUDA scatter or gather's table gradient on a tall table of narrow rows that the [walk's rule](#cuda-walks) takes, in every mode |
 | `CUDA scatter by table row` | another CUDA [scatter](#cuda-scatters) or gather's table gradient whose rows pass the threshold, in every mode |
 | `scalar scatter: rows below the CUDA scatter threshold` | another CUDA scatter with rows of 1, or of 2 to 7 with width x ids below 256 |
+| `in-place scatter of a resident state` | a scatter into a resident `jit()` tensor that its program [updates in place](#in-place-scatters): on C and WebGPU, and on CUDA when asked |
 | `scalar backend` | assembly |
 | `vector matmul uses scalar promotion` | a rank-1 operand |
 | `empty output or zero K` | nothing to tile |
@@ -334,14 +336,15 @@ transformation:
   operation's loops: the renderer writes the block for whatever the group
   holds, and its sums fold as a `Group` of the block's threads does. It
   stays a kind by decision.
-- `CpuScatter`, `CudaWalk` and `CudaScatter`, the [CPU](#cpu-scatters)
-  scatter, the [CUDA walk](#cuda-walks) and the [CUDA](#cuda-scatters)
+- `CpuScatter`, `CudaWalk`, `CudaScatter` and `ScatterInPlace`, the
+  [CPU](#cpu-scatters) scatter, the [CUDA walk](#cuda-walks), the
+  [CUDA](#cuda-scatters) scatter and the [in-place](#in-place-scatters)
   scatter. A scatter iterates over id positions by parts of the table, not
   over a loop nest of its outputs, so the loop model is not extended to
-  express it. They stay separate lowerings by decision. The CPU scatter and
-  the CUDA walk are IR instructions. The CUDA scatter is a kernel the
-  renderer writes, because the IR has no instruction for its
-  [warp vote](#cuda-scatters).
+  express it. They stay separate lowerings by decision. The CPU scatter,
+  the CUDA walk and the in-place scatter are IR instructions. The CUDA
+  scatter is a kernel the renderer writes, because the IR has no instruction
+  for its [warp vote](#cuda-scatters).
 - `WgslAttention`, a WebGPU [fused attention](webgpu.md#attention). Like a row
   group, it fuses two matmuls and two reductions with their consumers in one
   stage, and the renderer writes an online softmax for it. It stays a kind by
@@ -906,6 +909,60 @@ stores the permute: at `x` [1,64,8,8] and `w` [64,64,3,3] that is 4,096 floats
 instead of 2,359,296 products, and at `x` [8,256,64,64] and `w` [256,256,3,3],
 whose 18,138,267,648 products no buffer holds, planning no longer throws. A
 reduction these rules accept keeps its plan.
+
+### Gathered rows
+
+A gather that a fused producer reads once is not stored either. The
+reduction's loop reads the id, checks it as the gather does and loads the
+table element, so `sum(gather(table, ids) * x, {2})` is one stage that reads
+`table`, `ids` and `x`, and a table of narrow codes is decoded where it is
+read. The rule, in every mode and on every backend:
+
+- the gather has one reader, and every value between it and the reduction has
+  one reader too, so the rows are read by this loop alone. `reshape`, `expand`
+  and the other movements may sit in between, as in
+  [`dequantize`](operations.md#quantized-weights) of gathered codes and
+  scales, which is two such gathers;
+- the gather may also be the reduction's operand itself, as in
+  `sum(gather(table, ids), {1})`;
+- its table and ids stay what a stored gather reads: inputs, or values with
+  stages of their own;
+- a stage that evaluates a [CUDA row group](#cuda-row-groups) reads stored
+  gathers only, so cross entropy's label check keeps its stage there;
+- a value the operand reads that is another stage's, such as a matmul's
+  epilogue, reads stored gathers too.
+
+A gather with two readers, one read by an elementwise stage, a matmul, another
+gather or a scatter, and a returned one are stored as before. Fusing by itself
+changes no sum's order: under one schedule the stage gives the stored plan's
+bits. The schedule can differ on CUDA under `Default`, as for any fused
+producer. A sum over stored rows may take a
+[reduction tile](#the-tile-against-the-tree), which adds in the sequential
+order. A sum that reads its gather takes a [tree](#cuda-tree-reductions) from
+32 terms and the scalar loop below that, so `sum(gather(table, ids), {1})` of
+4,096 rows of 32 may round differently than it did as two stages. It ran in
+0.80 to 0.96 of their time at five shapes on an RTX 5070
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-gather-load)).
+
+A mixture of experts' mat-vec,
+`sum(dequantize(gather(q, ids), gather(scales, ids), nullptr, 16) * x, {2})`
+for 8 of 128 experts of `[2304, 2304]`, wrote the picked rows as 170 MB of
+float32 and read them back; fused, it reads 21 MB of NVFP4 codes. On a Ryzen 7
+7800X3D with 16 threads and an RTX 5070, release builds, three processes a
+side taking turns, a call took:
+
+| Table | CPU, stored | CPU, fused | CUDA, stored | CUDA, fused |
+|---|---|---|---|---|
+| NVFP4 (e2m1 codes, e4m3 scales) | 5.71 ms | 0.91 ms | 0.733 ms | 0.159 ms |
+| MXFP8 (e4m3 values, e8m0 scales) | 5.77 ms | 0.77 ms | 0.725 ms | 0.115 ms |
+| bf16 | 6.30 ms | 1.38 ms | 0.735 ms | 0.162 ms |
+| float32 | 8.00 ms | 2.74 ms | 0.836 ms | 0.294 ms |
+
+The CPU's gain depends on the split sum taking
+[a whole register](#the-vectorizer-and-the-partial-sums): before that, the
+fused NVFP4 loop decoded one code at a time and ran no faster than the copy
+it replaced
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-gather-load)).
 
 ## Reduction epilogues
 
@@ -1668,6 +1725,41 @@ the former rule is LLVM's 16-term sum, 2% slower, which had run within 2% of 8
 partials sequentially
 ([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/split-sums)).
 
+### The vectorizer and the partial sums
+
+A split sum's partial sums are scalars in the generated C, and clang's SLP
+vectorizer packs them into vector registers. Where it starts decides how wide.
+With its horizontal reductions on, it started at the pairwise additions that
+combine the partial sums after the loop, paired the last two, and followed
+them back into the loop: the whole loop ran two floats wide, 16 partial sums
+in eight registers. The JIT therefore compiles C with
+`-mllvm -slp-vectorize-hor=false`, and the vectorizer starts at the partial
+sums and takes all of them in one register, 8 in a `ymm` and 16 in a `zmm`.
+Each lane still adds the terms it added before, so the bits are the same.
+
+A term that decodes a narrow code must stay free of branches for this:
+`intellect_e4m3`'s `if` for subnormals, inlined once per partial sum, cut the
+loop body into blocks the vectorizer does not cross, and it picks with a
+select now.
+
+On a Ryzen 7 7800X3D, one thread, clang 21.1.8, three passes of the sweep
+above before and after, row sums took 0.69 to 0.88 of their time in 8 partial
+sums (16 to 96 terms) and 0.57 to 0.78 in 16 (128 to 4,096 terms). LLVM IR
+kernels, which keep the baseline ISA and take no such flag, took 0.98 to 1.03
+of theirs. On 16 threads SmolLM2-360M's decode went from 52.0 and 51.0 to 54.5
+tokens per second in both runs, and an 8192-term row sum, which runs at memory
+speed, did not change. One generated NVFP4 kernel, e2m1 codes times e4m3
+scales times `x` over `[8, 2304, 2304]` on one core, took 51.6 ms before,
+30.5 ms with the select alone, 51.3 ms with the flag alone and 6.8 ms with
+both. With every partial sum in one register, 32 partial sums became the
+fastest count from 64 terms on this CPU, where 16 were; the rule above is
+unchanged until the i7-12700, which has no 512-bit registers, is swept again
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-split-sum-width)).
+
+C that `intellect emit` or `intellect export` writes gets these registers only
+from a compiler given the same flag; clang without it, and GCC, compile the
+same results more slowly.
+
 ## CPU output lanes
 
 A sum of products often has a factor that is the same for every output along
@@ -1857,7 +1949,8 @@ no larger than the last k times B, and the stage may have no Local loops, so
 one thread copies and rewrites each iteration's elements. The C runtime can
 therefore split iterations across [threads](#cpu-threads). An axis-0 scatter still runs on one thread, because
 it has one slice. A scatter of a few rows into a large table copies the table
-on one thread, where the scalar form split its work across threads. CUDA
+on one thread, where the scalar form split its work across threads, unless
+the table is a resident state, whose scatter runs [in place](#in-place-scatters). CUDA
 runs a [CUDA scatter](#cuda-scatters) instead. WebGPU keeps the scalar form,
 one thread per table element. Both reject `CpuScatter`. Forcing `Scalar` on a
 C, LLVM or assembly plan gives the per-element form back.
@@ -2054,6 +2147,103 @@ expressions. The kernels and every row are in
 
 The method and every row are in
 [`benchmarks/2026-11-18-cuda-scatter-narrow`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-cuda-scatter-narrow).
+
+## In-place scatters
+
+`ScatterInPlace` (`scatter_in_place`) is the schedule of a scatter whose
+destination already holds its table. No rule of `Default` or `Baseline` picks
+it. A resident `jit()` function gives it to the stage that scatters into a
+tensor it [updates in place](api.md#states-updated-in-place), with the reason
+`in-place scatter of a resident state`, after planning and after the
+[compile search](#searching-every-compile). The stage's plan binds its ids,
+its values and its destination, and no table. It is emitted from its
+linearized stage on C, CUDA and WebGPU, and Nerve runs the CUDA stage.
+
+**Each iteration** visits the id positions in ascending order. Each position
+takes the row that an id in range truncates to, as `gather` does, and
+rewrites that row's elements with `element + value` (or `value` for
+`scatter`) when the id names the row exactly, and with their own bits
+otherwise, so an id that names no row rewrites row 0's bits. It copies
+nothing. Every element gets the scalar form's updates in its order, starting
+from the bits the tensor held, so the results match the copying scatters bit
+for bit.
+
+**Layout.** The stage sees the table as S slices of R rows of D elements, as
+the [walk](#cuda-walks) does.
+
+- On C an iteration owns one slice, as a [CPU scatter](#cpu-scatters)'s does,
+  and an inner loop rewrites a named row's D elements. Slices may run on
+  different [threads](#cpu-threads).
+- On CUDA and WebGPU a thread owns one column of one slice's rows: S * D
+  threads, each of which visits every id position once. No two threads share
+  an element, so repeated ids keep their order without a conflict. The ballot
+  kernel holds a row's chunk in registers, which is the copy this stage
+  avoids, and a walk thread's rows in every slice would make it visit each
+  position S times.
+
+For N ids the stage updates N * S * D elements. The copying scatters also
+write the table's S * R * D.
+
+**Selection rule.** A C or WebGPU program, and a CUDA or Nerve program whose
+function sets `in_place_states`, makes a scatter in place when the scatter is the
+new value of a float32 state tensor it owns, nothing that runs after the
+stage reads the old value, neither value is a result, the scatter's values
+and ids are not the tensor itself, and N is 1 to R. With more id positions
+than rows an iteration would take more steps than the copy moves elements in
+its column, so those scatters keep the copy
+([the rule in the API's terms](api.md#states-updated-in-place)).
+
+**Checks.** The IR verifier proves that an iteration reads and rewrites only
+its own elements. The stage's descriptor gives a stride for each of its loops
+and the stride between one iteration's elements; together they must cover the
+destination once, and every load and store of the destination must be the
+iteration's first element plus a multiple of that last stride, within its
+count. The stage may store nothing else and takes no Local loops, and on
+WebGPU no workgroup tile, which would hold what a buffer held when the
+workgroup began. `validate_plan` accepts the schedule only on C, CUDA and
+WGSL, as its plan's one stage, for an unfused scatter of at least one id into
+a float32 ARRAY that the plan binds no buffer for. `validate_program`
+requires the stage to name the external value it updates, no later stage to
+read that value, and neither it nor the stage's output to be a result. Each
+executor requires the two to be a state swap and gives them one buffer.
+
+**Measurements.** On a Ryzen 7 7800X3D and an RTX 5070 (clang 21.1.8 as the
+JIT compiler), a resident step writes one row into each of 16 caches of
+`[8, 4096, 128]`, 16.8 MB each. Without the attention its output only reads
+the written rows back; with it each pair of caches is a layer's keys and
+values, which an attention of one query row reads whole. Medians of 50 calls
+after 5 warm-ups, with the copy and in place:
+
+| Device | Scatters only | With the attention | Memory held |
+|---|---|---|---|
+| CPU | 12.42 to 0.013 ms | 21.5 to 9.6 ms | 807 to 551 MB of host memory at its peak |
+| CUDA | 0.926 to 0.077 ms | 2.09 to 2.29 ms | 676 to 420 MiB of GPU memory |
+| Nerve | 0.903 to 0.049 ms | 2.06 to 2.26 ms | 677 to 421 MiB |
+| WebGPU | 1.856 to 0.162 ms | 3.29 to 2.57 ms | 530 to 274 MiB |
+
+In place, each device holds 256 MiB less, the 16 second buffers. The step
+with the attention got slower on CUDA and Nerve: its 16 scatters went from
+0.605 to 0.061 ms, and the 8 matmuls of the attention's weights with the
+value cache from 0.827 to 1.567 ms. Each of that matmul's threads adds 4,096
+terms in order, one load after the other, and the copy had left the cache in
+the GPU's own cache just before. A decode of SmolLM2-360M's shape at context
+512, whose 64 caches hold 0.66 MB each, shows the same on a whole model:
+
+| Device | Tokens per second with the copy | In place |
+|---|---|---|
+| CPU | 52.5 | 59.9 |
+| CUDA | 347 | 312 |
+| Nerve | 342 | 307 |
+| WebGPU | 200 | 193 |
+
+On CUDA its 64 scatters take 0.277 ms a token either way, about a launch
+each, and its value matmuls go from 0.400 to 0.795 ms. So CUDA and Nerve keep
+the copy unless `in_place_states` asks, and C and WebGPU update in place:
+WebGPU's copy is two copies, one in the stage and one after the run, and its
+decode stayed within the noise of its runs, whose workload without state
+moved from 129 to 120 tokens per second. The decode rows are one pass: the
+machine was busy during the second. The method and every row are in
+[`benchmarks/2026-11-25-inplace-state-scatter`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-inplace-state-scatter).
 
 ## CPU threads
 
@@ -2574,8 +2764,10 @@ moves: a CUDA row group moves to its other thread counts (32, 64, 128, 256),
 and an unfused scatter among the scalar stage and its lowerings: the
 [CPU scatter](#cpu-scatters) off CUDA; on CUDA the
 [ballot kernel](#cuda-scatters) and the [walk](#cuda-walks). An
-elementwise stage, a gather, and a stage with an empty output or domain have
-no move. Assembly lowers no transformation, so its stages have only the
+elementwise stage, a gather, an [in-place scatter](#in-place-scatters) and a
+stage with an empty output or domain have no move. The search times each
+stage as a kernel with an output of its own, so a function searches a
+scatter into a state as the copying scatter and makes it in place afterwards. Assembly lowers no transformation, so its stages have only the
 scatter's move, and WGSL stages have none: a WGSL kernel comes back
 unchanged.
 

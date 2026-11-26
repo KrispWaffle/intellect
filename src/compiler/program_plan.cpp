@@ -3,6 +3,7 @@
 #include "compiler/schedule_internal.hpp"
 #include "render/cstyle.hpp"
 #include "viz/trace.hpp"
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -199,7 +200,8 @@ ProgramPlan kernel_program(const KernelPlan &kernel, const GenerateOptions &opti
 }
 
 void validate_program(const ProgramPlan &plan) {
-  std::vector<bool> available(plan.values.size(), false);
+  std::vector<bool> available(plan.values.size(), false), updated(plan.values.size(), false),
+      held(plan.values.size(), false);
   std::unordered_set<const Tensor *> inputs;
   for (ValueId id = 0; id < plan.values.size(); ++id) {
     const auto &value = plan.values[id];
@@ -226,6 +228,19 @@ void validate_program(const ProgramPlan &plan) {
     if (kernel.bindings.size() != kernel.plan.buffer_specs.size() ||
         stage.binding_values.size() != kernel.bindings.size())
       invalid("stage binding coverage is incomplete");
+    const bool in_place = std::any_of(kernel.plan.stages.begin(), kernel.plan.stages.end(), [](const StagePlan &s) {
+      return s.schedule.kind == ScheduleKind::ScatterInPlace;
+    });
+    if (in_place != (stage.updates != no_value))
+      invalid("exactly an in-place scatter stage updates an external value");
+    if (in_place) {
+      const ValueId state = stage.updates;
+      const auto &table = kernel.plan.stages[0].compute->src[2];
+      if (state >= plan.values.size() || !plan.values[state].input || updated[state] ||
+          plan.values[state].input != table->tensor || plan.values[state].shape != table->shape)
+        invalid("in-place stage does not scatter into its own external value");
+      updated[state] = true;
+    }
     ValueId destination = no_value;
     for (size_t argument = 0; argument < kernel.bindings.size(); ++argument) {
       const auto &binding = kernel.bindings[argument];
@@ -248,6 +263,8 @@ void validate_program(const ProgramPlan &plan) {
           invalid("stage input lost its ordinary ARRAY binding");
         if (!available[id])
           invalid("stage reads a value before its producer");
+        if (updated[id])
+          invalid("stage reads an external value that a stage updated in place");
         if (plan.values[id].input && plan.values[id].input != binding.input)
           invalid("stage input maps to a different external ARRAY");
       } else if (binding.role == BufferRole::Output) {
@@ -261,13 +278,90 @@ void validate_program(const ProgramPlan &plan) {
     if (destination == no_value)
       invalid("stage has no global output");
     available[destination] = true;
+    held[destination] = in_place;
   }
-  for (ValueId id : plan.results)
+  for (ValueId id : plan.results) {
     if (id >= available.size() || !available[id])
       invalid("result has no available value");
+    if (updated[id] || held[id])
+      invalid("result is a value that a stage updates in place");
+  }
   for (bool ready : available)
     if (!ready)
       invalid("global value has no producer");
+}
+
+void scatter_states_in_place(ProgramPlan &plan,
+                             std::span<const std::pair<ValueId, ValueId>> states) {
+  auto reads = [](const IOpPtr &from, const Tensor *tensor) {
+    std::unordered_set<const IOp *> seen;
+    std::vector<const IOp *> pending{from.get()};
+    while (!pending.empty()) {
+      const IOp *node = pending.back();
+      pending.pop_back();
+      if (!seen.insert(node).second)
+        continue;
+      if (node->op == Op::ARRAY && node->tensor.get() == tensor)
+        return true;
+      for (const auto &source : node->src)
+        pending.push_back(source.get());
+    }
+    return false;
+  };
+  auto is_result = [&](ValueId id) {
+    return std::find(plan.results.begin(), plan.results.end(), id) != plan.results.end();
+  };
+  for (auto [state, next] : states) {
+    if (state >= plan.values.size() || next >= plan.values.size() || is_result(state) || is_result(next))
+      continue;
+    const auto &input = plan.values[state].input;
+    if (!input || input->storage_type() != StorageType::F32)
+      continue;
+    size_t at = plan.stages.size();
+    bool read_later = false;
+    for (size_t s = 0; s < plan.stages.size(); ++s)
+      for (const auto &binding : plan.stages[s].kernel.bindings) {
+        const ValueId id = plan.stages[s].binding_values[binding.argument_index];
+        if (binding.role == BufferRole::Output && id == next)
+          at = s;
+        read_later = read_later || (binding.role == BufferRole::Input && id == state && s > at);
+      }
+    if (at == plan.stages.size() || read_later)
+      continue;
+    ProgramStage &stage = plan.stages[at];
+    const GeneratedKernel &copying = stage.kernel;
+    if (stage.updates != no_value || copying.plan.stages.size() != 1 ||
+        !schedule_detail::is_scatter_stage(copying.plan.stages[0]))
+      continue;
+    StagePlan local = copying.plan.stages[0];
+    const IOp &scatter = *local.compute;
+    const int ids = checked_numel(scatter.src[0]->shape);
+    if (ids == 0 || ids > scatter.shape[scatter.axis] || scatter.src[2]->op != Op::ARRAY ||
+        scatter.src[2]->tensor != input || reads(scatter.src[0], input.get()) ||
+        reads(scatter.src[1], input.get()))
+      continue;
+    local.schedule = {ScheduleKind::ScatterInPlace};
+    local.reason = "in-place scatter of a resident state";
+    GenerateOptions options;
+    options.backend = copying.backend;
+    options.kernel_name = copying.kernel_name;
+    options.x86_abi = copying.x86_abi;
+    options.schedule = copying.schedule;
+    auto kernel = kernel_detail::render_plan(
+        schedule_detail::one_stage_plan(std::move(local), options.backend,
+                                        sum_order(options.schedule, options.backend)),
+        options);
+    kernel.viz_id = copying.viz_id;
+    std::vector<ValueId> binding_values;
+    for (const auto &binding : kernel.bindings) {
+      ValueId id = next;
+      for (const auto &old : copying.bindings)
+        if (binding.role == BufferRole::Input && old.role == BufferRole::Input && old.input == binding.input)
+          id = stage.binding_values[old.argument_index];
+      binding_values.push_back(id);
+    }
+    stage = {std::move(kernel), std::move(binding_values), state};
+  }
 }
 
 ValueId append_program_copy(ProgramPlan &plan, ValueId source,

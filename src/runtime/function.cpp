@@ -437,6 +437,9 @@ struct CompiledFunction::Impl {
         stage.kernel.viz_id = viz::reserve_kernel_id();
       schedule_search_detail::search_program(planned, compile, *search);
     }
+    // After the search, which runs each stage as a kernel with an output of its own.
+    if (options.in_place_states.value_or(generate.backend != genType::CUDA))
+      program_detail::scatter_states_in_place(planned, swaps);
     std::vector<bool> is_state(planned.values.size(), false);
     for (ValueId id : state)
       if (id != no_value)
@@ -615,6 +618,12 @@ struct CompiledFunction::Impl {
     std::vector<std::vector<program_detail::ProgramUpload>> part_reads;
     for (const auto &part : plan.parts)
       part_reads.push_back(read(part.program));
+    // Checked before a part runs: a part that updates a state in place has
+    // written it by the time a later check would reject the call.
+    auto *program = std::get_if<Program>(&plan.execution);
+    std::vector<program_detail::ProgramUpload> uploaded;
+    if (program)
+      uploaded = read(*program);
     for (size_t p = 0; p < plan.parts.size(); ++p) {
       auto &[part, handoff] = plan.parts[p];
       std::vector<program_detail::ProgramDownload> handed;
@@ -622,8 +631,7 @@ struct CompiledFunction::Impl {
         handed.push_back({part.executor.plan().results[i], handoff[i]->values()});
       run_uncommitted(part, part_reads[p], std::move(handed), {});
     }
-    if (auto *program = std::get_if<Program>(&plan.execution)) {
-      const auto uploaded = read(*program);
+    if (program) {
       std::vector<program_detail::ProgramDownload> downloads, writes;
       for (size_t i = 0; i < outputs.size(); i++)
         downloads.push_back({program->executor.plan().results[i], outputs[i]->values()});
@@ -770,6 +778,8 @@ CompiledFunction::CompiledFunction(Function fn, FunctionOptions options)
   }
   if (options.resident && !impl->program)
     reject("a resident function needs C on the CPU, CUDA, Nerve or WebGPU");
+  if (options.in_place_states && !options.resident)
+    reject("in_place_states needs a resident function, which keeps its state in the program");
   impl->fn = std::move(fn);
   impl->options = std::move(options);
 }

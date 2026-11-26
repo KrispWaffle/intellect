@@ -2468,6 +2468,8 @@ static void row_fusion() {
   const float inf = std::numeric_limits<float>::infinity();
   auto causal = where(less(input({5, 1}), input({33})), tensor(-inf), tensor(0.0f));
   nn::MultiheadAttention attention(8, 2), batched_attention(8, 2, 0.0f, true, true);
+  // Read twice, so a walk that stops at a value with two readers does not see its row reductions.
+  auto probs = nn::softmax(small);
   struct Case {
     std::string name;
     TensorPtr root;
@@ -2498,6 +2500,8 @@ static void row_fusion() {
      0, 1, 10, 64},
     {"batched_causal_attention",
      batched_attention.forward(input({2, 5, 8}), input({2, 33, 8}), input({2, 33, 8}), nullptr, true), 0, 1, 20, 64},
+    {"shared_rows_beside_gather",
+     sum(probs + probs * input({3, 64}) + gather(input({9, 64}), tensor({3}, {4, 0, 8})), {0}), 0, 1, 3, 64},
     {"short_columns", nn::softmax(input({3, 31})), 0, 0, 0, 0},
     {"long_columns", nn::softmax(input({2, 4097})), 0, 0, 0, 0},
     {"first_axis", nn::softmax(input({64, 5}), 0), 0, 0, 0, 0},

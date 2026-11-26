@@ -1,0 +1,20 @@
+# compare.py's last line for each run, 2026-11-25, on the branch that adds this folder (on #196 and #194).
+## the 25-token prompt
+cpu: 25 positions, worst 4.32e-06, tolerance 1e-04
+cuda-6-18: 25 positions, worst 4.90e-06, tolerance 1e-04
+cuda-6-18-head: 25 positions, worst 4.92e-06, tolerance 1e-04
+cuda-2-18: 25 positions, worst 5.48e-06, tolerance 1e-04
+## long_prompt.txt, 1,356 tokens
+cpu: 1356 positions, worst 1.59e-04, tolerance 1e-04
+cuda-6-18-head: 1356 positions, worst 5.45e-02, tolerance 1e-04
+## speed: intellect profile's function rows, summed over the step's programs; inkling_chat.cpp at context 4096,
+## --temperature 0, 128 tokens after a 26-token prompt. base is main (7fb5f744) with a cache of the whole context in every layer.
+run                           mean ms    ms after first call     peak GPU MiB
+base-cpu                        957.6                  946.4               -
+base-cuda-6-18                  307.6                  301.4            10314
+cpu                             236.8                  225.0               -
+cuda-6-18                       125.4                   96.3             8466
+cuda-6-18-head                   91.2                   79.1             9352
+cuda-4-18                        92.0                   84.8             9758
+cuda-4-18-head                   77.0                   69.8            10642
+cuda-2-18                        86.0                   78.4            11008

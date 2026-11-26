@@ -2,6 +2,7 @@
 #include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
 #include "runtime/capture_hooks.hpp"
+#include "runtime/program_storage.hpp"
 #include <algorithm>
 #include <cstring>
 #include <optional>
@@ -34,6 +35,7 @@ ProgramLayout lay_out(const program_detail::ProgramPlan &plan,
   for (ValueId id = 0; id < values.size(); ++id) own[id] = values[id].input != nullptr;
   for (ValueId id : plan.results) own[id] = true;
   for (auto [current, next] : swaps) own[next] = true;
+  const auto shares = program_detail::states_updated_in_place(plan, swaps);
   std::vector<std::vector<size_t>> logical(plan.stages.size());
   for (size_t s = 0; s < plan.stages.size(); ++s) {
     const auto &stage = plan.stages[s];
@@ -64,9 +66,13 @@ ProgramLayout lay_out(const program_detail::ProgramPlan &plan,
   };
   std::vector<std::pair<size_t, size_t>> shared;
   for (size_t id = 0; id < bytes.size(); ++id) {
+    if (id < values.size() && shares[id] != program_detail::no_value) continue;
     if (id < values.size() && own[id]) add(id);
     else if (first[id]) shared.emplace_back(*first[id], id);
   }
+  // An in-place stage's output is the buffer of the state it updates.
+  for (ValueId id = 0; id < values.size(); ++id)
+    if (shares[id] != program_detail::no_value) physical[id] = physical[shares[id]];
   std::sort(shared.begin(), shared.end());
   std::vector<std::pair<size_t, size_t>> free_after;
   for (auto [write, id] : shared) {
@@ -274,7 +280,7 @@ void ProgramExecutor::commit() noexcept {
   std::lock_guard lock(self.state->mutex);
   auto encoder = self.encoder();
   for (auto [current, next] : self.swaps)
-    if (self.bytes[current])
+    if (self.bytes[current] && self.buffer(next) != self.buffer(current))
       p.CommandEncoderCopyBufferToBuffer(encoder.get(), self.buffer(next), 0, self.buffer(current), 0,
                                          buffer_bytes(self.bytes[current]));
   self.submit(encoder.get());

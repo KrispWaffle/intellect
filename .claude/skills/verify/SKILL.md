@@ -63,6 +63,7 @@ leaves a directory under `src/` without its own row.
 | `examples/` | `examples` |
 | `examples/basics/cuda*`, `tests/examples/test_cuda_bench.py` | `examples`, `hardware` |
 | `examples/webgpu/` | `webgpu`, `hardware` |
+| `examples/inkling/`, `tests/examples/inkling*` | `examples`, `hardware` |
 | `tests/examples/`, `examples/benchmarks/` | `examples`, `tools` |
 | `benchmarks/suite/` | `cli` |
 | `tests/tools/`, `tools/`, `scripts/`, `cmake/`, `CMakeLists.txt`, `tests/CMakeLists.txt`, `CMakePresets.json`, `.github/workflows/`, `docs/testing.md`, `.claude/skills/verify/` | `tools` |

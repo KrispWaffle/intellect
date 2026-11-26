@@ -486,8 +486,9 @@ void ProgramExecutor::run() {
   p.uploads_pending = false;
   p.times.allocation_ms = p.times.execution_ms = p.times.download_ms = 0;
   p.times.stage_ms.clear();
-  for (ValueId id = 0; id < p.plan.values.size(); ++id)
-    if (!p.plan.values[id].input) p.ready[p.slot(id)] = false;
+  // An in-place stage's output shares the slot of the state it updates, which stays ready.
+  for (const auto &stage : p.plan.stages)
+    if (stage.updates == program_detail::no_value) p.ready[p.slot(program_detail::stage_output(stage))] = false;
   for (ValueId id = 0; id < p.plan.values.size(); ++id)
     if (p.plan.values[id].input && !p.ready[p.slot(id)])
       throw std::logic_error("cuda program: external input is uninitialized");

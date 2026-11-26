@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <source_location>
 #include <utility>
 #include <vector>
@@ -31,6 +32,13 @@ struct FunctionOptions {
   // download_state() and upload_state() are the only transfers. The state
   // lives in one plan, so every call must use the shapes of the first.
   bool resident = false;
+  // Whether a resident function updates in place each write_back tensor whose
+  // new value is a scatter into it (see scatter_states_in_place): the tensor
+  // then has one buffer, and the scatter copies no table. Unset, C and WebGPU
+  // programs do and CUDA and Nerve programs keep the copy, which costs them a
+  // launch and leaves the table in the GPU's cache for the stages that read
+  // it next. Needs resident.
+  std::optional<bool> in_place_states;
 
   FunctionOptions() = default;
   // Intentional implicit conversions for jit(fn, Device::cuda(0)).

@@ -401,10 +401,68 @@ the state stays on the device:
 | Operation | Behavior |
 |---|---|
 | First call, or `compile(input_shapes)` | Traces, compiles and uploads the tensors' host values. With the [compile search](performance.md#searching-every-compile) on, `compile(input_shapes)` of a function with inputs leaves this to the first call, except on WebGPU. |
-| A call | Runs on the program's copy and keeps every new value only if the whole call succeeds. |
+| A call | Runs on the program's copy and keeps every new value only if the whole call succeeds, except a state it [updates in place](#states-updated-in-place). |
 | `download_state()` | Copies the program's values into the host tensors, all or nothing. |
 | `upload_state()` | Replaces the program's values with the host tensors', discarding updates not yet downloaded. After a failed upload, calls and downloads throw `std::logic_error` until an upload succeeds. |
 | `clear()` or destruction | Discards updates not yet downloaded. |
+
+#### States updated in place
+
+When a listed tensor's new value is a `scatter` or `scatter_add` into that
+tensor, as a decode step's `scatter(cache, position, row, 1)` is, a resident
+function can give the tensor and its new value one buffer. The scatter then
+binds no table and copies nothing: it reads and rewrites only the rows its
+ids name, in the state's own buffer. A step costs what it writes instead of
+a copy of the table, and the program holds the table once instead of twice.
+The results keep the copy's bits: the positions apply in order, repeated ids
+included, and an id that names no row writes nothing
+([in-place scatters](performance.md#in-place-scatters)).
+
+`FunctionOptions::in_place_states` says which programs do this, also for a
+tensor [placed](#one-model-on-two-devices) on another device than the
+function's:
+
+| `in_place_states` | Programs that update in place |
+|---|---|
+| unset | C on the CPU and WebGPU |
+| `true` | those, CUDA and Nerve |
+| `false` | none |
+
+CUDA and Nerve keep the copy unless asked, because there the copy costs a
+step almost nothing and its absence costs time. On an RTX 5070 a decode of
+SmolLM2-360M's shape at context 512 ran at 347 tokens per second with the
+copy and 312 in place: each copy takes about as long as its launch, and it
+leaves the cache in the GPU's own cache for the attention that reads it
+next, which otherwise fetches it from memory
+([measurements](performance.md#in-place-scatters)). Set it to `true` there
+when the second buffers' memory matters more, as with caches of a long
+context on a GPU that the model nearly fills. The option needs `resident`.
+
+In such a program a state is updated in place when all of these hold:
+
+- Nothing that runs after the scatter reads the old value. An output computed
+  from the old tensor and the new value together, an output that is the
+  tensor itself, and another listed tensor whose new value is the old one each
+  keep the copy. A value computed before the scatter may read the old tensor,
+  such as the `gather` in `scatter(cache, ids, gather(cache, other))`.
+- The new value is the scatter itself: not also an output, and not computed
+  further, as `scatter(cache, ids, rows) * scale` is.
+- The scatter's values are not the tensor itself, as in
+  `scatter(cache, ids, cache)`.
+- The ids name at least one position and at most as many as the table has
+  rows along the axis, so the scatter writes no more than the copy would.
+
+Any other step keeps the copy and two buffers for the state, and gives the
+same results. Exported programs ([C](c-export.md), [browser](webgpu.md#export-for-the-browser))
+always copy.
+
+An in-place state is written when its scatter runs, not when the call
+succeeds. A call that fails later, in another stage, in a download or in a
+later program of a placed function, has already written those rows, while
+every other listed tensor keeps its old value. Repeating a failed call
+writes the same rows again for `scatter` and adds twice for `scatter_add`,
+so after a failed call of a step that adds in place, restore the state with
+`upload_state()`.
 
 The state lives in one plan, so a call with input shapes or storage types other
 than the first call's throws; `compile(input_shapes)` traces that plan for
@@ -421,7 +479,8 @@ inputs, outputs and new state share buffers whose lifetimes do not overlap. A
 call uploads its inputs, uploads a captured tensor only when its `version`
 changed since its last upload (as a WebGPU `Kernel` does), submits every stage
 in one compute pass, reads back the outputs, and then copies each new value
-over its state on the device.
+over its state on the device, except a state it
+[updates in place](#states-updated-in-place), which has one buffer.
 [smollm_chat.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/webgpu/smollm_chat.cpp)
 keeps a language model's keys and values this way.
 
@@ -1771,6 +1830,48 @@ cc -std=c99 -I build/normalize examples/codegen/emit_program_main.c build/normal
   dataset.
 
 `examples/webgpu/` runs GPT-2, SmolLM2 and Stable Diffusion; see [WebGPU](webgpu.md).
+
+`examples/inkling/` chats with
+[Inkling-2-Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini), a
+26B-parameter mixture of experts:
+
+```sh
+intellect examples/inkling/inkling_chat.cpp MODEL_DIR --cuda --gpu-layers 4:18 --gpu-head
+```
+
+`MODEL_DIR` holds the checkpoint's `config.json`, `tokenizer.json` and
+`model-00001-of-00001.safetensors`. `inkling.hpp` is the model: the tokenizer,
+and one decode step as a resident `jit()` function that keeps each layer's
+keys, values and convolution inputs as state. Its experts stay as the file
+stores them, [NVFP4 and MXFP8 codes](operations.md#quantized-weights) that
+`nn::load` maps, 20 GB where bf16 would be 53 GB, and each token's step reads
+the 8 experts of 128 it routes to
+[straight from those codes](performance.md#gathered-rows). `--gpu-layers`
+[places](#one-model-on-two-devices) a range of layers and their caches on the
+GPU, the looped layers 6 to 17 first since they run three times a token, and
+the rest run on the CPU from the mapped file. `--gpu-head` places the final
+norm and the unembedding there as well, 0.9 GB that the CPU otherwise reads
+for every token. `--cpu` runs everything on the CPU.
+`--effort` sets the reasoning effort the chat template names (`none` by
+default), and `--context` the positions kept, 2048 by default: a layer with a
+sliding window keeps 1,024 of them whatever the context.
+`examples/inkling/chat/server.py MODEL_DIR` serves a chat page around the same
+program.
+
+On a Ryzen 7 7800X3D with an RTX 5070 (12 GB), context 4096, over the 153
+positions after the first of a 26-token prompt and 128 generated tokens:
+
+| On CUDA | Positions per second | Peak GPU memory |
+|---|---|---|
+| Nothing | 4.4 | none |
+| Layers 6 to 17 | 10.4 | 8.5 GB |
+| Layers 6 to 17 and the head | 12.6 | 9.4 GB |
+| Layers 4 to 17 and the head | 14.3 | 10.6 GB |
+
+The first call also uploads the placed weights, which takes 1 to 4 seconds
+from the page cache or the disk. On a 25-token prompt its logits match
+transformers 5.24's in float32 within 6e-6 of each position's largest logit
+([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-inkling-logits)).
 `examples/benchmarks/` holds the benchmark workers and their Python drivers;
 see [Benchmarks](benchmarks.md). The workers are the only examples CMake
 builds, by default when intellect is the top-level project. Turn them off with
@@ -1779,7 +1880,8 @@ the `basics/`, `codegen/` and `training/` examples through the CLI, apart from
 `basics/user_kernel.cpp`, and it also
 compiles and runs `emit_program_main.c` with the `emit_program` export. Of `examples/webgpu/`, `smollm.hpp`
 runs in `webgpu.smollm_cache` and `cuda.smollm_cache` on a small random model, and `webgpu.pages` opens
-the three chat and image pages in headless Chromium with model loads that fail.
+the three chat and image pages in headless Chromium with model loads that fail. `examples/inkling/inkling.hpp`
+runs in `example.inkling` on a miniature checkpoint, against transformers' logits for it.
 
 ## Source printing shortcut
 

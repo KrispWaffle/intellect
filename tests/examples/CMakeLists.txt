@@ -160,7 +160,37 @@ intellect_add_test(example.cuda_residency_bench_cli TIMEOUT 60 LABELS examples c
     WORKING_DIRECTORY "${example_dir}"
     COMMAND example_cuda_residency_bench --self-test --smoke)
 
+# examples/inkling on the miniature checkpoint inkling_tiny.py writes, against
+# what transformers and tokenizers gave for it (inkling_tiny_reference.txt).
+# The GPU tests run in another CI group than the CPU test, and a fixture may
+# not cross groups, so they get a checkpoint of their own.
+intellect_add_test_program(intellect_inkling_tests SOURCES inkling_tests.cpp)
+target_include_directories(intellect_inkling_tests PRIVATE "${examples}/inkling")
+set(inkling_reference "${CMAKE_CURRENT_SOURCE_DIR}/inkling_tiny_reference.txt")
+intellect_test_work_dir(inkling_tiny examples/inkling-tiny)
+intellect_test_work_dir(inkling_tiny_gpu examples/inkling-tiny-gpu)
+intellect_add_test(example.inkling.checkpoint TIMEOUT 60 LABELS examples
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/inkling_tiny.py" "${inkling_tiny}"
+    PROPERTIES FIXTURES_SETUP inkling_tiny)
+intellect_add_test(example.inkling.checkpoint.gpu TIMEOUT 60 LABELS examples webgpu
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/inkling_tiny.py" "${inkling_tiny_gpu}"
+    PROPERTIES FIXTURES_SETUP inkling_tiny_gpu)
+intellect_add_test(example.inkling TIMEOUT 300 LABELS examples jit
+    COMMAND intellect_inkling_tests "${inkling_tiny}" "${inkling_reference}"
+    PROPERTIES FIXTURES_REQUIRED inkling_tiny)
+set(inkling_webgpu_required)
+if(INTELLECT_REQUIRE_WEBGPU_TESTS)
+    set(inkling_webgpu_required --require)
+endif()
+intellect_add_test(example.inkling.webgpu GPU TIMEOUT 300 LABELS examples webgpu
+    COMMAND intellect_inkling_tests "${inkling_tiny_gpu}" "${inkling_reference}" --webgpu ${inkling_webgpu_required}
+    PROPERTIES SKIP_RETURN_CODE 77 FIXTURES_REQUIRED inkling_tiny_gpu)
+
 if(INTELLECT_ENABLE_CUDA)
+    intellect_add_cuda_test(example.inkling.cuda intellect_inkling_tests
+        ARGS "${inkling_tiny_gpu}" "${inkling_reference}" --cuda
+        TIMEOUT 300 LABELS examples cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
+    set_property(TEST example.inkling.cuda APPEND PROPERTY FIXTURES_REQUIRED inkling_tiny_gpu)
     intellect_add_cuda_test(example.cuda intellect
         ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda.cpp"
         TIMEOUT 90 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"

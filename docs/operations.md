@@ -69,6 +69,12 @@ result is stored for its consumers. A gather or scatter reads a broadcast
 constant, such as `expand(tensor(0.0f), shape)`, as the constant, with no stage
 or buffer.
 
+One reader takes the rows without a stored copy: a reduction whose fused
+operand reads the gather once, such as `sum(gather(table, ids) * x, {2})`,
+looks each row up in the table inside its own loop
+([gathered rows](performance.md#gathered-rows)). The values, the NaN of an id
+that names no row included, are the ones a stored gather gives.
+
 ## Scatter
 
 `scatter(table, ids, values, axis = 0)` and `scatter_add(table, ids, values,
@@ -109,6 +115,13 @@ comparison per table element and id position. Every backend gives each element t
 order, so they agree bit for bit. A scatter reads its
 table, ids and values as a gather reads its operands, so the +0 values of
 `scatter`'s table gradient take no buffer.
+
+A scatter into a [resident](api.md#updating-captured-tensors) `jit()` tensor
+that is the tensor's new value need copy no table at all: a C or WebGPU
+program, and a CUDA or Nerve one when asked,
+[updates the tensor in place](api.md#states-updated-in-place), and the stage
+is an [in-place scatter](performance.md#in-place-scatters), with the same
+bits.
 
 ## Reductions
 
@@ -715,7 +728,10 @@ codes. A [gather table](#gather) or matmul operand that is an expression takes
 a stage of its own that stores it in float32, so gather `q`, `scales` and
 `biases` with the same ids and dequantize the gathered rows, which keeps the
 table packed. `examples/webgpu/smollm.hpp` does both for weights stored under
-MLX's names, `NAME.weight` beside `NAME.scales` and `NAME.biases`.
+MLX's names, `NAME.weight` beside `NAME.scales` and `NAME.biases`. A reduction
+over the dequantized rows reads their codes from the table as well: in
+`sum(dequantize(gather(q, ids), gather(scales, ids), nullptr, 16) * x, {2})`,
+a mixture of experts' mat-vec, no stage stores the picked rows as float32.
 
 NVFP4 and MXFP8 weights, as Inkling-2-Mini's experts ship, scale blocks of
 the last axis, and `nn::dequantize` without biases computes them. An NVFP4
@@ -770,7 +786,9 @@ Kernels use float32 arithmetic. The generator assumes the default
 round-to-nearest mode and no fast-math options. Generated C and LLVM IR
 do not enforce stricter floating-point settings. The JIT compiles them with
 `-fno-fast-math -ffp-contract=off -fno-math-errno`, and C with
-`-march=native -fno-unroll-loops` on x86-64, and `-mtune=generic` as well
+`-fno-unroll-loops -mllvm -slp-vectorize-hor=false`
+([why](performance.md#the-vectorizer-and-the-partial-sums)) and, on x86-64,
+`-march=native`, with `-mtune=generic` as well
 without AVX-512 (`-march=native` only when every
 core reports the same instruction sets that clang emits, see [the module cache](api.md#module-cache)),
 which give the same bits as the baseline target. Compile `intellect emit` C with the first three flags to get

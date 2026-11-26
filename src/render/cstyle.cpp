@@ -19,6 +19,9 @@ static const struct {
 // f16 subnormal the f16 multiply reads a float32 subnormal, so it is exact
 // only without denormals-are-zero. An e2m1 or e4m3 subnormal is a normal
 // float32, so its conversion and scale touch no subnormal.
+// e4m3 picks between its normal and subnormal values without a branch: an
+// `if`, inlined once per partial sum of a split sum, cut the loop body into
+// blocks clang's vectorizer does not cross (benchmarks/2026-11-25-split-sum-width).
 static const struct {
   StorageType storage;
   const char *name, *definition;
@@ -67,12 +70,11 @@ static const struct {
      "#ifndef intellect_e4m3\n"
      "#define intellect_e4m3 intellect_e4m3\n"
      "static inline float intellect_e4m3(unsigned int c) {\n"
-     "  union { unsigned int u; float f; } o;\n"
+     "  union { unsigned int u; float f; } o, subnormal;\n"
      "  const unsigned int n = c & 0x7fu;\n"
-     "  if (c & 0x78u)\n"
-     "    o.u = n == 0x7fu ? 0x7ff00000u : (n << 20) + 0x3c000000u;\n"
-     "  else\n"
-     "    o.f = (float)n * 0x1p-9f;\n"
+     "  subnormal.f = (float)n * 0x1p-9f;\n"
+     "  o.u = n == 0x7fu ? 0x7ff00000u : (n << 20) + 0x3c000000u;\n"
+     "  o.u = (c & 0x78u) ? o.u : subnormal.u;\n"
      "  o.u |= (c & 0x80u) << 24;\n"
      "  return o.f;\n"
      "}\n"

@@ -3,6 +3,9 @@
 #include "intellect.hpp"
 #include "compiler/kernel.hpp"
 #include "compiler/linearize.hpp"
+#include "compiler/moves.hpp"
+#include "compiler/schedule_internal.hpp"
+#include "backends/webgpu/render.hpp"
 #include "backends/cuda/render.hpp"
 #include "render/asm.hpp"
 #include "render/codegen.hpp"
@@ -1505,7 +1508,8 @@ static void test_lowering_address_reuse() {
   check(true, "address reuse: 20000 lowerings on one graph");
 }
 
-static std::vector<float> interpret(const Linearizer &lin, size_t numel);
+// held is what the output buffer holds before the program runs, for an in-place stage.
+static std::vector<float> interpret(const Linearizer &lin, size_t numel, const std::vector<float> *held = nullptr);
 
 static void test_rewired_constness() {
   for (bool left : {true, false}) {
@@ -1628,7 +1632,7 @@ static void test_source_hygiene() {
   check(!contains(asm_empty, "movss"), "empty: asm kernel has no float moves");
 }
 
-static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
+static std::vector<float> interpret(const Linearizer &lin, size_t numel, const std::vector<float> *held) {
   std::unordered_map<const IOp *, size_t> slot;
   std::vector<size_t> end(lin.iops.size()), stack;
   for (size_t i = 0; i < lin.iops.size(); i++) {
@@ -1652,6 +1656,10 @@ static std::vector<float> interpret(const Linearizer &lin, size_t numel) {
     }
   }
   if (buffers.empty()) throw std::runtime_error("interpret: descriptors required");
+  if (held) {
+    buffers.back() = *held;
+    written.back().assign(held->size(), true);
+  }
   std::vector<float> f(lin.iops.size());
   std::vector<int64_t> v(lin.iops.size());
   for (size_t pc = 0; pc < lin.iops.size(); pc++) {
@@ -2627,6 +2635,153 @@ static void test_cuda_walk() {
         "cuda walk: a scatter along a later axis takes a thread for each of 5 rows by 2 columns");
 }
 
+static KernelPlan in_place_plan(const TensorPtr &out, genType backend) {
+  ComputationGraph cg;
+  StagePlan stage = plan_stages(cg.lower(out), backend).stages.back();
+  stage.schedule = {ScheduleKind::ScatterInPlace};
+  return schedule_detail::one_stage_plan(std::move(stage), backend, SumOrder::Strict);
+}
+
+static Linearizer in_place_program(const TensorPtr &out, genType backend) {
+  Linearizer lin;
+  lin.linearize(in_place_plan(out, backend), backend, backend != genType::CUDA);
+  return lin;
+}
+
+static void test_scatter_in_place() {
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  struct Table { std::vector<int> table, ids; int axis; };
+  for (const Table &t : {Table{{7, 4}, {5}, 0}, Table{{3, 8, 4}, {1}, 1}, Table{{2, 3, 6}, {2, 3}, 2},
+                         Table{{6}, {4}, 0}, Table{{4, 5, 1}, {5}, 1}}) {
+    const int rows = t.table[t.axis], numel = static_cast<int>(host_count(t.table));
+    int slices = 1;
+    for (int d = 0; d < t.axis; d++)
+      slices *= t.table[d];
+    const int width = numel / (slices * rows);
+    HostTensor table{t.table, {}}, ids{t.ids, {}}, values{{}, {}};
+    values.shape.assign(t.table.begin(), t.table.begin() + t.axis);
+    values.shape.insert(values.shape.end(), t.ids.begin(), t.ids.end());
+    values.shape.insert(values.shape.end(), t.table.begin() + t.axis + 1, t.table.end());
+    for (int i = 0; i < numel; i++)
+      table.values.push_back(i % 7 == 3 ? -0.0f : i == 5 ? nan : 0.5f * static_cast<float>(i % 23) - 4.0f);
+    const float strays[] = {-1.0f, static_cast<float>(rows), 2.5f, nan, -0.0f};
+    for (size_t p = 0; p < host_count(t.ids); p++)
+      ids.values.push_back(p % 3 == 2 ? strays[p / 3 % 5] : static_cast<float>((p * 5 + 1) % 3 * (rows / 3)));
+    for (size_t i = 0; i < host_count(values.shape); i++)
+      values.values.push_back(i == 3 ? nan : i % 4 == 1 ? -0.0f : 0.25f * static_cast<float>(i % 13) - 1.5f);
+    const std::string name = "scatter in place " + shape_to_str(t.table) + " along " + std::to_string(t.axis);
+    for (bool add : {false, true}) {
+      auto out = add ? scatter_add(array(table.shape, table.values), array(ids.shape, ids.values),
+                                   array(values.shape, values.values), t.axis)
+                     : scatter(array(table.shape, table.values), array(ids.shape, ids.values),
+                               array(values.shape, values.values), t.axis);
+      const auto want = host_scatter(table, ids, values, t.axis, add).values;
+      for (genType backend : {genType::C, genType::CUDA, genType::WGSL}) {
+        const auto plan = in_place_plan(out, backend);
+        check(plan.buffer_specs.size() == 3 && plan.stages[0].read_buffers == std::vector<size_t>{0, 1},
+              name + ": the plan binds the ids, the values and the destination, and no table");
+        auto lin = in_place_program(out, backend);
+        const auto &stage = lin.stage_specs.at(0);
+        const bool slice_each = backend == genType::C;
+        const size_t loops = slice_each || slices == 1 ? 1 : 2;
+        const std::vector<size_t> owned = slice_each    ? std::vector<size_t>{size_t(rows * width), 1}
+                                          : slices == 1 ? std::vector<size_t>{1, size_t(width)}
+                                                        : std::vector<size_t>{size_t(rows * width), 1, size_t(width)};
+        check(stage.loops.size() == loops && stage.iterations == size_t(slice_each ? slices : slices * width) &&
+                  stage.owned == owned && stage.read_buffers == std::vector<size_t>{0, 1},
+              name + ": an iteration for each slice on C, and for each column of each slice on a GPU");
+        validate_stages(lin, "k");
+        const auto got = interpret(lin, static_cast<size_t>(numel), &table.values);
+        for (size_t i = 0; i < got.size(); i++)
+          check(same_float(got[i], want[i]), name + (add ? " add" : " write") + ": host bits " + std::to_string(i));
+        size_t stores = 0;
+        for (const auto &u : lin.iops)
+          stores += u->op == Op::STORE;
+        check(stores == 1, name + ": the stage's one STORE rewrites a named row's element");
+      }
+    }
+  }
+
+  auto table = array({3, 8, 4}, std::vector<float>(96, 1.0f));
+  auto out = scatter_add(table, array({2}, {5.0f, 5.0f}), array({3, 2, 4}, std::vector<float>(24, 0.5f)), 1);
+  using Mutation = std::function<void(Linearizer &)>;
+  const std::pair<const char *, Mutation> mutations[] = {
+    {"a stage that does not say it is in place", [](Linearizer &l) { l.stage_specs[0].owned.clear(); }},
+    {"iterations whose elements overlap", [](Linearizer &l) { l.stage_specs[0].owned.back() *= 2; }},
+    {"strides for another loop nest", [](Linearizer &l) { l.stage_specs[0].owned.push_back(1); }},
+    {"a rewrite at the values' index, which another iteration owns", [](Linearizer &l) {
+       find_op(l, Op::STORE)->src[1] = find_op(l, Op::LOAD, 2)->src[1];
+     }},
+    {"a read at the values' index, which another iteration owns", [](Linearizer &l) {
+       auto read = find_op(l, Op::LOAD, 1), from = find_op(l, Op::LOAD, 2);
+       auto &iops = l.iops;
+       iops.erase(std::find(iops.begin(), iops.end(), read));
+       iops.insert(std::find(iops.begin(), iops.end(), from), read);
+       read->src[1] = from->src[1];
+       renumber(l);
+     }},
+    {"a rewrite past the table's last row", [](Linearizer &l) { find_op(l, Op::INDEX)->arg = 16; }},
+    {"a stage that rewrites nothing", [](Linearizer &l) {
+       auto &iops = l.iops;
+       iops.erase(std::find(iops.begin(), iops.end(), find_op(l, Op::STORE)));
+     }},
+  };
+  for (genType backend : {genType::C, genType::CUDA, genType::WGSL}) {
+    const std::string on = backend == genType::C ? "C" : backend == genType::CUDA ? "CUDA" : "WGSL";
+    validate_stages(in_place_program(out, backend), "k");
+    for (const auto &[name, mutate] : mutations) {
+      auto bad = in_place_program(out, backend);
+      mutate(bad);
+      expect_throw([&] { validate_stages(bad, "k"); },
+                   "scatter in place on " + on + ": verifier rejects " + name);
+    }
+    auto block = in_place_program(out, backend);
+    block.stage_specs[0].local = 1;
+    expect_throw([&] { validate_stages(block, "k"); },
+                 "scatter in place on " + on + ": verifier rejects a stage run as one block");
+  }
+
+  const auto c = generate_c(in_place_plan(out, genType::C), "k");
+  check(c.stages.size() == 1 && c.stages[0].iterations == 3 && c.stages[0].buffers == std::vector<size_t>{0, 1, 2} &&
+            !contains(c.source, "buf2") && contains(c.source, "= output["),
+        "scatter in place: the C stage reads the ids, the values and its own destination");
+  const auto cuda = generate_cuda(in_place_plan(out, genType::CUDA), "k");
+  check(cuda.launches.size() == 1 && cuda.launches[0].grid_x == 1 && cuda.launches[0].block_x == 256 &&
+            cuda.launches[0].read_buffers == std::vector<size_t>{0, 1} &&
+            contains(cuda.source, "if (tid >= 12ull) return;") && !contains(cuda.source, "__ballot_sync"),
+        "scatter in place: one CUDA launch of a thread for each of 3 slices' 4 columns");
+  check(contains(cuda.source, "? __fadd_rn("), "scatter in place: the sum is computed only where the id names the row");
+  const auto wgsl = generate_wgsl(in_place_plan(out, genType::WGSL), "k");
+  check(wgsl.launches.size() == 1 && wgsl_stage_bindings(wgsl.launches[0]) == std::vector<size_t>{0, 1, 2} &&
+            contains(wgsl.source, "if (tid >= 12u) { return; }") && !contains(wgsl.source, "workgroupBarrier") &&
+            !contains(wgsl.source, "var<workgroup>"),
+        "scatter in place: one WGSL dispatch that binds no table and tiles no load");
+
+  const auto plan = in_place_plan(out, genType::C);
+  for (auto backend : {genType::LLVM, genType::ASM})
+    expect_throw([&] { validate_plan(plan, backend); }, "scatter in place: rejected on LLVM and assembly");
+  ComputationGraph cg;
+  auto copying = plan_stages(cg.lower(out), genType::C);
+  copying.stages[0].schedule = {ScheduleKind::ScatterInPlace};
+  expect_throw([&] { validate_plan(copying, genType::C); }, "scatter in place: a plan that binds the table is rejected");
+  auto unbound = plan;
+  unbound.stages[0].schedule = {ScheduleKind::CpuScatter};
+  expect_throw([&] { validate_plan(unbound, genType::C); },
+               "scatter in place: a copying scatter needs its table bound");
+  auto no_ids = scatter(table, array({0}, std::vector<float>{}), array({3, 0, 4}, std::vector<float>{}), 1);
+  expect_throw([&] { in_place_plan(no_ids, genType::C); }, "scatter in place: needs at least one id");
+  auto reads_table = scatter(table, array({8}, {7, 6, 5, 4, 3, 2, 1, 0}), table, 1);
+  expect_throw([&] { in_place_plan(reads_table, genType::C); },
+               "scatter in place: values that read the table have no buffer to read it from");
+  ComputationGraph two;
+  auto doubled = plan_stages(two.lower(out * tensor(2.0f)), genType::C);
+  for (auto &stage : doubled.stages)
+    if (schedule_detail::is_scatter_stage(stage))
+      stage.schedule = {ScheduleKind::ScatterInPlace};
+  expect_throw([&] { validate_plan(doubled, genType::C); }, "scatter in place: is its plan's only stage");
+  check(schedule_moves(plan, 0, genType::C).empty(), "scatter in place: the stage has no moves");
+}
+
 static void test_select_arms() {
   auto x = array({64}, std::vector<float>(64, 1.5f)), y = array({64}, std::vector<float>(64, -2.0f));
   const auto negative = less(x, tensor(0.0f));
@@ -3163,6 +3318,7 @@ int main(int argc, char **argv) {
       {"group_placement", test_group_placement},
       {"cpu_scatter", test_cpu_scatter},
       {"cuda_walk", test_cuda_walk},
+      {"scatter_in_place", test_scatter_in_place},
       {"select_arms", test_select_arms},
       {"pad_bounds", test_pad_bounds},
       {"cpu_schedules", test_cpu_schedules},

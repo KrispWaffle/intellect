@@ -1,6 +1,7 @@
 #include "support/check.hpp"
 #include "support/poison.hpp"
 #include "support/search_clock.hpp"
+#include "support/state_scatter_cases.hpp"
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
 #include "runtime/capture_hooks.hpp"
@@ -485,6 +486,21 @@ void traced(const JitOptions &cc, const fs::path &work) {
   set_compile_search(std::nullopt);
 }
 
+// The search runs each stage as a kernel with an output of its own, so a
+// resident function searches a state's scatter as the stage that copies its
+// table, and makes it in place afterwards.
+void state_scatter_after_search(const CompileOptions &options, const fs::path &cache, const std::string &tag) {
+  const auto decode = state_scatter::cases().at(1);
+  check(decode.expected.in_place == 2, tag + ": the decode case updates its two caches in place");
+  FunctionOptions function = baseline(options);
+  function.in_place_states = true;
+  search_with(cache);
+  const Searches on;
+  state_scatter::run(decode, function, true);
+  check(on.since().searched > 0, tag + ": the step's stages were searched");
+  set_compile_search(std::nullopt);
+}
+
 void native(const JitOptions &cc, const JitOptions &clang) {
   schedule_search_detail::test_time = lanes_clock;
   CompileOptions c = Device::cpu();
@@ -492,6 +508,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   compiled_expression(c, 128, cc.work_root / "expression-c", "C");
   jit_function(c, 128, cc.work_root / "jit-c", "C");
   training(c, cc.work_root / "training-c", "C", true, true);
+  state_scatter_after_search(c, cc.work_root / "scatter-c", "C");
   broken_plans_in_a_program(cc);
   staged_expression(cc, cc.work_root);
   traced(cc, cc.work_root);
@@ -532,6 +549,7 @@ int cuda(bool required, const fs::path &work_root) {
   compiled_expression(options, 512, work_root / "expression", "CUDA");
   jit_function(options, 512, work_root / "jit", "CUDA");
   training(options, work_root / "training", "CUDA", true, false);
+  state_scatter_after_search(options, work_root / "scatter", "CUDA");
   tuned_expression(work_root / "tuned");
   return 0;
 }
