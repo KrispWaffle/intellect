@@ -2008,7 +2008,7 @@ function renderSearch(k, st, view) {
   const last = lastTimed(batches), best = last && last.plans.filter(plan => plan.ms != null).sort((a, b) => a.ms - b.ms)[0];
   const tile = (label, value, note) => h('div', { class: 'tile' }, h('div', { class: 'label', text: label }), h('div', { class: 'value', text: value }), note ? h('div', { class: 'label', text: note }) : null);
   box.append(h('div', { class: 'tiles', style: 'padding:0 0 10px' },
-    tile('Requested plan', !last ? '–' : fmtMs(q.done ? q.requested_ms : last.plans[0].ms), 'per run, in the last batch'),
+    tile('Requested plan', !last ? '–' : fmtMs(q.done ? q.requested_ms : last.plans[0].ms), 'per run, in the last timed batch'),
     tile('Selected plan', !last ? '–' : q.done ? fmtMs(q.selected_ms) : best ? fmtMs(best.ms) : '–', !last ? 'no batch was timed' : q.done ? changeText(q.selected_ms, q.requested_ms) : 'fastest so far'),
     tile('Plans measured', (q.done ? q.measured : searchPlans(q).length).toLocaleString(), q.done ? `${q.rejected.toLocaleString()} rejected` : 'so far'),
     tile('Rounds', String(q.done ? q.rounds : batches[batches.length - 1].round), !q.done ? 'still searching' : q.complete ? 'finished' : 'stopped by its budget')));
@@ -2036,7 +2036,7 @@ function renderSearch(k, st, view) {
         h('td', { class: 'num', text: plan.ms == null ? '–' : fmtMs(plan.ms) }),
         h('td', { class: 'bar' }, plan.ms == null ? null : h('span', { style: `width:${Math.max(1, plan.ms / slowest * 100).toFixed(1)}%` })),
         h('td', { class: 'num change', text: plan.change == null ? '–' : Math.abs(plan.change) < 0.0005 ? 'same' : `${plan.change < 0 ? '▼' : '▲'} ${Math.abs(plan.change * 100).toFixed(1)}%` }),
-        h('td', { title: plan.rejected, text: plan.requested && plan.result !== 'selected' ? '' : plan.result }));
+        h('td', { title: plan.rejected, text: plan.requested && (plan.result === 'kept' || plan.result === 'dropped') ? '' : plan.result }));
       if (!shown) return [row];
       const detail = h('tr', { class: 'plan-source', hidden: true }, h('td', { colspan: 6 }));
       const toggle = () => {

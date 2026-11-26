@@ -235,7 +235,7 @@ def check_child_releases_port(exe, out):
         pending.settimeout(5)
         try:
             closed = pending.recv(1) == b""
-        except TimeoutError:
+        except socket.timeout:
             closed = False
         except OSError:
             closed = True
@@ -272,7 +272,7 @@ def check_child_releases_relay_connection(exe, out):
     try:
         try:
             upload, _ = relay.accept()
-        except TimeoutError:
+        except socket.timeout:
             pass
         check(upload is not None, "the program uploads its trace to VIZ_RELAY at exit")
         if upload is None:
@@ -295,7 +295,7 @@ def check_child_releases_relay_connection(exe, out):
         try:
             while not closed:
                 closed = upload.recv(65536) == b""
-        except TimeoutError:
+        except socket.timeout:
             pass
         except OSError:
             closed = True
