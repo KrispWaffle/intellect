@@ -179,8 +179,7 @@ std::string nerve_detail::cubin_cache_key(std::string_view source, std::string_v
 struct NerveKernel::Impl {
   GeneratedKernel kernel;
   std::shared_ptr<Gpu> state;
-  std::string what;
-  std::vector<std::string> stages;
+  std::shared_ptr<const Work> work;
   std::vector<Memory> owned;
   std::vector<std::uint64_t> own;
   bool own_inputs_and_output = false;
@@ -266,6 +265,7 @@ struct NerveKernel::Impl {
     const std::uint64_t qmd_bytes = descriptor_bytes(format);
     const std::uint32_t driver_parameter_bytes = generation.parameters.words * 4;
     std::vector<const KernelLaunch *> active;
+    Work runs{"running " + kernel.kernel_name, {}};
     std::uint32_t stack = 0;
     for (const auto &launch : kernel.launches) {
       if (!launch.grid_x) continue;
@@ -288,8 +288,9 @@ struct NerveKernel::Impl {
                ", block " + std::to_string(launch.block_x));
       stack = std::max(stack, k.stack_bytes);
       active.push_back(&launch);
-      stages.push_back(launch.entry_name);
+      runs.stages.push_back(launch.entry_name);
     }
+    work = std::make_shared<const Work>(std::move(runs));
     state->need_stack(stack + stack_reserved_bytes);
     allocate_scratch();
     bound = own;
@@ -375,9 +376,7 @@ struct NerveKernel::Impl {
     bound[a] = address;
     state->caches_stale = true;
   }
-  void start(const std::string &what, std::span<const std::string> names) const {
-    state->launch(control.address + blocks_at, what, names, stamps.address);
-  }
+  void start(const std::shared_ptr<const Work> &runs) const { state->launch(control.address + blocks_at, runs, stamps.address); }
   void clear_stamps() const {
     if (stamps.host) std::memset(stamps.host, 0, sizeof(Stamp) * (launches.size() + 1));
   }
@@ -385,17 +384,17 @@ struct NerveKernel::Impl {
     for (size_t a = 0; a < addresses.size(); ++a) rewrite(a, addresses[a]);
     if (launches.empty()) return;
     clear_stamps();
-    start(what, stages);
+    start(work);
   }
   const volatile Stamp &stamp(size_t slot) const { return reinterpret_cast<const volatile Stamp *>(stamps.host)[slot]; }
   std::uint64_t start_ns() const {
-    if (stamp(0).payload != Gpu::start_stamp_payload) fail("the timestamp of the run's start did not land while " + what);
+    if (stamp(0).payload != Gpu::start_stamp_payload) fail("the timestamp of the run's start did not land while " + work->what);
     return stamp(0).ns;
   }
   std::uint64_t append_times(std::uint64_t since, std::vector<double> &ms) const {
     for (size_t i = 0; i < launches.size(); ++i) {
       const volatile Stamp &end = stamp(i + 1);
-      if (end.payload != end_payload(i)) fail("the timestamp of stage " + stages[i] + " did not land while " + what);
+      if (end.payload != end_payload(i)) fail("the timestamp of stage " + work->stages[i] + " did not land while " + work->what);
       const std::uint64_t ns = end.ns;
       // A launch's end is stamped more coarsely than the run's start.
       ms.push_back(ns > since ? static_cast<double>(ns - since) / 1e6 : 0.0);
@@ -428,7 +427,6 @@ NerveKernel NerveKernel::compile(GeneratedKernel kernel, const NerveOptions &opt
   auto impl = std::make_unique<Impl>();
   impl->state = options.context ? options.context->checked() : NerveContext::create(options.device).checked();
   impl->kernel = std::move(kernel);
-  impl->what = "running " + impl->kernel.kernel_name;
   impl->replacements.resize(impl->kernel.bindings.size());
   impl->uploads.resize(impl->kernel.bindings.size());
   const Cubin cubin = read_cubin(cached_cubin(impl->kernel.source, impl->state->generation->target,
@@ -563,7 +561,7 @@ namespace nerve_detail {
 std::shared_ptr<Gpu> ProgramAccess::state(const NerveContext &context) { return context.checked(); }
 bool ProgramAccess::has_launches(const NerveKernel &kernel) { return !kernel.impl->launches.empty(); }
 
-const std::vector<std::string> &ProgramAccess::stages(const NerveKernel &kernel) { return kernel.impl->stages; }
+const std::vector<std::string> &ProgramAccess::stages(const NerveKernel &kernel) { return kernel.impl->work->stages; }
 
 void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveKernel *next) {
   NerveKernel::Impl &k = *kernel.impl;
@@ -590,9 +588,7 @@ void ProgramAccess::rewrite(NerveKernel &kernel, size_t argument, std::uint64_t 
   kernel.impl->rewrite(argument, address);
 }
 
-void ProgramAccess::run(const NerveKernel &first, const std::string &what, std::span<const std::string> stages) {
-  first.impl->start(what, stages);
-}
+void ProgramAccess::run(const NerveKernel &first, const std::shared_ptr<const Work> &work) { first.impl->start(work); }
 
 void ProgramAccess::clear_stamps(const NerveKernel &kernel) { kernel.impl->clear_stamps(); }
 

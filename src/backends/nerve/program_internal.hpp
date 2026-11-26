@@ -9,13 +9,14 @@
 #include <vector>
 
 namespace nerve_detail {
+struct Work;
 struct ProgramAccess {
   static std::shared_ptr<Gpu> state(const NerveContext &);
   static bool has_launches(const NerveKernel &);
   static const std::vector<std::string> &stages(const NerveKernel &);
   static void link(NerveKernel &, std::uint32_t offset, const NerveKernel *next);
   static void rewrite(NerveKernel &, size_t argument, std::uint64_t address);
-  static void run(const NerveKernel &first, const std::string &what, std::span<const std::string> stages);
+  static void run(const NerveKernel &first, const std::shared_ptr<const Work> &work);
   static void clear_stamps(const NerveKernel &);
   static std::uint64_t start_ns(const NerveKernel &);
   // Returns the last launch's end.
