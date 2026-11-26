@@ -170,10 +170,22 @@ def make_handler(chat):
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
 
+            connected = True
+
+            # A reply is read to its end even after its client has gone, or
+            # the next message would get what is left of it.
+            def send(data):
+                nonlocal connected
+                try:
+                    if connected:
+                        self.wfile.write(data)
+                        self.wfile.flush()
+                except OSError:
+                    connected = False
+
             def write(obj):
                 data = (json.dumps(obj) + "\n").encode()
-                self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
-                self.wfile.flush()
+                send(b"%x\r\n%s\r\n" % (len(data), data))
 
             try:
                 for item in chat.reply(str(body.get("message", ""))):
@@ -183,7 +195,7 @@ def make_handler(chat):
                         write({item[0]: item[1]})
             except Exception as error:
                 write({"error": str(error)})
-            self.wfile.write(b"0\r\n\r\n")
+            send(b"0\r\n\r\n")
 
     return Handler
 
