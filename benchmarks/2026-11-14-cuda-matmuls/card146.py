@@ -1,0 +1,260 @@
+"""Card #146's sweep: where Default's matmul plan is not the fastest, and
+what a candidate rule would change.
+
+    python3 card146.py rtx3060ti        # reads rtx3060ti-146-*-pass{1,2}-*.csv
+    python3 card146.py rtx3060ti below1 below2 below3   # only those parts
+
+A shape's time for a variant is the mean of its two passes, and its spread
+is the larger relative difference between the passes of the two variants
+compared. `default` in the CSVs is the Default plan of the build that ran the
+sweep; on main's recipe (commit bf565a6c and before card #146's rule) it is
+main's plan.
+
+The report has three parts:
+- per class of shape, how far main's Default is from the fastest timed
+  variant, and which variant that is;
+- each candidate rule in RULES: the shapes where it picks another plan than
+  main's Default, the ratio rule / main on them, and the shapes where the
+  rule does not win by more than the spread;
+- every row, for reference.
+"""
+import csv
+import glob
+import math
+import re
+import statistics
+import sys
+from collections import defaultdict
+
+PLAIN = ("scalar", "shared16", "shared32", "shared64")
+VIEWS = ("copy_scalar", "copy16", "copy32", "copy64", "inplace16", "inplace32", "inplace64",
+         "lcopy16", "lcopy32", "lcopy64", "default")
+PARTS = ("below1", "below2", "below3", "beyond", "wide1", "wide2")
+
+
+def load(gpu, parts=PARTS):
+    """{(kind, view, b, m, k, n): {variant: [pass1, pass2]}} and reasons."""
+    rows = defaultdict(lambda: defaultdict(list))
+    reasons = {}
+    seen = defaultdict(set)
+    for part in parts:
+        for p in ("pass1", "pass2"):
+            for kind in ("plain", "views"):
+                path = f"{gpu}-146-{part}-{p}-{kind}.csv"
+                try:
+                    f = open(path, newline="")
+                except FileNotFoundError:
+                    continue
+                with f:
+                    for r in csv.DictReader(f):
+                        view = r.get("view", "none")
+                        flat = r.get("family", "2d").endswith("2d") if kind == "plain" else None
+                        b = int(r["b"])
+                        key = (kind, view, b, int(r["m"]), int(r["k"]), int(r["n"]))
+                        if key in seen[p]:
+                            sys.exit(f"{path}: {key} twice in {p}")
+                        seen[p].add(key)
+                        for v in (PLAIN if kind == "plain" else VIEWS):
+                            rows[key][v].append(float(r[v + "_ms"]))
+                        reasons[key] = r["default_reason"]
+                        if kind == "views" and BUILT_RECIPE == "main" and \
+                                view_variant(r["default_schedule"]) != plan(key):
+                            sys.exit(f"{path}: plan picks {plan(key)} for {key}, "
+                                     f"the sweep's Default {r['default_schedule']}")
+                        if kind == "plain" and BUILT_RECIPE == "main" and \
+                                schedule_variant(r["default_schedule"]) != main_plain(b, *key[3:]):
+                            sys.exit(f"{path}: main_plain picks {main_plain(b, *key[3:])} for {key}, "
+                                     f"the sweep's Default {r['default_schedule']}")
+    missing = seen["pass1"] ^ seen["pass2"]
+    if missing:
+        sys.exit(f"{len(missing)} shapes are in one pass only, such as {sorted(missing)[0]}")
+    return rows, reasons
+
+
+# The recipe of the build that ran the sweep: main's, so plain rows' Default
+# schedule must be main_plain's variant.
+BUILT_RECIPE = "main"
+
+
+def schedule_variant(text):
+    """The plain variant a matmul stage's schedule text is: its first unroll
+    is the tile's lanes per axis, 2, 4 or 8, and none is the 16x16 tile."""
+    if text == "scalar":
+        return "scalar"
+    match = re.search(r"unroll\(\d+,(\d+)\)", text)
+    return f"shared{16 * int(match.group(1))}" if match else "shared16"
+
+
+def sized(b, m, k, n):
+    return m >= 16 and n >= 16 and (b * m * n * k >= 1 << 24 or b * ((m + 63) // 64) * ((n + 63) // 64) >= 24)
+
+
+def aligned(b, m, k, n):
+    """A 2D matmul whose M, N and K the 16x16 tile divides, from K of 128."""
+    return b == 1 and m >= 16 and n >= 16 and k >= 128 and m % 16 == 0 and n % 16 == 0 and k % 16 == 0
+
+
+def cuda_matmul(b, m, k, n, left_view, right_view, rule={}):
+    """The tile, 16, 32 or 64, recipe.cpp's cuda_matmul gives a matmul, or 0
+    for scalar. left_view and right_view: that operand is read through a
+    transposed view in place. rule names the changes of card #146 to apply;
+    the empty set is main's recipe."""
+    batched = b > 1
+    blocks = b * ((m + 63) // 64) * ((n + 63) // 64)
+    wide_blocks = b * ((m + 31) // 32) * ((n + 31) // 32)
+    register = blocks >= 24
+    ok = sized(b, m, k, n)
+    if "aligned" in rule and aligned(b, m, k, n):
+        ok = True
+    in_place = left_view or right_view
+    left_only = not batched and left_view and not right_view
+    if "left_copy" in rule:
+        # Copy where the copy tiles: from the size threshold with M of 64 or
+        # less, or from K of 1,024 with N of M or more.
+        if left_only and ok and ((m <= 64 and sized(b, m, k, n)) or (k >= 1024 and n >= m)):
+            return 0
+    else:
+        extents = m <= 64 and n <= 1024 and k <= 16384
+        if "left_extents" in rule:
+            extents = rule["left_extents"](m, k, n)
+        if left_only and sized(b, m, k, n) and extents:
+            return 0
+    view_floor = not batched or "batched_views" in rule
+    if not (view_floor and in_place and m >= 32 and n >= 32) and not ok:
+        return 0
+    if register:
+        return 64
+    # The 32x32 tile's padded output over the 16x16 tile's.
+    padding = ((m + 31) // 32 * 32) * ((n + 31) // 32 * 32) / (((m + 15) // 16 * 16) * ((n + 15) // 16 * 16))
+    if ("wide_views" in rule or not in_place) and m >= 32 and n >= 32 and \
+            wide_blocks >= rule.get("wide_min_blocks", 17) and padding <= rule.get("wide_max_padding", 2):
+        return 32
+    return 16
+
+
+def plan(key, rule={}):
+    """The variant Default's plan is for a row under rule: view selection
+    asks cuda_matmul with the views unstored and copies them all when it
+    would not tile; the copied matmul then reads stored operands."""
+    kind, view, b, m, k, n = key
+    if kind == "plain":
+        tile = cuda_matmul(b, m, k, n, False, False, rule)
+        return f"shared{tile}" if tile else "scalar"
+    left, right = view in ("left", "both"), view in ("right", "both")
+    tile = cuda_matmul(b, m, k, n, left, right, rule)
+    if tile:
+        return f"inplace{tile}"
+    tile = cuda_matmul(b, m, k, n, False, False, rule)
+    return f"copy{tile}" if tile else "copy_scalar"
+
+
+def main_plain(b, m, k, n):
+    return plan(("plain", "none", b, m, k, n))
+
+
+def view_variant(schedule):
+    """The view variant a view row's Default schedule text is: one stage
+    reads in place, more copy first; the matmul's tile as schedule_variant."""
+    stages = schedule.split("; ")
+    tile = schedule_variant(stages[-1])
+    if tile == "scalar":
+        return "copy_scalar" if len(stages) > 1 else "inplace_scalar"
+    return ("inplace" if len(stages) == 1 else "copy") + tile[len("shared"):]
+
+
+def mean(xs):
+    return statistics.mean(xs)
+
+
+def spread(xs):
+    return abs(xs[0] - xs[1]) / mean(xs)
+
+
+def main_variant(key, t):
+    """main's plan as a variant of the row: the plain rule, or the view
+    row's default column (the build that ran the sweep was main's recipe)."""
+    kind, view, b, m, k, n = key
+    return main_plain(b, m, k, n) if kind == "plain" else "default"
+
+
+def fastest(key, t):
+    names = PLAIN if key[0] == "plain" else VIEWS
+    timed = [(mean(t[v]), v) for v in names if v in t and not any(math.isnan(x) for x in t[v])]
+    return min(timed)
+
+
+def report_classes(rows):
+    classes = defaultdict(list)
+    for key, t in rows.items():
+        kind, view, b, m, k, n = key
+        base = main_variant(key, t)
+        best_ms, best = fastest(key, t)
+        classes[(kind, view, "2d" if b == 1 else "batched", sized(b, m, k, n))].append(
+            (mean(t[base]) / best_ms, best, key))
+    print("class | shapes | main / fastest: median, max | fastest variant (count)")
+    for c in sorted(classes):
+        ratios = sorted(r for r, _, _ in classes[c])
+        best = defaultdict(int)
+        for _, v, _ in classes[c]:
+            best[v] += 1
+        tops = ", ".join(f"{v} {n}" for v, n in sorted(best.items(), key=lambda x: -x[1])[:4])
+        print(f"{c} | {len(ratios)} | {statistics.median(ratios):.2f}, {ratios[-1]:.2f} | {tops}")
+
+
+# Candidate rules: changes to cuda_matmul, as plan()'s rule argument. A
+# dict's keys name the changes; left_extents maps (m, k, n) to whether the
+# left-view copy applies.
+RULES = {
+    "aligned": {"aligned": True},
+    "left_extents_any": {"left_extents": lambda m, k, n: True},
+    "wide_views": {"wide_views": True},
+    "left_copy": {"left_copy": True},
+    "aligned+left_copy": {"aligned": True, "left_copy": True},
+    "batched_views": {"batched_views": True},
+    "wide_min_blocks_32": {"wide_min_blocks": 32},
+    "wide_min_blocks_24": {"wide_min_blocks": 24},
+    "wide_max_padding_1.1": {"wide_max_padding": 1.1},
+    "wide_24_padding_1.1": {"wide_min_blocks": 24, "wide_max_padding": 1.1},
+    "all": {"aligned": True, "left_copy": True, "wide_views": True},
+}
+
+
+def report_rule(name, rule, rows):
+    changed = []
+    for key, t in rows.items():
+        pick = plan(key, rule)
+        base = plan(key)
+        if pick == base:
+            continue
+        if any(math.isnan(x) for x in t[pick]):
+            sys.exit(f"{name} picks {pick} for {key}, which has no time")
+        ratio = mean(t[pick]) / mean(t[base])
+        noise = max(spread(t[pick]), spread(t[base]))
+        changed.append((ratio, noise, key, base, pick))
+    print(f"\nrule {name}: {len(changed)} shapes change")
+    if not changed:
+        return
+    ratios = sorted(r for r, _, _, _, _ in changed)
+    print(f"  rule / main {ratios[0]:.2f} to {ratios[-1]:.2f}, median {statistics.median(ratios):.2f}")
+    for ratio, noise, key, base, pick in sorted(changed, reverse=True):
+        if ratio > 1 - noise:
+            print(f"  not a win: {key} {base} -> {pick} {ratio:.3f} (spread {noise:.3f})")
+
+
+def report_rows(rows, reasons):
+    print("\nkind view b MxKxN | main | fastest | main / fastest | reason")
+    for key in sorted(rows):
+        t = rows[key]
+        base = main_variant(key, t)
+        best_ms, best = fastest(key, t)
+        print(f"{' '.join(map(str, key[:3]))} {key[3]}x{key[4]}x{key[5]} | {base} {mean(t[base]):.5f} | "
+              f"{best} {best_ms:.5f} | {mean(t[base]) / best_ms:.2f} | {reasons[key]}")
+
+
+if __name__ == "__main__":
+    rows, reasons = load(sys.argv[1], sys.argv[2:] or PARTS)
+    print(f"{len(rows)} shapes in both passes")
+    report_classes(rows)
+    for name, rule in RULES.items():
+        report_rule(name, rule, rows)
+    report_rows(rows, reasons)
