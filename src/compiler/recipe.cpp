@@ -375,8 +375,9 @@ StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, const St
   else if (!sized)
     suffix = tiles_copy ? " of a copied transposed left operand" : " under the size threshold, 16 dividing M, N and K";
   const std::uint64_t wide_blocks = mm.batches * ((mm.m + 31) / 32) * ((mm.n + 31) / 32);
-  // No sweep has timed the 32x32 tile over a view read in place.
-  const bool wide_tile = !in_place && mm.m >= cuda_wide_tile_min_extent &&
+  // Over a right view read in place alone, the 32x32 tile was slower than the
+  // 16x16 tile on some shapes; over a left view it was faster.
+  const bool wide_tile = (!in_place || left_view) && mm.m >= cuda_wide_tile_min_extent &&
                          mm.n >= cuda_wide_tile_min_extent &&
                          wide_blocks >= cuda_wide_tile_min_blocks && fits(32);
   const std::uint64_t tile = register_tile ? 64 : wide_tile ? 32 : 16;

@@ -198,7 +198,7 @@ why a stage has its schedule:
 | `matmul below measured tile threshold` | a CUDA matmul of fewer than 2^24 products and fewer than 24 tiles of 64x64 outputs, or of fewer than 16 output rows or columns |
 | `strict 16x16x16 matmul` | tiled automatically: [`shared_tile(stage, 1)`](#blocks-and-shared-tiles) |
 | `strict 64x64x16 register-tiled matmul` | tiled automatically, with at least 24 tiles of 64x64 outputs across all batches: `shared_tile(stage, 4)` |
-| `strict 32x32x16 register-tiled matmul` | tiled automatically, with fewer, M and N of 32 or more, 17 or more tiles of 32x32 outputs and no operand read in place through a view: `shared_tile(stage, 2)` |
+| `strict 32x32x16 register-tiled matmul` | tiled automatically, with fewer, M and N of 32 or more, 17 or more tiles of 32x32 outputs and no right operand read in place through a view without the left one: `shared_tile(stage, 2)` |
 | `matmul whose padded tiles exceed the int index range` | a matmul above its tile threshold whose output, padded to whole 16x16 tiles, has more than 2^31 - 1 positions; scalar |
 | `strict 16x16x16 matmul reads a transposed operand in place` | ordinary 2D with M, N >= 32, tiled to read a transpose in place |
 | `strict 64x64x16 register-tiled matmul reads a transposed operand in place` | the same, with at least 24 tiles of 64x64 outputs |
@@ -618,7 +618,8 @@ has 24 or more of its blocks, `batches * ceil(M / 64) * ceil(N / 64)`, and its
 padding to whole 64x64 tiles has at most 2^31 - 1 positions; it is
 `shared_tile(stage, 2)`, the 32x32 tile, elsewhere where M and N are 32 or
 more, the output has 17 or more of its blocks, `batches * ceil(M / 32) *
-ceil(N / 32)`, and no operand is read in place through a view, and
+ceil(N / 32)`, and no right operand is read in place through a view without
+the left one, and
 `shared_tile(stage, 1)`, the 16x16 tile, otherwise. A matmul whose padding to
 whole 16x16 tiles would have more positions than that stays scalar.
 
@@ -1269,7 +1270,8 @@ register tile when its output covers at least 24 tiles of 64x64
 (`cuda_register_tile_min_blocks`), counting every batch; below that, the
 32x32x16 tile where M and N are 32 or more (`cuda_wide_tile_min_extent`), its
 output covers at least 17 tiles of 32x32 (`cuda_wide_tile_min_blocks`) and it
-reads no view in place, and the 16x16x16 tile otherwise
+reads no right operand in place through a view without the left one, and the
+16x16x16 tile otherwise
 ([the tile size threshold](#the-tile-size-threshold)). Each of the 64x64
 tile's 256 threads keeps a 4x4 block of outputs in registers, so one
 shared-memory read feeds four products. Fewer blocks than SMs leave the GPU
@@ -1349,8 +1351,17 @@ each, score a rule by the shapes where its pick is not the fastest:
   4x65x97x81.
 - `cuda_wide_tile_min_extent`, 32. Where the 16x16 tile was still picked, the
   32x32 tile ran 0.56 to 0.81 of its time on the 16 such shapes of the RTX 3060
-  Ti sweep and 0.72 to 0.83 on the 5 the RTX 5070 timed. No sweep timed it over
-  a view read in place, so such a matmul keeps the 16x16 tile.
+  Ti sweep and 0.72 to 0.83 on the 5 the RTX 5070 timed. Over a left view read
+  in place, alone or beside a right one, card #146 timed it on both GPUs on the
+  32 shapes where it changes the plan after the left-view copy: 0.58 to 0.90 of
+  the 16x16 tile's time on the RTX 3060 Ti and 0.71 to 0.94 on the RTX 5070.
+  Over a transposed right view alone, 2D or batched, it was slower on some
+  shapes, by up to 1.26 and 1.33, so such a matmul keeps the 16x16 tile.
+  Attention's PV, whose right operand is a head view with contiguous rows, ran
+  faster on it (0.61 to 0.63 and 0.74 to 0.84 on 4 shapes), but no program
+  reads that view in place (the transformer copies it with its fused
+  producer), and four shapes do not set a rule for such views, so PV keeps the
+  16x16 tile in place too.
 - `cuda_wide_tile_min_blocks`, 17. Those shapes all had 32 or more blocks of
   the 32x32 tile. Over a copied transposed operand on the RTX 3060 Ti, the
   32x32 tile ran 0.61 to 0.88 of the 16x16 tile's time on the 14 shapes with

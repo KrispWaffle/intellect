@@ -269,6 +269,11 @@ collapsed. -->
 
     ### Performance
 
+    - A CUDA matmul that reads a transposed left view in place takes the 32x32 tile
+      where the 32x32 rule picks it, instead of the 16x16 tile: 0.58 to 0.90 of
+      main's time on an RTX 3060 Ti and 0.71 to 0.94 on an RTX 5070 on the 32 shapes
+      it changes. A right view read in place alone keeps the 16x16 tile. (#146)
+
     - A 2D CUDA matmul copies a transposed left operand and tiles the copy by its
       shape, no longer within card #107's timed extents: where the copy tiles and
       M is 64 or less with a copy of at most 2^21 elements, or K is 1,024 or more
