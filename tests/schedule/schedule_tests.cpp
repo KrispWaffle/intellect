@@ -3878,6 +3878,14 @@ static void matmul_views() {
                                             " keeps the scalar matmul under the size threshold");
     }
   }
+  auto wide_left = plan_stages(graph.lower(matmul(transpose(input({512, 784})), input({512, 64}))),
+                               genType::CUDA, ScheduleMode::Default);
+  check(wide_left.stages.size() == 1 && cuda_tile_of(wide_left.stages[0]) == 32,
+        "CUDA 784x512x64 left view takes the 32x32 tile in place");
+  auto narrow_right = plan_stages(graph.lower(matmul(input({192, 1024}), transpose(input({96, 1024})))),
+                                  genType::CUDA, ScheduleMode::Default);
+  check(narrow_right.stages.size() == 1 && cuda_tile_of(narrow_right.stages[0]) == 16,
+        "CUDA 192x1024x96 right view keeps the 16x16 tile in place");
   auto both = plan_stages(graph.lower(matmul(transpose(deep), transpose(deep_rows))), genType::CUDA,
                           ScheduleMode::Default);
   check(both.stages.size() == 1 && tiles(both) == 1, "CUDA matmul of two transposed views tiles both in place");

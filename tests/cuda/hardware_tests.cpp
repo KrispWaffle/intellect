@@ -1449,6 +1449,24 @@ static void automatic_view_tiles(bool reuse) {
     equal_bits(run_poisoned(copied_kernel, tag), host_matmul(lhs, rhs).values, tag);
   }
 }
+static void automatic_wide_left_views(bool reuse) {
+  HostRandom rng(41);
+  for (auto [batches, rows, inner, columns] : {std::tuple{1, 784, 512, 64}, {8, 64, 512, 64}}) {
+    const std::vector<int> lhs_shape = batches == 1 ? std::vector<int>{rows, inner} : std::vector<int>{batches, rows, inner};
+    const std::vector<int> rhs_shape = batches == 1 ? std::vector<int>{inner, columns} : std::vector<int>{batches, inner, columns};
+    const auto lhs = host_random(rng, lhs_shape), rhs = host_random(rng, rhs_shape);
+    const auto stored_lhs = host_permute(lhs, batches == 1 ? std::vector<int>{1, 0} : std::vector<int>{0, 2, 1});
+    auto x = std::make_shared<Tensor>(stored_lhs.shape, stored_lhs.values);
+    auto y = std::make_shared<Tensor>(rhs.shape, rhs.values);
+    GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+    auto generated = generate(matmul(transpose(x), y), go);
+    const std::string tag = "automatic 32x32 tile over a left view " + std::to_string(batches) + "x" +
+                            std::to_string(rows) + "x" + std::to_string(inner) + "x" + std::to_string(columns);
+    check(generated.launches.size() == 1 && cuda_tile_of(generated.plan.stages.at(0)) == 32, tag + " reads in place");
+    auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+    equal_bits(run_poisoned(kernel, tag), host_matmul(lhs, rhs).values, tag);
+  }
+}
 static void automatic_batched_tiles(bool reuse) {
   HostRandom rng(37);
   const int t = 260, h = 4, d = 64;
@@ -1941,6 +1959,7 @@ int main(int argc,char **argv) {
       tiled_epilogue_oracle(reuse);
       for (int tile : {16, 64}) view_tiles(reuse, tile);
       automatic_view_tiles(reuse);
+      automatic_wide_left_views(reuse);
       automatic_batched_tiles(reuse);
       small_view_tiles(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
