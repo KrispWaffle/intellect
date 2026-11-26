@@ -508,14 +508,16 @@ illegal instruction encoding (warp error 0x9) at offset 0x150 of its code, on
 - The offset is the one `cuobjdump -sass` prints for the stage's function in
   the cubin NVRTC builds from the kernel's source; 0x150 above is that
   kernel's `BPT.TRAP`. A trap accesses nothing, so it names no address.
-- Nerve names the codes it saw RM's own kernel log name on the RTX 3060 Ti:
-  0x9, an illegal instruction encoding, which `__trap()` raises; 0xe, an
-  out-of-range address, which a shared access past its allocation and a stack
-  overflow raise; and 0xf, a misaligned address. Another code is reported as a
-  number.
+- Nerve names the codes it saw RM's own kernel log name on the RTX 3060 Ti,
+  which the RTX 5070 reports for the same kernels: 0x9, an illegal
+  instruction encoding, which `__trap()` raises; 0xe, an out-of-range
+  address, which a shared access past its allocation and a stack overflow
+  raise; and 0xf, a misaligned address. Another code is reported as a number.
 - The SM error state names no block or thread, and the first SM that reports
   an error is the one described. A misaligned access to an unmapped page
-  raises an MMU fault and a warp error, and the error names both.
+  raises an MMU fault, and on the RTX 3060 Ti in some runs also the warp
+  error; the error names what was raised. The RTX 5070 has raised the MMU
+  fault alone, error 31.
 - Nerve reads it from the debugger object, with RM's count of the SMs, once
   the error has reached the host: 3 to 9 ms more on the RTX 3060 Ti.
 
@@ -527,7 +529,7 @@ The kernel module resets the faulting channel and logs the same code as an
 `Xid` in the kernel log. The error reaches the waiting host within tens of
 milliseconds. The page comes from a debugger object each context attaches to
 its compute engine. The GPU's MMU records the page, not the address: a write
-to `0x7f0000000124` names the page at `0x7f0000000000` on the RTX 3060 Ti.
+to `0x7f0000000124` names the page at `0x7f0000000000` on both GPUs.
 
 ## Limits
 

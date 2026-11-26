@@ -1332,9 +1332,9 @@ static void launch_faults(bool timed) {
   }
 }
 
-static void warp_faults(bool timed) {
+static size_t warp_faults(bool timed) {
   struct Kind {
-    const char *what, *statement, *reported;
+    const char *what, *statement, *reported, *may_also = nullptr;
   };
   // The GPU records no address for a trap.
   const Kind kinds[] = {
@@ -1343,9 +1343,11 @@ static void warp_faults(bool timed) {
        " stopped on an illegal instruction encoding (warp error 0x9) at offset 0x"},
       {"a misaligned write", "*(volatile float *)((char *)b1 + 2) = 1.0f;",
        " stopped on a misaligned address (warp error 0xf) accessing 0x"},
+      // The RTX 3060 Ti reports the MMU fault and, in some runs, the warp error
+      // too; the RTX 5070 has reported the MMU fault alone.
       {"a misaligned write to an unmapped page", "*(volatile float *)0x7f0000000002ull = 1.0f;",
-       " faulted writing the page at 0x7f0000000000; stage kernel_s0_l3 stopped on a misaligned address (warp error 0xf) "
-       "accessing 0x7f0000000002 at offset 0x"},
+       " faulted writing the page at 0x7f0000000000;",
+       "stage kernel_s0_l3 stopped on a misaligned address (warp error 0xf) accessing 0x7f0000000002 at offset 0x"},
       {"a shared write out of range", "extern __shared__ float s[]; volatile float *p = s; p[1000000] = 1.0f;",
        " stopped on an out-of-range address (warp error 0xe) accessing 0x"},
   };
@@ -1409,7 +1411,11 @@ static void warp_faults(bool timed) {
                                              [&] { return "its output is " + std::to_string(out[0]); });
       check(error.find(" while running fault") != std::string::npos, what + " names the kernel: " + error);
       names_only(error, "kernel", kernel_layout, 2, kind.reported, what);
-      offset_is_an_instruction(error, what);
+      if (!kind.may_also) offset_is_an_instruction(error, what);
+      else if (error.find(" stopped on ") != std::string::npos) {
+        check(error.find(kind.may_also) != std::string::npos, what + " reports the warp error it raised: " + error);
+        offset_is_an_instruction(error, what);
+      }
       others_still_work([&] { kernel.run(); }, what);
     });
   }
@@ -1439,7 +1445,7 @@ static void warp_faults(bool timed) {
     offset_is_an_instruction(error, what);
     others_still_work([&] { program.run(); }, what);
   });
-  check(!failures, std::to_string(failures) + " warp fault cases failed" + suffix);
+  return failures;
 }
 
 static void fault(bool timed) {
@@ -1547,13 +1553,15 @@ int main(int argc, char **argv) {
     stage_timing();
     timed_runs();
     timed_programs();
+    size_t warp_failures = 0;
     for (bool timed : {false, true}) {
       fault(timed);
       queued_fault(timed);
       program_fault(timed);
       launch_faults(timed);
-      warp_faults(timed);
+      warp_failures += warp_faults(timed);
     }
+    check(!warp_failures, std::to_string(warp_failures) + " warp fault cases failed");
     std::cout << "nerve hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;
   } catch (const std::exception &e) {
