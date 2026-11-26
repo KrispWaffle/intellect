@@ -3,6 +3,7 @@
 
 #include "compiler/kernel.hpp"
 #include "backends/cuda/device.hpp"
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -32,6 +33,11 @@ struct CudaJitOptions {
   // cache errors never fail a compile. The CUDA driver keeps its own
   // PTX-to-device-code cache via CUDA_CACHE_PATH.
   std::filesystem::path compile_cache_directory;
+  // Stops an NVRTC compile that runs longer, with an error, at NVRTC's next
+  // check, which can come seconds late. The driver's compile of the PTX to
+  // the GPU's code, at module load, has no such check and is not bounded.
+  // Unset: no limit. Needs NVRTC 12.8 or later; older ones reject it.
+  std::optional<std::chrono::milliseconds> compile_timeout;
 };
 // Graph activity since compile. Direct launches leave every count at zero.
 struct CudaGraphInfo {

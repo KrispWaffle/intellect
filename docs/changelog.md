@@ -96,6 +96,11 @@ collapsed. -->
 
     ### Added
 
+    - `CudaJitOptions::compile_timeout` and `CompileOptions::cuda.compile_timeout`
+      stop an NVRTC compile that runs longer, and the schedule search gives each
+      CUDA trial its `compile_timeout`, 10 s by default, as it does C and LLVM
+      trials. NVRTC stops at its next check of the time, which can come seconds
+      late; the driver's compile of the PTX at module load stays unbounded.
     - **Inkling-2-Mini example:** `examples/inkling/inkling_chat.cpp` chats
       with Thinking Machines' 26B-parameter mixture of experts in the terminal,
       and `examples/inkling/chat/server.py` serves a chat page around it. The

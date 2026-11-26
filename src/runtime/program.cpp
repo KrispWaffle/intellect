@@ -230,7 +230,7 @@ GenerateOptions generate_options(const CompileOptions &options) {
     const auto &cuda = options.cuda;
     if (cuda.context || cuda.reuse_device_buffers != defaults.reuse_device_buffers ||
         cuda.reuse_scratch != defaults.reuse_scratch || cuda.graphs || cuda.stage_timing ||
-        !cuda.compile_cache_directory.empty())
+        !cuda.compile_cache_directory.empty() || cuda.compile_timeout)
       reject("CUDA options require a CUDA device");
   }
   if (device.kind() != Device::Kind::CPU) {
@@ -321,6 +321,7 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     cuda.graphs = options.cuda.graphs;
     cuda.stage_timing = options.cuda.stage_timing;
     cuda.compile_cache_directory = options.cuda.compile_cache_directory;
+    cuda.compile_timeout = options.cuda.compile_timeout;
     impl->lane = "CUDA device " + std::to_string(cuda.device);
     viz::Span span("compile", impl->viz_id, impl->lane);
     impl->cuda = std::make_unique<cuda_detail::ProgramExecutor>(

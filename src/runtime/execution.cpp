@@ -97,6 +97,8 @@ static void check_options(Device device, const CompileOptions &options) {
       reject("options.cuda.stage_timing requires a CUDA device");
     if (cuda.compile_cache_directory != defaults.compile_cache_directory)
       reject("options.cuda.compile_cache_directory requires a CUDA device");
+    if (cuda.compile_timeout)
+      reject("options.cuda.compile_timeout requires a CUDA device");
   }
   if (device.kind() != Device::Kind::Nerve &&
       !options.nerve.compile_cache_directory.empty())
@@ -190,6 +192,7 @@ struct Kernel::Impl {
       cuda.graphs = options.cuda.graphs;
       cuda.stage_timing = options.cuda.stage_timing;
       cuda.compile_cache_directory = options.cuda.compile_cache_directory;
+      cuda.compile_timeout = options.cuda.compile_timeout;
       impl = std::make_unique<Impl>(
           device, CudaJitKernel::compile(std::move(kernel), cuda));
     }

@@ -35,6 +35,7 @@ struct CudaExecutionOptions {
   bool graphs = false; // CudaJitOptions::graphs
   bool stage_timing = false; // CudaJitOptions::stage_timing
   std::filesystem::path compile_cache_directory; // CudaJitOptions::compile_cache_directory
+  std::optional<std::chrono::milliseconds> compile_timeout; // CudaJitOptions::compile_timeout
 };
 
 struct NerveExecutionOptions {

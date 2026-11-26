@@ -1668,6 +1668,24 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   set_cpu_threads(0);
 }
 
+// The search gives each CUDA trial's NVRTC compile its compile_timeout, as
+// hanging_compiles shows for C: a timeout no NVRTC compile meets rejects
+// every trial, and the requested kernel, compiled with the caller's options,
+// is the selection.
+void cuda_compile_timeout() {
+  HostRandom rng(20261126);
+  const auto kernel = generate(matmul(random(rng, {64, 64}), random(rng, {64, 64})),
+                               options(Backend::CUDA, ScheduleMode::Baseline));
+  ScheduleSearchOptions search;
+  search.cache_directory.clear();
+  search.compile_timeout = std::chrono::milliseconds(1);
+  const auto found = search_schedule(kernel, {}, search);
+  check(found.complete && found.measured == 1 && found.rejected >= schedule_moves(kernel.plan, 0, Backend::CUDA).size() &&
+            found.kernel.source == kernel.source,
+        "CUDA: every trial past its compile_timeout is rejected and the requested kernel stays: " +
+            std::to_string(found.rejected) + " rejected");
+}
+
 template <class Run>
 void cuda_sum_search(const fs::path &cache, Run run) {
   HostRandom rng(20261115);
@@ -1765,6 +1783,7 @@ int cuda(bool required, const fs::path &work_root) {
   reordering_bench(Backend::CUDA, {}, "CUDA", run);
   cuda_sum_search(work_root / "sum-order-cache", run);
   cuda_op_search(work_root / "cuda-op-cache", run);
+  cuda_compile_timeout();
   return 0;
 }
 }

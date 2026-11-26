@@ -21,8 +21,10 @@ struct ScheduleSearchOptions {
   // and each timing round, so a search overruns it by at most one of those,
   // a set's checks included.
   std::optional<std::chrono::milliseconds> budget;
-  // Time one trial's C or LLVM compile may take before its plan is rejected.
-  // NVRTC compiles CUDA plans in this process and has no timeout.
+  // Time one trial's C or LLVM compile, or its CUDA plan's NVRTC compile, may
+  // take before its plan is rejected. NVRTC stops at its next check, which
+  // can come seconds late; the driver's compile of a CUDA plan's PTX at load
+  // has no limit.
   std::chrono::milliseconds compile_timeout{10000};
   // Plans kept after each batch, from 1.
   int beam = 2;

@@ -20,6 +20,7 @@
 
 #if INTELLECT_ENABLE_CUDA
 #include "cuda_build_fingerprint.hpp"
+#include <cuda.h>
 #include <nvrtc.h>
 #endif
 
@@ -275,8 +276,27 @@ std::vector<char> CudaJitKernel::Impl::ptx(const std::string &source, CudaTiming
       "nvrtcCreateProgram");
   std::vector<const char *> opts;
   for (const auto &s : compiler_options) opts.push_back(s.c_str());
+  // NVRTC calls this at points through the compile and stops once it returns
+  // 1, which it then does at every later call, as NVRTC requires.
+  const auto deadline = options.compile_timeout ? t + *options.compile_timeout : Clock::time_point::max();
+  if (options.compile_timeout) {
+#if CUDA_VERSION >= 12080
+    rtc(nvrtcSetFlowCallback(
+            program.value,
+            [](void *payload, void *) { return Clock::now() >= *static_cast<const Clock::time_point *>(payload) ? 1 : 0; },
+            const_cast<Clock::time_point *>(&deadline)),
+        "nvrtcSetFlowCallback");
+#else
+    reject("compile_timeout needs NVRTC 12.8 or later");
+#endif
+  }
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::Compile);
   auto result = nvrtcCompileProgram(program.value, static_cast<int>(opts.size()), opts.data());
+#if CUDA_VERSION >= 12080
+  if (result == NVRTC_ERROR_CANCELLED)
+    fail("nvrtcCompileProgram: stopped after " + std::to_string(options.compile_timeout->count()) +
+         " ms, past the compile_timeout");
+#endif
   size_t log_size = 0;
   rtc(nvrtcGetProgramLogSize(program.value, &log_size), "nvrtcGetProgramLogSize");
   std::string log(log_size, '\0');
@@ -559,6 +579,8 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
                                         bool standalone_resources, bool load) {
   if (options.graphs && options.stage_timing)
     reject("stage timing requires direct launches; disable graphs");
+  if (options.compile_timeout && options.compile_timeout->count() <= 0)
+    reject("compile_timeout must be positive");
 #if INTELLECT_ENABLE_CUDA
   if (options.context && !options.context->impl)
     throw std::logic_error("cuda jit: explicit context was moved from");

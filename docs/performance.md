@@ -2896,8 +2896,18 @@ holds the whole limit. A compile that runs longer or holds more is stopped and
 its plan is rejected like one that fails to compile, and the search goes on
 with the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
 second more to report where it was.
-NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
-trials have no compile timeout.
+A CUDA trial's NVRTC compile may take the same `compile_timeout`, or the
+`options.cuda.compile_timeout` the search was given if that is shorter, and
+is rejected past it. NVRTC checks the time at points through its compile, so
+it stops up to seconds late ([compile timeout](cuda.md#compile-once-run-repeatedly)).
+Two bounds stay absent on CUDA. The driver compiles a trial's PTX to the GPU's
+code when the search loads the module into its own context, which it must do to
+time the plan, and that load cannot be stopped. And NVRTC and the driver run
+inside the process, where no memory limit can stop them without stopping the
+process. Neither came near the native bounds in a search of the MNIST step on
+an RTX 5070: of 314 trials, NVRTC took at most 225 ms (median 20 ms) and the
+driver's load at most 117 ms (median 8 ms) with its cache empty
+([benchmarks/2026-11-26-search-worth-it](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-search-worth-it)).
 
 A batch's new native plans (C, LLVM and assembly) compile at once,
 `compile_jobs` of them at a time (`ScheduleSearchOptions::compile_jobs`). Each
