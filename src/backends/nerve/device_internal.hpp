@@ -104,6 +104,10 @@ struct Gpu {
   static constexpr std::uint32_t start_stamp_payload = 1;
   void launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp = 0);
   void drain();
+  // What the SMs' error state says about the last error, as a GPU error's
+  // message names it; empty when no SM holds one. nerve.hardware also reads it
+  // after a run that reported nothing.
+  std::string warp_error(const Work &running, size_t stage);
   std::uint64_t finished_stages_signal() const;
   static constexpr std::uint64_t shared_window = 0x729400000000ull, stack_window = 0x729300000000ull;
 
@@ -155,7 +159,6 @@ private:
   void finish(std::uint32_t sequence);
   void drain_before_free() noexcept;
   void wait(unsigned slot, std::uint32_t sequence);
-  std::string warp_error(const Work &running, size_t stage);
   void copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes);
 };
 
