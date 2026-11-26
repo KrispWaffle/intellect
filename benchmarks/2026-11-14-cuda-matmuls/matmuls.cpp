@@ -58,11 +58,11 @@
 //   intellect matmuls.cpp --set smoke --out smoke
 //   intellect matmuls.cpp --set all --list          # the shapes, nothing run
 //   intellect matmuls.cpp --set below --part 1/3 --out below-p1
-// --set is all, plain, transposed, below, beyond, wide, wideviews, smoke or none; --part
+// --set is all, plain, transposed, below, beyond, wide, wideviews, aligned, smoke or none; --part
 // P/N runs rows P, P + N, P + 2N, ... of the set (1-based), so a set splits
 // into N parts that each run alone; --samples (7), --target-ms (3).
 // all is plain and transposed, the sets of cards #95 and #107; below, beyond
-// wide and wideviews are card #146's (README.md, "Card #146").
+// wide, wideviews and aligned are card #146's (README.md, "Card #146").
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
 #include "backends/cuda/runtime_test.hpp"
@@ -345,6 +345,19 @@ std::vector<Shape> wideviews_shapes() {
   return r;
 }
 
+// Rule 1 of card #146 (a stored 2D matmul under the size threshold tiles
+// where 16 divides M, N and K, K is 128 or more and M * N is 16,384 or more)
+// reaches skinny shapes the below set does not time: M or N of 512 or more.
+std::vector<Shape> aligned_shapes() {
+  std::vector<Shape> r;
+  for (int m : {16, 32, 64, 128, 256, 512, 1024})
+    for (int n : {16, 32, 64, 128, 256, 512, 1024})
+      for (int k : {128, 256, 512, 1024})
+        if (std::int64_t(m) * n >= 16384 && (m >= 512 || n >= 512) && !sized(1, m, k, n))
+          r.push_back({"aligned-2d", 1, m, k, n});
+  return r;
+}
+
 std::vector<Shape> shapes(const std::string &set) {
   std::vector<Shape> r;
   if (set == "plain" || set == "all") r = plain_shapes();
@@ -364,6 +377,7 @@ std::vector<Shape> shapes(const std::string &set) {
   if (set == "beyond") r = beyond_shapes();
   if (set == "wide") r = wide_shapes();
   if (set == "wideviews") r = wideviews_shapes();
+  if (set == "aligned") r = aligned_shapes();
   if (r.empty() && set != "none") throw std::invalid_argument("unknown --set " + set);
   return r;
 }

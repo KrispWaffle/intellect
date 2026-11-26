@@ -1,0 +1,25 @@
+family,b,m,k,n,reps,scalar_ms,shared16_ms,shared32_ms,shared64_ms,shared128_ms,default_schedule,default_reason,other_cpus
+aligned-2d,1,16,128,1024,325,0.00987,0.00659,0.00663,0.00937,0.01582,"scalar","matmul below measured tile threshold",2.39
+aligned-2d,1,16,256,1024,225,0.01774,0.01146,0.01150,0.01690,0.02986,"scalar","matmul below measured tile threshold",1.01
+aligned-2d,1,16,512,1024,122,0.03243,0.02125,0.02124,0.03216,0.05810,"scalar","matmul below measured tile threshold",0.80
+aligned-2d,1,32,128,512,366,0.00813,0.00674,0.00694,0.01019,0.01633,"scalar","matmul below measured tile threshold",0.00
+aligned-2d,1,32,256,512,213,0.01378,0.01165,0.01212,0.01869,0.03079,"scalar","matmul below measured tile threshold",0.09
+aligned-2d,1,32,512,512,127,0.02499,0.02160,0.02263,0.03576,0.05969,"scalar","matmul below measured tile threshold",0.06
+aligned-2d,1,32,128,1024,325,0.01553,0.01048,0.00711,0.01023,0.01632,"scalar","matmul below measured tile threshold",0.10
+aligned-2d,1,32,256,1024,195,0.02749,0.01899,0.01230,0.01871,0.03079,"scalar","matmul below measured tile threshold",0.05
+aligned-2d,1,64,128,512,325,0.01243,0.01060,0.00710,0.01196,0.02032,"scalar","matmul below measured tile threshold",0.00
+aligned-2d,1,64,256,512,209,0.02303,0.01918,0.01228,0.02186,0.03834,"scalar","matmul below measured tile threshold",0.09
+aligned-2d,1,64,128,1024,244,0.02708,0.01634,0.01056,0.01201,0.02037,"scalar","matmul below measured tile threshold",0.01
+aligned-2d,1,128,128,512,239,0.02595,0.01634,0.01042,0.01200,0.03031,"scalar","matmul below measured tile threshold",0.05
+aligned-2d,1,512,128,32,325,0.00798,0.00673,0.00699,0.00905,0.01258,"scalar","matmul below measured tile threshold",0.00
+aligned-2d,1,512,256,32,220,0.01381,0.01163,0.01227,0.01625,0.02327,"scalar","matmul below measured tile threshold",0.04
+aligned-2d,1,512,512,32,122,0.02566,0.02142,0.02277,0.03085,0.04480,"scalar","matmul below measured tile threshold",0.00
+aligned-2d,1,512,128,64,325,0.01225,0.01061,0.00713,0.01190,0.01850,"scalar","matmul below measured tile threshold",0.00
+aligned-2d,1,512,256,64,195,0.02275,0.01913,0.01252,0.02195,0.03488,"scalar","matmul below measured tile threshold",0.04
+aligned-2d,1,512,128,128,225,0.02223,0.01631,0.01043,0.01201,0.02999,"scalar","matmul below measured tile threshold",0.67
+aligned-2d,1,1024,128,16,366,0.00781,0.00680,0.00595,0.00692,0.01028,"scalar","matmul below measured tile threshold",0.01
+aligned-2d,1,1024,256,16,244,0.01381,0.01177,0.00994,0.01216,0.01883,"scalar","matmul below measured tile threshold",0.00
+aligned-2d,1,1024,512,16,122,0.02577,0.02143,0.01772,0.02256,0.03596,"scalar","matmul below measured tile threshold",0.18
+aligned-2d,1,1024,128,32,325,0.01234,0.01068,0.00727,0.00917,0.01262,"scalar","matmul below measured tile threshold",0.04
+aligned-2d,1,1024,256,32,195,0.02279,0.01909,0.01269,0.01642,0.02330,"scalar","matmul below measured tile threshold",0.01
+aligned-2d,1,1024,128,64,225,0.02220,0.01621,0.01055,0.01202,0.01852,"scalar","matmul below measured tile threshold",0.04

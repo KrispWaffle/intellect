@@ -29,7 +29,7 @@ from collections import defaultdict
 PLAIN = ("scalar", "shared16", "shared32", "shared64")
 VIEWS = ("copy_scalar", "copy16", "copy32", "copy64", "inplace16", "inplace32", "inplace64",
          "lcopy16", "lcopy32", "lcopy64", "default")
-PARTS = ("below1", "below2", "below3", "beyond", "wide1", "wide2", "wideviews")
+PARTS = ("below1", "below2", "below3", "beyond", "wide1", "wide2", "wideviews", "aligned")
 
 
 def load(gpu, parts=PARTS):
