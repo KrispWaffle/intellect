@@ -933,9 +933,16 @@ read. The rule, in every mode and on every backend:
   epilogue, reads stored gathers too.
 
 A gather with two readers, one read by an elementwise stage, a matmul, another
-gather or a scatter, and a returned one are stored as before. Fusing changes
-no sum's order, so the stage gives the bits of the stored plan under the same
-schedule.
+gather or a scatter, and a returned one are stored as before. Fusing by itself
+changes no sum's order: under one schedule the stage gives the stored plan's
+bits. The schedule can differ on CUDA under `Default`, as for any fused
+producer. A sum over stored rows may take a
+[reduction tile](#the-tile-against-the-tree), which adds in the sequential
+order, and a sum that reads its gather takes a
+[tree](#cuda-tree-reductions), so `sum(gather(table, ids), {1})` of 4,096 rows
+of 32 may round differently than it did as two stages. It ran in 0.80 to 0.95
+of their time at five shapes on an RTX 5070
+([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-gather-load)).
 
 A mixture of experts' mat-vec,
 `sum(dequantize(gather(q, ids), gather(scales, ids), nullptr, 16) * x, {2})`
