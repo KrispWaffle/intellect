@@ -15,8 +15,8 @@ using TensorList = std::vector<std::shared_ptr<Tensor>>;
 struct FunctionOptions {
   // Compiles one program for all outputs with C on the CPU, on CUDA or Nerve,
   // or on WebGPU when resident, and a kernel per output otherwise. On CUDA, set
-  // compile.cuda.graphs to replay each program as a CUDA graph; tuning and
-  // reuse_device_buffers = false are rejected at construction.
+  // compile.cuda.graphs to replay each program as a CUDA graph;
+  // reuse_device_buffers = false is rejected at construction.
   CompileOptions compile;
   // Plans kept per function, one per input-shape signature. A new signature
   // past the limit evicts the least recently called plan. Must be nonzero.

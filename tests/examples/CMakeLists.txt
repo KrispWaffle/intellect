@@ -221,10 +221,6 @@ if(INTELLECT_ENABLE_CUDA)
         TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
         PROPERTIES FIXTURES_REQUIRED cuda_driver)
     set_property(TEST example.cuda_residency_bench APPEND PROPERTY FIXTURES_REQUIRED cuda_residency_bench_dir)
-    intellect_add_cuda_test(example.cuda_tuning intellect
-        ARGS --cache-dir "${example_cache}" "${examples}/basics/cuda_tuning.cpp"
-        GPU_EXCLUSIVE TIMEOUT 180 LABELS examples cuda WORKING_DIRECTORY "${example_dir}"
-        PROPERTIES FIXTURES_REQUIRED cuda_driver)
     intellect_add_cuda_test(example.execution.cuda intellect
         ARGS --cache-dir "${example_cache}" "${examples}/basics/execution.cpp" --cuda --device 0
         TIMEOUT 180 LABELS examples execution cuda WORKING_DIRECTORY "${example_dir}"

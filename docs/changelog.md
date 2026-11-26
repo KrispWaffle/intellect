@@ -18,6 +18,15 @@ collapsed. -->
 
     ### Breaking changes
 
+    - The CUDA first-run matmul tuner is gone: `CudaTuneOptions`,
+      `CudaJitOptions::tune`, `CudaExecutionOptions::tune`,
+      `CudaJitKernel::tuning()` and the `CudaTune*` types are removed. On six
+      matmul+bias kernels under `Default` on an RTX 5070 its selection ran in
+      the time of the `Default` kernel, within 1%, because its tiled candidate
+      is the tile `Default` already plans, and it cost 29 to 65 ms on the first
+      call. Use the [schedule search](performance.md#schedule-search) instead:
+      `search_schedule` for one kernel, or `BEAM=N` or `set_compile_search`
+      to search every compile.
     - `CudaOpGradient` is now `CustomGradient`, the rule type that
       `custom_gradient()` takes. ([#318](https://github.com/KrispWaffle/intellect/pull/318))
     - `storage_bytes(type)` is gone, since a u4 element is half a byte:

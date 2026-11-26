@@ -8,13 +8,6 @@ intellect_add_test_program(intellect_cuda_source_tests SOURCES source_tests.cpp)
 intellect_add_test(cuda.source TIMEOUT 120 LABELS cuda source COMMAND intellect_cuda_source_tests)
 intellect_add_test_program(intellect_cuda_access_tests SOURCES access_tests.cpp)
 intellect_add_test(cuda.access TIMEOUT 300 LABELS cuda source unit COMMAND intellect_cuda_access_tests)
-intellect_add_test_program(intellect_cuda_tuning_source_tests SOURCES tuning_source_tests.cpp)
-intellect_add_test(cuda.tuning.source TIMEOUT 120 LABELS cuda source unit
-    COMMAND intellect_cuda_tuning_source_tests)
-intellect_add_test_program(intellect_cuda_tune_key_tests
-    SOURCES tune_key_tests.cpp LIBRARIES Threads::Threads)
-intellect_add_test(cuda.tune.key TIMEOUT 120 LABELS cuda source unit
-    COMMAND intellect_cuda_tune_key_tests)
 
 if(NOT INTELLECT_ENABLE_CUDA)
     return()
@@ -44,7 +37,3 @@ intellect_add_test_program(intellect_cuda_op_tests SOURCES op_tests.cpp)
 intellect_test_work_dir(op_nvrtc_cache cuda-op-nvrtc)
 intellect_add_cuda_test(cuda.op intellect_cuda_op_tests ARGS --nvrtc-cache "${op_nvrtc_cache}"
     TIMEOUT 600 LABELS cuda PROPERTIES FIXTURES_REQUIRED cuda_driver)
-intellect_add_test_program(intellect_cuda_tuning_tests NUMERIC_CASES STRICT_FP
-    SOURCES tuning_tests.cpp)
-intellect_add_cuda_test(cuda.tuning intellect_cuda_tuning_tests GPU_EXCLUSIVE TIMEOUT 600 LABELS cuda tuning
-    PROPERTIES FIXTURES_REQUIRED cuda_driver)

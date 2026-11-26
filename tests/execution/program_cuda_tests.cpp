@@ -446,9 +446,7 @@ void rejected_and_empty() {
   Training t;
   ScopedDriverProbe probe;
   CudaJitOptions bad;
-  bad.tune.enabled = true;
-  rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, bad); }, "program tuning rejected");
-  bad = {}; bad.reuse_device_buffers = false;
+  bad.reuse_device_buffers = false;
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, bad); }, "nonpersistent storage rejected");
   bad = {}; bad.stage_timing = bad.graphs = true;
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, bad); }, "graph stage timing rejected");

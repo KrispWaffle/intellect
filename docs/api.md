@@ -133,7 +133,6 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel skips a tensor input, and a `jit()` function a captured tensor, whose `version` has not moved since its last upload. |
 | `cuda.reuse_scratch` | True; a kernel's scratch bindings share memory when their lifetimes allow ([scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention)). A program's stages have no scratch, so `jit()` functions and training steps ignore it. |
-| `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
 | `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#ptx-cache)). |
@@ -142,10 +141,10 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `nerve.stage_timing` | Nerve only. False; per-launch GPU times in `timings().stage_ms` and `nerve_timings()` are opt-in ([stage timing](nerve.md#time-each-stage)). |
 
 Nondefault settings for the inactive executor are rejected rather than ignored.
-For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
+For example, CPU compilation rejects CUDA graphs, and CUDA compilation rejects a
 native compiler path. Assigning an inactive setting its default value is harmless.
-Graph optimization, scheduling, and tuning are separate controls; tuning is
-opt-in.
+Graph optimization and scheduling are separate controls; to measure other
+schedules for a kernel, use the [schedule search](performance.md#schedule-search).
 `ScheduleMode::Default` splits C and LLVM sums and means of 32 or
 more terms over trailing axes ([CPU split sums](performance.md#cpu-split-sums)), and on CUDA
 it folds sums and means as [trees](cuda.md#tree-reductions) and in
@@ -188,10 +187,8 @@ output reuse through the common API.
 `kernel.device()`, `backend()`, and `generated()` describe the selected executor.
 `kernel.cuda()` returns a checked `const CudaJitKernel &`; it throws
 `std::logic_error` for a CPU or moved-from kernel. Use that view for `context()`,
-resident `run_device`, timings, scratch inspection, and tuning results. It cannot
-replace the owned executor and does not extend the kernel's lifetime. With tuning
-enabled, fetch `generated()` and `scratch_info()` metadata after the first eligible
-run because selection can invalidate previously obtained references.
+resident `run_device`, timings, scratch inspection, and graph counters. It cannot
+replace the owned executor and does not extend the kernel's lifetime.
 
 ### Compile generated source
 
@@ -211,7 +208,7 @@ ordinal 0 unless an explicit compatible device selects another ordinal. An expli
 backend must match exactly. Any engaged `options.graph`, even default-valued
 `options.graph.emplace()`, is rejected because generation already happened. The
 wrapper forwards the supplied source, bindings, ABI, and launch metadata without
-regeneration. Opt-in CUDA tuning may still select another verified implementation.
+regeneration.
 
 `search_schedule(generated, options)` measures other schedules for a generated
 kernel's stages on the selected device and returns the fastest plan it found as
@@ -290,8 +287,7 @@ specialization holds the values live at once rather than every value.
   device copy of each captured ARRAY tensor, so another input shape adds only
   its own values ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-jit-captured-copies)). Set `compile.cuda.graphs` to replay a
   call's launches as one CUDA graph. The program needs persistent device
-  buffers and does not support tuning, so the constructor rejects
-  `compile.cuda.tune.enabled`,
+  buffers, so the constructor rejects
   `compile.cuda.reuse_device_buffers = false`, and graphs combined with
   `stage_timing`. A CUDA function whose outputs are all its inputs or captured
   tensors compiles no kernels; each call uploads those values that changed and
@@ -1344,8 +1340,7 @@ arrays the step reads [whose `version` moved](cuda.md#unchanged-inputs) since
 their last upload, so an unchanged batch stays on the device. It copies back
 the loss and the updated values together. A failed copy leaves every
 parameter and state array unchanged. The CUDA program needs persistent device
-buffers and does not support tuning, so `compile` rejects `cuda.tune.enabled`
-and `cuda.reuse_device_buffers = false`.
+buffers, so `compile` rejects `cuda.reuse_device_buffers = false`.
 
 To keep state on the device, opt into
 `nn::compile_resident(optim, loss, options)`. It is the same function with
@@ -1781,9 +1776,9 @@ intellect examples/training/mnist.cpp DIR
 - `simple.cpp` and `basic_jit.cpp` compile and run small kernels.
 - `basic.cpp` generates a C kernel and prints which tensor goes in each
   argument.
-- `execution.cpp`, `function_jit.cpp`, `cuda.cpp`, `cuda_tuning.cpp`, `viz.cpp`
+- `execution.cpp`, `function_jit.cpp`, `cuda.cpp`, `viz.cpp`
   and `schedule.cpp` show [execution](#execution), traced functions, CUDA,
-  tuning, the [viewer](viz.md) and schedules. `schedule.cpp` prints and runs
+  the [viewer](viz.md) and schedules. `schedule.cpp` prints and runs
   Baseline and Default CUDA plans and compares average end-to-end times; see the
   [schedule example](performance.md#run-and-time-both-schedules).
 - `schedule_search.cpp` searches a C kernel's schedules on the CPU and checks

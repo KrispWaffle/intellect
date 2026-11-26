@@ -376,7 +376,6 @@ CompileOptions trial_options(CompileOptions &options, Backend backend) {
     options.cuda.context = CudaContext::create(options.device.value_or(Device::cuda(0)).ordinal());
   CompileOptions trial = options;
   trial.graph.reset();
-  trial.cuda.tune.enabled = false;
   return trial;
 }
 
@@ -837,8 +836,6 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
   validate(search);
   if (given.graph)
     reject("options.graph applies only when compiling an expression");
-  if (given.cuda.tune.enabled)
-    reject("options.cuda.tune.enabled would tune every plan again; leave it off");
   CompileOptions options = given;
   const Backend backend = requested.backend;
   const Device device = options.device.value_or(

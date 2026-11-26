@@ -25,7 +25,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/viz/` | VIZ traces, the exit-time server, the relay, and the viewer's layout, profile ranking, downloads, stage entries and kernel list | `viz`, `viz.*` |
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
-| `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
+| `tests/cuda/` | CUDA source and metadata; NVRTC; GPU hardware | `cuda.*` |
 | `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs; functions with placed tensors | `nerve.unit`, `nerve.hardware`, `nerve.storage`, `nerve.placement` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
@@ -126,7 +126,7 @@ toolkit. The other labels describe what a test needs or does:
 | `source` | CUDA and WebGPU source and metadata checks that need no CUDA toolkit or Dawn |
 | `compile` | NVRTC compilation without a GPU |
 | `hardware` | Needs a GPU and takes one or both of its two CTest slots |
-| `residency`, `tuning` | CUDA residency and tuning subsets |
+| `residency` | The CUDA residency subset |
 | `nerve` | The [Nerve](nerve.md) tests alone |
 
 `-L` and `-LE` take regular expressions and can be combined:
@@ -147,7 +147,7 @@ tests from running against stale files. Backend groups can run in parallel.
 Hardware tests share one GPU with two slots. A test registered with `GPU`
 takes one slot, so `--parallel` runs at most two hardware tests at once. A test
 registered with `GPU_EXCLUSIVE` takes both slots and has the device alone. Use
-it when a check can fail because of GPU timing, such as a tuning budget. CTest
+it when a check can fail because of GPU timing, such as a schedule search's. CTest
 reads the slot count from `tests/gpu_resources.json` through the build tree, so
 a plain `ctest` honors it. `--resource-spec-file` overrides it.
 
@@ -774,10 +774,9 @@ properties.
   on captured narrow weights and narrow call inputs; rebinding of a bf16, a
   u4, an e2m1, an e4m3 and an e8m0 input, which must upload a tensor that
   differs only in its last element; the refusal of float spans and device
-  buffers; tuning of a bf16 matmul, which must measure both candidates and
-  keep the bits; and a schedule search of a bf16 mat-vec, whose `Baseline`
+  buffers; and a schedule search of a bf16 mat-vec, whose `Baseline`
   result keeps the bits. `nerve.storage` runs it on Nerve, without the
-  tuning and search Nerve does not run, and requires each kernel to give the
+  search Nerve does not run, and requires each kernel to give the
   CUDA run's bits. `execution.storage_webgpu` runs it through Dawn: the
   copies of every code, the mapped tensors, the read paths under both modes, borrowed and
   resident `jit()` on captured narrow weights and narrow call inputs,
@@ -827,11 +826,10 @@ properties.
   Adam steps, and recovery from injected faults. `execution.row_cuda` runs
   CUDA row groups, such as softmax, `logsumexp`, norms and causal attention,
   against `Baseline`.
-- `cuda.source`, `cuda.access`, `cuda.tuning.source`, `cuda.tune.key`: CUDA
-  source, access metadata, tuning candidates and keys, without a toolkit.
-  `cuda.source` requires an f16 or bf16 input to be an `unsigned short`
-  parameter whose every read widens it, on each read path, and
-  `cuda.tune.key` that storage types give different keys. `cuda.source` also
+- `cuda.source`, `cuda.access`: CUDA source and access metadata, without a
+  toolkit. `cuda.source` requires an f16 or bf16 input to be an
+  `unsigned short` parameter whose every read widens it, on each read path.
+  `cuda.source` also
   rejects each invalid hand-written kernel description, for CUDA and for Nerve,
   before any device work, and an entry named only in a comment or a string.
   For [hand-written operations](cuda.md#hand-written-operations) it rejects
@@ -841,7 +839,7 @@ properties.
   C, LLVM, assembly and WGSL kernels and C and WGSL programs to refuse the
   operation, and constant and f16 inputs, also behind const folding, a reshape
   or `detach`, to be refused; rejects launches that disagree with the
-  operation; requires tuning to skip the kernel and the scratch plan to keep
+  operation; requires the scratch plan to keep
   each operation's output apart from what it reads; rejects forged
   hand-written stage descriptors; and requires `gradients()` to refuse an
   operation without a gradient only when a parameter lies below it, to pass a
@@ -851,7 +849,7 @@ properties.
   bit for bit, through host and device buffers: at the root, between
   elementwise stages, after a reduction, under a matmul, reading one value
   twice, without inputs, with dynamic shared memory, with CUDA graphs, with
-  shared scratch, in `jit()` programs, beside tuning, and with one entry name
+  shared scratch, in `jit()` programs, and with one entry name
   and two bodies in a shared PTX cache. It compares gradients built from
   ordinary ops and from further operations, and an input's zero gradient from
   `nullptr`, with the ordinary graph's, and the parameters after three SGD
@@ -859,8 +857,8 @@ properties.
   ops. An operation that writes nothing must
   fail the comparison.
   In CUDA-enabled builds, `cuda.compile` needs NVRTC but no GPU; `cuda.smoke`
-  independently exercises NVRTC and the driver; `cuda.hardware`,
-  `cuda.residency` and `cuda.tuning` test the runtime and numerical behavior
+  independently exercises NVRTC and the driver; `cuda.hardware`
+  and `cuda.residency` test the runtime and numerical behavior
   on a device. `cuda.residency` also runs hand-written kernels into poisoned
   outputs, in a per-configuration PTX cache directory, and checks that NVRTC
   refuses an entry that does not take one float pointer per buffer.
@@ -1055,7 +1053,7 @@ properties.
   `benchmarks/2026-11-25-inkling-logits` sets up, only when the generator's
   files change.
 - The CUDA examples run on a GPU: `example.cuda`, `example.cuda_source`, `example.cuda_op`,
-  `example.schedule`, `example.cuda_tuning`, `example.execution.cuda`, `example.function_jit.cuda`
+  `example.schedule`, `example.execution.cuda`, `example.function_jit.cuda`
   and `example.kernel_analysis.cuda` run their programs, and
   `example.cuda_matmul_bench`, `example.cuda_residency_bench` and
   `example.cuda_bench` their benchmark workers. `example.cuda_residency_bench`
@@ -1936,7 +1934,7 @@ also drop source checks that run without a GPU.
 `intellect-gpu`. CPU and sanitizer jobs continue to use GitHub-hosted Ubuntu.
 The GPU workflow builds once with MSVC in Release, then runs CUDA source and
 NVRTC compilation tests, followed by all tests labeled `hardware`, including
-the execution API, scheduling, residency and tuning tests, and finally every
+the execution API, scheduling and residency tests, and finally every
 other test, labeled neither `cuda` nor `hardware`. The three selections
 together run every registered test, including `asm-windows`, which only a
 Windows C compiler can run. It uploads separate JUnit reports and logs as

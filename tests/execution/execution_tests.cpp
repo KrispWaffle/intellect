@@ -155,8 +155,7 @@ void descriptors() {
   check(o.native.compiler.empty() && o.native.work_root.empty() &&
         o.native.compile_timeout == 60000ms && !o.native.keep_artifacts &&
         o.native.compile_memory_limit == default_compile_memory_limit(), "native defaults");
-  check(!o.cuda.context && o.cuda.reuse_device_buffers && o.cuda.reuse_scratch &&
-        !o.cuda.tune.enabled && o.cuda.tune.budget == 250ms && !o.cuda.graphs &&
+  check(!o.cuda.context && o.cuda.reuse_device_buffers && o.cuda.reuse_scratch && !o.cuda.graphs &&
         !o.cuda.stage_timing, "CUDA defaults");
   CompileOptions selected = Device::cuda(2);
   check(selected.device == Device::cuda(2) && !selected.backend && !selected.graph, "implicit device conversion");
@@ -339,9 +338,6 @@ void invalid() {
   const std::pair<const char *, Mutation> inactive_cuda[] = {
     {"reuse_device_buffers", [](auto &o) { o.cuda.reuse_device_buffers = false; }},
     {"reuse_scratch", [](auto &o) { o.cuda.reuse_scratch = false; }},
-    {"tune.enabled", [](auto &o) { o.cuda.tune.enabled = true; }},
-    {"tune.budget 0", [](auto &o) { o.cuda.tune.budget = 0ms; }},
-    {"tune.budget 251", [](auto &o) { o.cuda.tune.budget = 251ms; }},
     {"graphs", [](auto &o) { o.cuda.graphs = true; }},
     {"stage_timing", [](auto &o) { o.cuda.stage_timing = true; }},
     {"compile_cache_directory", [](auto &o) { o.cuda.compile_cache_directory = config.root / "cuda cache"; }},
@@ -422,8 +418,6 @@ void invalid() {
   auto defaults = native(Backend::C);
   defaults.cuda.reuse_device_buffers = true;
   defaults.cuda.reuse_scratch = true;
-  defaults.cuda.tune.enabled = false;
-  defaults.cuda.tune.budget = 250ms;
   defaults.cuda.graphs = false;
   defaults.cuda.stage_timing = false;
   equal_bits(Kernel::compile(graph, defaults).run(), {3, 4, 5}, "default inactive CUDA settings");
@@ -679,14 +673,8 @@ void cuda_source_only() {
   CompileOptions o{Device::cuda(0)};
   o.backend = Backend::CUDA;
   o.cuda.reuse_scratch = false;
-  o.cuda.tune.enabled = true;
   o.graph.emplace().schedule = ScheduleMode::Default;
   disabled([&] { Kernel::compile(graph, o); }, "disabled CUDA with advanced options");
-  for (auto budget : {-1ms, 5001ms}) {
-    CompileOptions b{Device::cuda(0)};
-    b.cuda.tune.budget = budget;
-    rejects_exactly<std::invalid_argument>([&] { Kernel::compile(graph, b); }, "disabled build budget validation");
-  }
   check(entries(jit_dir) == before, "disabled CUDA never compiles natively");
 #else
   check(!CudaJitKernel::availability().available, "CUDA_VISIBLE_DEVICES=-1 hides every CUDA device");

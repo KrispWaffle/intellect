@@ -2,7 +2,6 @@ Open work. docs/changelog.md records what is done.
 
 1. Schedule search
     - WGSL stages have no moves, so WebGPU kernels are never searched.
-    - Replace the first-run CUDA matmul tuner (CudaTuneOptions) with the search.
 
 2. Loop transformations
     - The fold of a tree reduction is not a transformation: the IR names it by its

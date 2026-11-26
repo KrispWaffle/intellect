@@ -495,7 +495,7 @@ to its compute engine.
   through the CUDA driver library, so a compile for Nerve keeps its plan with
   the compile search on, and `search_schedule` rejects a Nerve device. Search
   on `Device::cuda` and compile the kernel it returns on Nerve.
-- No equivalent of the CUDA backend's graphs or tuning.
+- No equivalent of the CUDA backend's graphs.
   `CompileOptions::cuda` options are rejected on Nerve.
 - One context runs one kernel or program at a time: queued runs follow each
   other and never overlap. A wait has no timeout: a kernel that never finishes holds its context,

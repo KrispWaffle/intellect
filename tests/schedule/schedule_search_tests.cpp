@@ -772,10 +772,6 @@ void rejected_options() {
   graph.graph = GraphCompileOptions{};
   rejects_exactly<std::invalid_argument>([&] { search_schedule(kernel, graph, search); }, "graph options",
                                          "schedule search: options.graph");
-  CompileOptions tune;
-  tune.cuda.tune.enabled = true;
-  rejects_exactly<std::invalid_argument>([&] { search_schedule(kernel, tune, search); }, "CUDA tuning",
-                                         "schedule search: options.cuda.tune.enabled");
   const auto none = search_schedule(kernel, {}, search);
   check(!none.complete && !none.cache_hit && none.measured == 0 && none.kernel.source == kernel.source,
         "a zero budget returns the requested kernel");
