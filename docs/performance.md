@@ -3088,16 +3088,15 @@ compile throw `std::invalid_argument`. A call to `set_compile_search` takes prec
 - A `jit()` function searches when it traces for a call, with the placeholders
   of the trace holding that call's inputs, so the search checks and times its
   plans on real values, and `fn` sees those values instead of zeros. A
-  function that runs as a program (C, CUDA) searches each stage of the
-  program; one that compiles a kernel per output (LLVM, assembly) searches
+  function that runs as a program (C, LLVM, CUDA) searches each stage of the
+  program; one that compiles a kernel per output (assembly) searches
   each kernel. `compile(shapes)` of a function that takes inputs does nothing
   while the switch is on, since there is no call to take values from; the
   first call traces and searches. A WebGPU function traces and compiles as it
   does with the switch off.
 - `Optimizer::compile` and `nn::compile_resident` take no inputs, so they
   search when they compile, on the parameters, data and optimizer state they
-  read then. They search programs on C and CUDA and a kernel per output on
-  LLVM; `compile_resident` takes no LLVM.
+  read then. They search programs on C, LLVM and CUDA.
 - WebGPU kernels and programs are not searched: WGSL stages have no moves.
 - Nerve kernels are not searched: trials are measured through the CUDA driver
   library. See [Nerve](nerve.md#limits).

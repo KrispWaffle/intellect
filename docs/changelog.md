@@ -278,6 +278,12 @@ collapsed. -->
 
     ### Performance
 
+    - With LLVM, a `jit()` function, an `Optimizer::compile` step and
+      `nn::compile_resident` run as one program, as they do with C, instead of a
+      kernel per output that recomputes what the outputs share. `kernels()` of an
+      LLVM function now throws `std::logic_error`, as it does for C, and LLVM
+      takes `resident` functions, resident training and in-place states.
+
     - Below its size threshold, a batched CUDA matmul with 32 or more output rows and
       columns whose right operand is a view, such as attention's per-head QK^T and PV
       over head views, tiles the views in place instead of copying them for a scalar
