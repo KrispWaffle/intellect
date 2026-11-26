@@ -8,7 +8,8 @@
 
 StageSchedule default_recipe(const StagePlan &stage, genType backend,
                              const std::unordered_set<const IOp *> &stored,
-                             std::string &reason);
+                             std::string &reason,
+                             const std::unordered_set<const IOp *> &copied_views = {});
 
 StageSchedule baseline_recipe(const StagePlan &stage, genType backend, std::string &reason);
 

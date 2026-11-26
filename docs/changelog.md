@@ -269,6 +269,13 @@ collapsed. -->
 
     ### Performance
 
+    - A 2D CUDA matmul copies a transposed left operand and tiles the copy by its
+      shape, no longer within card #107's timed extents: where the copy tiles and
+      M is 64 or less with a copy of at most 2^21 elements, or K is 1,024 or more
+      and N is M or more, below the size threshold too where 16 divides M, N and
+      K. 0.49 to 0.97 of main's time on an RTX 3060 Ti and 0.47 to 0.98 on an RTX
+      5070 on the 55 shapes it changes. ([#346](https://github.com/KrispWaffle/intellect/pull/346))
+
     - Below its size threshold, a 2D CUDA matmul of stored operands tiles where 16
       divides M, N and K, K is 128 or more and M x N is 16,384 or more: 0.39 to 0.87
       of its scalar time on an RTX 3060 Ti and 0.62 to 0.90 on an RTX 5070. ([#345](https://github.com/KrispWaffle/intellect/pull/345))

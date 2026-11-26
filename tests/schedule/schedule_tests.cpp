@@ -3847,7 +3847,37 @@ static void matmul_views() {
   auto wide_m = plan_stages(graph.lower(matmul(transpose(input({4096, 65})), deep)), genType::CUDA,
                             ScheduleMode::Default);
   check(wide_m.stages.size() == 1 && tiles(wide_m) == 1,
-        "CUDA left view with M of 65, outside the timed extents, is tiled in place");
+        "CUDA left view with M of 65 and N of 64 is tiled in place");
+  for (auto [m, k, n, copied_left] :
+       {std::tuple{32, 1024, 32, true}, {32, 512, 32, false}, {128, 1024, 128, true}, {128, 512, 128, false},
+        {128, 1024, 127, false}, {64, 32768, 16, true}, {16, 4096, 2048, true}, {784, 128, 128, false},
+        {2048, 512, 1024, false}, {128, 4096, 1024, true}, {33, 1024, 33, false}, {16, 1024, 64, false},
+        {64, 1024, 32, true}, {64, 512, 32, false}, {64, 65536, 16, false}, {64, 65536, 64, false},
+        {32, 65536, 16, true}}) {
+    auto plan = plan_stages(graph.lower(matmul(transpose(input({k, m})), input({k, n}))), genType::CUDA,
+                            ScheduleMode::Default);
+    const std::string name = "CUDA left view " + std::to_string(m) + "x" + std::to_string(k) + "x" +
+                             std::to_string(n);
+    check(copied_left ? plan.stages.size() == 2 && copies(plan) == 1 && cuda_tile_of(plan.stages[1]) != 0
+                      : copies(plan) == 0 || cuda_tile_of(plan.stages.back()) == 0,
+          name + (copied_left ? " is copied and the copy tiled" : " is not copied to be tiled"));
+  }
+  {
+    auto x = input({1024, 32}), y = input({1024, 64}), z = input({1024, 64});
+    auto shared = transpose(x);
+    for (const auto &[what, root] :
+         {std::pair{"a shared transpose", matmul(shared, y) + matmul(shared, z)},
+          std::pair{"a transposed expression", matmul(transpose(x * x), y)},
+          std::pair{"two transposed views, copied together", matmul(transpose(x), transpose(input({16, 1024})))}}) {
+      auto plan = plan_stages(graph.lower(root), genType::CUDA, ScheduleMode::Default);
+      size_t matmuls = 0, tiled = 0;
+      for (const auto &stage : plan.stages)
+        if (stage.compute && stage.compute->op == Op::MATMUL)
+          ++matmuls, tiled += cuda_tile_of(stage) != 0;
+      check(matmuls >= 1 && tiled == 0, std::string("CUDA 32x1024 left operand from ") + what +
+                                            " keeps the scalar matmul under the size threshold");
+    }
+  }
   auto both = plan_stages(graph.lower(matmul(transpose(deep), transpose(deep_rows))), genType::CUDA,
                           ScheduleMode::Default);
   check(both.stages.size() == 1 && tiles(both) == 1, "CUDA matmul of two transposed views tiles both in place");
