@@ -62,8 +62,13 @@ struct Commands;
 // launch order. Each queued submission keeps one, so a GPU error met by a
 // later wait can name what faulted whatever was freed since.
 struct Work {
+  struct Stage {
+    std::string name;
+    // Where its code is in GPU memory, to place the instruction that raised a warp error.
+    std::uint64_t code = 0, code_bytes = 0;
+  };
   std::string what;
-  std::vector<std::string> stages;
+  std::vector<Stage> stages;
 };
 
 struct Gpu {
@@ -150,6 +155,7 @@ private:
   void finish(std::uint32_t sequence);
   void drain_before_free() noexcept;
   void wait(unsigned slot, std::uint32_t sequence);
+  std::string warp_error(const Work &running, size_t stage);
   void copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes);
 };
 

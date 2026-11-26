@@ -441,6 +441,11 @@ collapsed. -->
 
     ### Fixed
 
+    - A Nerve error an SM raises, error 13, such as `__trap()`, a misaligned
+      access, or a shared or local access out of range, names the warp error,
+      the offset of the instruction that raised it in its stage's code and the
+      address it accessed, from the SM error state RM keeps. Before, it named
+      only the stage.
     - A Nerve error for an access to an unmapped address says it hit "the page
       at" the address the GPU reports, since the MMU records the 4 KiB page,
       not the address the kernel used.

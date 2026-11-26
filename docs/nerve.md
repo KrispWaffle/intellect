@@ -473,11 +473,34 @@ scratch buffers.
 |---|---|
 | Validation, before submission | Throws `std::invalid_argument`. Buffers are unchanged. |
 | NVRTC rejects the source, or the device code needs something the backend does not load | Throws `std::runtime_error`. The context stays usable. |
-| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel, the stage and the error code and, when the GPU reports an access to an unmapped address, the 4 KiB page the access hit and whether it read or wrote it. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
+| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel, the stage and the error code and, when the GPU reports an access to an unmapped address, the 4 KiB page the access hit and whether it read or wrote it, and, when an SM raised the error, what it raised and where in the stage's code. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
 
 For example: `nerve: the GPU reported error 31 while running fault: a kernel
 read or wrote an address nothing is mapped at; stage kernel_stage_1 faulted
 writing the page at 0x7f0000000000; the context is now unusable`.
+
+An error an SM raises, error 13, such as `__trap()`, a misaligned access, or
+a shared or local access out of range, also names the warp error the SM
+reports, the offset into the stage's code of the instruction that raised it,
+the address that instruction accessed, when it accessed one, and how many SMs
+reported an error: `nerve: the GPU reported error 13 while running fault: a
+kernel raised a graphics engine exception; stage kernel_s0_l3 stopped on an
+illegal instruction encoding (warp error 0x9) at offset 0x150 of its code, on
+1 SM; the context is now unusable`.
+
+- The offset is the one `cuobjdump -sass` prints for the stage's function in
+  the cubin NVRTC builds from the kernel's source; 0x150 above is that
+  kernel's `BPT.TRAP`. A trap accesses nothing, so it names no address.
+- Nerve names the codes it saw RM's own kernel log name on the RTX 3060 Ti:
+  0x9, an illegal instruction encoding, which `__trap()` raises; 0xe, an
+  out-of-range address, which a shared access past its allocation and a stack
+  overflow raise; and 0xf, a misaligned address. Another code is reported as a
+  number.
+- The SM error state names no block or thread, and the first SM that reports
+  an error is the one described. A misaligned access to an unmapped page
+  raises an MMU fault and a warp error, and the error names both.
+- Nerve reads it from the debugger object, with RM's count of the SMs, once
+  the error has reached the host: 3 to 9 ms more on the RTX 3060 Ti.
 
 A fault in a queued `run_device` is thrown by the next operation that waits
 for it, such as a `download`. The error names the kernel and stage that
