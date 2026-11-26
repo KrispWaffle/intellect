@@ -1017,7 +1017,7 @@ extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *ou
               }();
   std::cout << "nerve fault among queued" << (timed ? " and timed" : "") << " runs: " << error << '\n';
   check(error.find("while running fault") != std::string::npos &&
-            error.find("stage kernel_stage_1 faulted writing 0x7f0000000000") != std::string::npos,
+            error.find("stage kernel_stage_1 faulted writing the page at 0x7f0000000000") != std::string::npos,
         "the error names the queued kernel and stage that faulted: " + error);
   check(error.find("bump") == std::string::npos, "the error names no kernel queued around it: " + error);
 }
@@ -1176,7 +1176,7 @@ static void program_fault(bool timed) {
   const std::string error = rejects_exactly<std::runtime_error>([&] { program.run(); }, "a program whose fifth stage faults", "nerve: ");
   std::cout << "nerve fault in a" << (timed ? " timed" : "") << " program: " << error << '\n';
   check(program.nerve_timings().stage_ms.empty(), "a program run that faults records no stage times");
-  check(error.find("stage " + entry + " faulted writing 0x7f0000000000") != std::string::npos,
+  check(error.find("stage " + entry + " faulted writing the page at 0x7f0000000000") != std::string::npos,
         "the error names the program's stage that faulted: " + error);
   for (size_t other = 0; other < plan.stages.size(); ++other)
     if (other != 4)
@@ -1186,9 +1186,9 @@ static void program_fault(bool timed) {
 
 using Layout = std::vector<std::vector<std::uint32_t>>;
 
-static std::string unmapped(size_t launch) {
+static std::string unmapped(size_t launch, std::uint64_t offset = 0) {
   char text[24];
-  std::snprintf(text, sizeof text, "0x%llx", 0x7f0000000000ull + 0x1000ull * launch);
+  std::snprintf(text, sizeof text, "0x%llx", 0x7f0000000000ull + 0x1000ull * launch + offset);
   return text;
 }
 
@@ -1215,7 +1215,7 @@ static size_t lay_out(GeneratedKernel &kernel, const std::string &prefix, size_t
     kernel.source += "extern \"C\" __global__ void " + entry + "(" + parameters + ") {\n";
     if (faults)
       kernel.source += "  if (threadIdx.x == 0 && blockIdx.x == 0 && atomicAdd(&" + entry + "_runs, 1u) == 1u)\n"
-                       "    *(volatile float *)" + unmapped(first) + "ull = 1.0f;\n";
+                       "    *(volatile float *)" + unmapped(first, 0x124) + "ull = 1.0f;\n";
     kernel.source += "}\n";
     KernelLaunch launch{};
     launch.entry_name = entry;
@@ -1236,8 +1236,8 @@ static void names_only(const std::string &error, const std::string &prefix, cons
     for (size_t l = 0; l < layout[s].size(); ++l) {
       const std::string entry = launch_entry(prefix, s, l);
       if (layout[s][l] && number++ == faulting)
-        check(error.find("stage " + entry + " faulted writing " + unmapped(faulting)) != std::string::npos,
-              what + " names launch " + std::to_string(faulting) + ", " + entry + ", and its address: " + error);
+        check(error.find("stage " + entry + " faulted writing the page at " + unmapped(faulting) + ";") != std::string::npos,
+              what + " names launch " + std::to_string(faulting) + ", " + entry + ", and the page it wrote: " + error);
       else
         check(error.find(entry) == std::string::npos, what + " names no other launch, such as " + entry + ": " + error);
     }
@@ -1376,12 +1376,12 @@ extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *ou
   std::cout << "nerve fault on a" << (timed ? " timed" : "") << " write: " << wrote << "\nnerve fault on a" << (timed ? " timed" : "")
             << " read: " << read << '\n';
 
-  check(wrote.find("stage kernel_stage_1 faulted writing 0x7f0000000000") != std::string::npos,
+  check(wrote.find("stage kernel_stage_1 faulted writing the page at 0x7f0000000000") != std::string::npos,
         "the error names the stage, access and address of a write: " + wrote);
   check(wrote.find("kernel_stage_0") == std::string::npos, "the error does not name the stage that finished: " + wrote);
-  check(after.find("stage kernel_stage_1 faulted writing 0x7f0000000000") != std::string::npos,
+  check(after.find("stage kernel_stage_1 faulted writing the page at 0x7f0000000000") != std::string::npos,
         "later work repeats what faulted: " + after);
-  check(read.find("stage kernel_stage_0 faulted reading 0x7f0000001000") != std::string::npos,
+  check(read.find("stage kernel_stage_0 faulted reading the page at 0x7f0000001000") != std::string::npos,
         "the error names the stage, access and address of a read: " + read);
   check(read.find("kernel_stage_1") == std::string::npos, "the error does not name a stage the faulting run never reached: " + read);
 }

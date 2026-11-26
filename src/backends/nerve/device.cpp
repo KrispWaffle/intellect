@@ -684,9 +684,11 @@ void Gpu::wait(unsigned slot, std::uint32_t sequence) {
       }
       if (faults.count && faults.count <= std::size(faults.mmuFaultInfoList)) {
         const auto &newest = faults.mmuFaultInfoList[faults.count - 1];
-        char address[24];
-        std::snprintf(address, sizeof address, "0x%llx", static_cast<unsigned long long>(newest.faultAddress));
-        poison += "; " + (stage.empty() ? std::string("the GPU") : stage) + " faulted " + access_name(newest.accessType) + " " + address;
+        char page[24];
+        std::snprintf(page, sizeof page, "0x%llx", static_cast<unsigned long long>(newest.faultAddress));
+        // The MMU reports the 4 KiB page an access hit, not its address.
+        poison += "; " + (stage.empty() ? std::string("the GPU") : stage) + " faulted " + access_name(newest.accessType) +
+                  " the page at " + page;
       } else if (!stage.empty()) {
         poison += "; " + stage + " was running";
       }

@@ -441,6 +441,9 @@ collapsed. -->
 
     ### Fixed
 
+    - A Nerve error for an access to an unmapped address says it hit "the page
+      at" the address the GPU reports, since the MMU records the 4 KiB page,
+      not the address the kernel used.
     - `CudaJitKernel::availability()` reports a driver that rejects NVRTC's PTX as
       unavailable, naming both versions, so CUDA tests skip with 77 instead of failing
       every compile. A driver older than NVRTC is checked with one load, because some
