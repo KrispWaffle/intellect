@@ -33,7 +33,28 @@ with it; `census/` holds the lines and `census.md` the table
 (`census_table.py`). Each cell is firings/elements summed over the graphs the
 program optimized.
 
-CENSUS_RESULTS
+Over 27 programs and 68 optimized graphs:
+
+- **The rewrites never match.** `x * 0`, `x - x`, `x + 0` (either sign),
+  `(x * c1) * c2` and `exp(a - log(b))`, which is what `exp(log_softmax(x))`
+  lowers to, occur 0 times. Only `kernel_analysis --case
+  attention_exp_log_softmax` writes `exp(log_softmax(x))`, on purpose: it
+  times the formulation `nn::softmax` replaced in the transformer example.
+  `cumsum` adds `+0` on purpose, so a `x + (+0) -> x` rule would break its
+  documented `cumsum([-0]) == +0`. So no rewrite is added (the card's bar).
+- **`cumsum` is called by no program.** Only tests call it (`grep -rn cumsum
+  examples benchmarks/suite` finds nothing), so its 1 to 9 us extra on small
+  CUDA rows, measured in PR #213, costs no real program anything.
+- **Constant divisors that are not powers of two are rare.** As graph
+  divisions: the suite's `attention-1024x8` divides 8.4M scores by
+  `sqrt(128)`, and `spiral` divides 4 scalars. The other constant division is
+  inside `mean`: SmolLM2's 960-wide RMS norm divides each row's sum by 960.
+- **Divisions by a broadcast value are everywhere**: softmax rows divide by
+  their sum and norms by `sqrt(variance + eps)`, in every model.
+- **Min and max reductions** appear in every softmax, `layer_norm` (its shift
+  by the row's maximum) and loss.
+
+`census.md` has every count.
 
 ## What the CUDA items could gain
 
