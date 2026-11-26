@@ -313,6 +313,8 @@ bool reads_transposed_view(const IOpPtr &operand, const Stored &stored) {
 
 constexpr std::uint64_t cuda_tile_min_products = std::uint64_t(1) << 24;
 constexpr std::uint64_t cuda_tile_min_extent = 16;
+constexpr std::uint64_t cuda_aligned_tile_min_k = 128;
+constexpr std::uint64_t cuda_aligned_tile_min_blocks = 64;
 constexpr std::uint64_t cuda_transposed_tile_min_extent = 32;
 constexpr std::uint64_t cuda_register_tile_min_blocks = 24;
 constexpr std::uint64_t cuda_wide_tile_min_extent = 32;
@@ -337,6 +339,10 @@ StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::str
   const bool left_view = reads_transposed_view(stage.compute->src[0], stored);
   const bool right_view = reads_transposed_view(stage.compute->src[1], stored);
   const bool in_place = left_view || right_view;
+  // With fewer than 64 blocks of the 16x16 tile, the RTX 5070 ran the scalar
+  // stage about as fast.
+  const bool aligned = !mm.batched && !in_place && mm.m % 16 == 0 && mm.n % 16 == 0 && mm.k % 16 == 0 &&
+                       mm.k >= cuda_aligned_tile_min_k && (mm.m / 16) * (mm.n / 16) >= cuda_aligned_tile_min_blocks;
   if (!mm.batched && left_view && !right_view && sized && mm.m <= cuda_left_copy_timed_max_m &&
       mm.n <= cuda_left_copy_timed_max_n && mm.k <= cuda_left_copy_timed_max_k)
     return scalar(reason, "matmul tiles a copy of its transposed left operand");
@@ -344,8 +350,10 @@ StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::str
   if (!mm.batched && in_place &&
       mm.m >= cuda_transposed_tile_min_extent && mm.n >= cuda_transposed_tile_min_extent)
     suffix = " reads a transposed operand in place";
-  else if (!sized)
+  else if (!sized && !aligned)
     return scalar(reason, "matmul below measured tile threshold");
+  else if (!sized)
+    suffix = " under the size threshold, 16 dividing M, N and K";
   const std::uint64_t wide_blocks = mm.batches * ((mm.m + 31) / 32) * ((mm.n + 31) / 32);
   // No sweep has timed the 32x32 tile over a view read in place.
   const bool wide_tile = !in_place && mm.m >= cuda_wide_tile_min_extent &&

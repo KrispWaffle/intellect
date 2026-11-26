@@ -269,6 +269,10 @@ collapsed. -->
 
     ### Performance
 
+    - Below its size threshold, a 2D CUDA matmul of stored operands tiles where 16
+      divides M, N and K, K is 128 or more and M x N is 16,384 or more: 0.39 to 0.87
+      of its scalar time on an RTX 3060 Ti and 0.62 to 0.90 on an RTX 5070. ([#345](https://github.com/KrispWaffle/intellect/pull/345))
+
     - A reduction reads the rows a gather picks straight from the table when it
       is the gather's only reader, as in `sum(gather(table, ids) * x, {2})`,
       instead of a stage storing the rows as float32 first. A mixture of
