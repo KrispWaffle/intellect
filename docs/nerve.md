@@ -442,9 +442,12 @@ flowchart LR
   timer to pinned host memory as the launch finishes. A command before the
   first launch waits for the GPU to go idle and writes the run's start the same way. The host clears them
   before the run and reads them after the run's sequence number arrives.
-- **Transfers.** `upload` and `download` go through 8 MiB of pinned host
-  memory and the GPU's copy engine, one piece at a time. A program's small
-  inputs and outputs [skip the copy engine](#run-a-program).
+- **Transfers.** `upload` and `download` of a device buffer, the inputs and
+  output `run` moves, and a program's values over 4 KiB go through 8 MiB of
+  pinned host memory and the GPU's copy engine, one piece at a time. Each
+  piece is a submission on a channel of its own that the host waits for
+  before writing the next, so that channel has one command slot. A program's
+  small inputs and outputs [skip the copy engine](#run-a-program).
 
 `run_device` with the buffers of the previous call rewrites nothing. With
 other buffers it waits for the queued runs, then rewrites their addresses in
