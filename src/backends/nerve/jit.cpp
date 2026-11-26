@@ -288,9 +288,8 @@ struct NerveKernel::Impl {
                ", block " + std::to_string(launch.block_x));
       stack = std::max(stack, k.stack_bytes);
       active.push_back(&launch);
-      runs.stages.push_back(launch.entry_name);
+      runs.stages.push_back({launch.entry_name});
     }
-    work = std::make_shared<const Work>(std::move(runs));
     state->need_stack(stack + stack_reserved_bytes);
     allocate_scratch();
     bound = own;
@@ -303,6 +302,12 @@ struct NerveKernel::Impl {
     if (timed && !active.empty()) stamps = state->allocate_pinned(sizeof(Stamp) * (active.size() + 1));
     std::memcpy(control.host, cubin.image.data(), cubin.image.size());
     cubin.relocate(control.host, control.address);
+    for (size_t i = 0; i < active.size(); ++i) {
+      const CubinKernel &k = cubin.kernels.at(active[i]->entry_name);
+      runs.stages[i].code_address = control.address + k.text_offset;
+      runs.stages[i].code_bytes = k.text_bytes;
+    }
+    work = std::make_shared<const Work>(std::move(runs));
 
     std::vector<std::uint8_t> blocks(stride * active.size(), 0);
     for (size_t i = 0; i < active.size(); ++i) {
@@ -394,7 +399,7 @@ struct NerveKernel::Impl {
   std::uint64_t append_times(std::uint64_t since, std::vector<double> &ms) const {
     for (size_t i = 0; i < launches.size(); ++i) {
       const volatile Stamp &end = stamp(i + 1);
-      if (end.payload != end_payload(i)) fail("the timestamp of stage " + work->stages[i] + " did not land while " + work->what);
+      if (end.payload != end_payload(i)) fail("the timestamp of stage " + work->stages[i].name + " did not land while " + work->what);
       const std::uint64_t ns = end.ns;
       // A launch's end is stamped more coarsely than the run's start.
       ms.push_back(ns > since ? static_cast<double>(ns - since) / 1e6 : 0.0);
@@ -561,7 +566,7 @@ namespace nerve_detail {
 std::shared_ptr<Gpu> ProgramAccess::state(const NerveContext &context) { return context.checked(); }
 bool ProgramAccess::has_launches(const NerveKernel &kernel) { return !kernel.impl->launches.empty(); }
 
-const std::vector<std::string> &ProgramAccess::stages(const NerveKernel &kernel) { return kernel.impl->work->stages; }
+const std::vector<Work::Stage> &ProgramAccess::stages(const NerveKernel &kernel) { return kernel.impl->work->stages; }
 
 void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveKernel *next) {
   NerveKernel::Impl &k = *kernel.impl;

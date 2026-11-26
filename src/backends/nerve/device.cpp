@@ -90,6 +90,25 @@ const char *error_name(std::uint32_t code) {
   }
 }
 
+// Warp errors that RM's own kernel log named for the codes the SM reported, on
+// the GPUs Nerve was verified on. __trap() raises an illegal instruction
+// encoding, and a shared or local access out of range, such as a stack
+// overflow, an out-of-range address.
+const char *warp_error_name(std::uint32_t code) {
+  switch (code) {
+  case 0x9: return "an illegal instruction encoding";
+  case 0xe: return "an out-of-range address";
+  case 0xf: return "a misaligned address";
+  default: return nullptr;
+  }
+}
+
+std::string hex(std::uint64_t value) {
+  char text[24];
+  std::snprintf(text, sizeof text, "0x%llx", static_cast<unsigned long long>(value));
+  return text;
+}
+
 // NV_PFAULT_ACCESS_TYPE in NVIDIA's dev_fault.h, the same on Ampere and Blackwell.
 const char *access_name(std::uint32_t type) {
   switch (type) {
@@ -672,32 +691,71 @@ void Gpu::wait(unsigned slot, std::uint32_t sequence) {
       const Work none{c == &compute ? "computing" : "copying", {}};
       const Work &running = queued ? *submissions[oldest % command_slots] : none;
       poison = "error " + std::to_string(error.info32) + " while " + running.what + ": " + error_name(error.info32);
-      // The SM error state would map the faulting program counter to a stage,
-      // but RM reads it only on virtual GPUs and refuses it here.
       const std::uint32_t done = signals[finished_stages_slot];
-      const std::string stage = done < running.stages.size() ? "stage " + running.stages[done] : "";
+      const std::string stage = done < running.stages.size() ? "stage " + running.stages[done].name : "";
       NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS faults{};
       try {
         rm_control(debugger, NV83DE_CTRL_CMD_DEBUG_READ_MMU_FAULT_INFO, faults, "reading the faulting address");
       } catch (const std::runtime_error &unread) {
         poison += std::string("; ") + unread.what();
       }
-      if (faults.count && faults.count <= std::size(faults.mmuFaultInfoList)) {
+      const bool mmu = faults.count && faults.count <= std::size(faults.mmuFaultInfoList);
+      if (mmu) {
         const auto &newest = faults.mmuFaultInfoList[faults.count - 1];
-        char page[24];
-        std::snprintf(page, sizeof page, "0x%llx", static_cast<unsigned long long>(newest.faultAddress));
         // The MMU reports the 4 KiB page an access hit, not its address.
         poison += "; " + (stage.empty() ? std::string("the GPU") : stage) + " faulted " + access_name(newest.accessType) +
-                  " the page at " + page;
-      } else if (!stage.empty()) {
-        poison += "; " + stage + " was running";
+                  " the page at " + hex(newest.faultAddress);
       }
+      // A misaligned access to an unmapped page raises both.
+      std::string warp, unread;
+      try {
+        if (c == &compute) warp = warp_error(running, done);
+      } catch (const std::runtime_error &e) {
+        unread = e.what();
+      }
+      if (!warp.empty()) poison += "; " + warp;
+      else if (!mmu && !stage.empty()) poison += "; " + stage + " was running";
+      if (!unread.empty()) poison += "; " + unread;
       fail("the GPU reported " + poison + "; the context is now unusable");
     }
     const auto now = std::chrono::steady_clock::now();
     if (spins == spins_per_error_check) yield_from = now + spin_before_yielding;
     else if (now > yield_from) std::this_thread::yield();
   }
+}
+
+std::string Gpu::warp_error(const Work &running, size_t stage) {
+  auto mapping = std::make_unique<NV2080_CTRL_GR_GET_SM_TO_GPC_TPC_MAPPINGS_PARAMS>();
+  auto states = std::make_unique<NV83DE_CTRL_DEBUG_READ_ALL_SM_ERROR_STATES_PARAMS>();
+  rm_control(subdevice, NV2080_CTRL_CMD_GR_GET_SM_TO_GPC_TPC_MAPPINGS, *mapping, "counting the SMs");
+  const std::uint32_t sms = mapping->smCount;
+  std::optional<NV83DE_SM_ERROR_STATE_REGISTERS> first;
+  std::uint32_t reporting = 0;
+  for (std::uint32_t start = 0; start < sms; start += NV83DE_CTRL_DEBUG_MAX_SMS_PER_CALL) {
+    *states = {};
+    states->hTargetChannel = compute.handle;
+    states->startingSM = start;
+    states->numSMsToRead = std::min(sms - start, NV83DE_CTRL_DEBUG_MAX_SMS_PER_CALL);
+    rm_control(debugger, NV83DE_CTRL_CMD_DEBUG_READ_ALL_SM_ERROR_STATES, *states, "reading the SMs' error state");
+    for (std::uint32_t i = 0; i < states->numSMsToRead; ++i) {
+      const auto &sm = states->smErrorStateArray[i];
+      if (!(sm.hwwWarpEsr & WARP_ESR_ERROR_MASK)) continue;
+      ++reporting;
+      if (!first) first = sm;
+    }
+  }
+  if (!first) return "";
+  const std::uint32_t code = first->hwwWarpEsr & WARP_ESR_ERROR_MASK;
+  const std::uint64_t pc = first->hwwWarpEsrPc64;
+  auto holds = [&](size_t s) { return s < running.stages.size() && pc - running.stages[s].code_address < running.stages[s].code_bytes; };
+  for (size_t s = 0; !holds(stage) && s < running.stages.size(); ++s)
+    if (holds(s)) stage = s;
+  std::string text = stage < running.stages.size() ? "stage " + running.stages[stage].name : "the GPU";
+  const char *name = warp_error_name(code);
+  text += std::string(" stopped on ") + (name ? std::string(name) + " (warp error " + hex(code) + ")" : "warp error " + hex(code));
+  if (first->hwwEsrAddr) text += " accessing " + hex(first->hwwEsrAddr);
+  text += holds(stage) ? " at offset " + hex(pc - running.stages[stage].code_address) + " of its code" : " at " + hex(pc);
+  return text + ", on " + std::to_string(reporting) + (reporting == 1 ? " SM" : " SMs");
 }
 
 void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work) {

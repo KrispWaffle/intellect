@@ -1202,8 +1202,10 @@ static std::string launch_entry(const std::string &prefix, size_t stage, size_t 
   return prefix + "_s" + std::to_string(stage) + "_l" + std::to_string(launch);
 }
 
+static std::string writes_unmapped(size_t launch) { return "*(volatile float *)" + unmapped(launch, 0x124) + "ull = 1.0f;"; }
+
 static size_t lay_out(GeneratedKernel &kernel, const std::string &prefix, size_t stage, const std::vector<std::uint32_t> &grids,
-                      size_t first, size_t faulting) {
+                      size_t first, size_t faulting, const std::function<std::string(size_t)> &fault = writes_unmapped) {
   std::string parameters;
   for (size_t b = 0; b < kernel.bindings.size(); ++b) parameters += (b ? ", float *b" : "float *b") + std::to_string(b);
   kernel.source.clear();
@@ -1214,8 +1216,8 @@ static size_t lay_out(GeneratedKernel &kernel, const std::string &prefix, size_t
     if (faults) kernel.source += "__device__ unsigned " + entry + "_runs;\n";
     kernel.source += "extern \"C\" __global__ void " + entry + "(" + parameters + ") {\n";
     if (faults)
-      kernel.source += "  if (threadIdx.x == 0 && blockIdx.x == 0 && atomicAdd(&" + entry + "_runs, 1u) == 1u)\n"
-                       "    *(volatile float *)" + unmapped(first, 0x124) + "ull = 1.0f;\n";
+      kernel.source += "  if (threadIdx.x == 0 && blockIdx.x == 0 && atomicAdd(&" + entry + "_runs, 1u) == 1u) {\n    " +
+                       fault(first) + "\n  }\n";
     kernel.source += "}\n";
     KernelLaunch launch{};
     launch.entry_name = entry;
@@ -1227,20 +1229,23 @@ static size_t lay_out(GeneratedKernel &kernel, const std::string &prefix, size_t
   return first;
 }
 
-// The error names the faulting launch and no other.
 static void names_only(const std::string &error, const std::string &prefix, const Layout &layout, size_t faulting,
-                       const std::string &what) {
-  check(error.find("error 31") != std::string::npos, what + " reports the GPU's error code: " + error);
+                       const std::string &then, const std::string &what) {
   size_t number = 0;
   for (size_t s = 0; s < layout.size(); ++s)
     for (size_t l = 0; l < layout[s].size(); ++l) {
       const std::string entry = launch_entry(prefix, s, l);
       if (layout[s][l] && number++ == faulting)
-        check(error.find("stage " + entry + " faulted writing the page at " + unmapped(faulting) + ";") != std::string::npos,
-              what + " names launch " + std::to_string(faulting) + ", " + entry + ", and the page it wrote: " + error);
+        check(error.find("stage " + entry + then) != std::string::npos,
+              what + " names launch " + std::to_string(faulting) + ", " + entry + then + ": " + error);
       else
         check(error.find(entry) == std::string::npos, what + " names no other launch, such as " + entry + ": " + error);
     }
+}
+static void names_only(const std::string &error, const std::string &prefix, const Layout &layout, size_t faulting,
+                       const std::string &what) {
+  check(error.find("error 31") != std::string::npos, what + " reports the GPU's error code: " + error);
+  names_only(error, prefix, layout, faulting, " faulted writing the page at " + unmapped(faulting) + ";", what);
 }
 
 static void others_still_work(const std::function<void()> &refused, const std::string &what) {
@@ -1325,6 +1330,79 @@ static void launch_faults(bool timed) {
     check(program.nerve_timings().stage_ms.empty(), "a program run that faults records no stage times: " + what);
     others_still_work([&] { program.run(); }, what);
   }
+}
+
+static void warp_faults(bool timed) {
+  struct Kind {
+    const char *what, *statement, *reported;
+  };
+  // The GPU records no address for a trap.
+  const Kind kinds[] = {
+      {"a trap", "__trap();", " stopped on an illegal instruction encoding (warp error 0x9) at offset 0x"},
+      {"a misaligned write", "*(volatile float *)((char *)b1 + 2) = 1.0f;",
+       " stopped on a misaligned address (warp error 0xf) accessing 0x"},
+      {"a misaligned write to an unmapped page", "*(volatile float *)0x7f0000000002ull = 1.0f;",
+       " faulted writing the page at 0x7f0000000000; stage kernel_s0_l3 stopped on a misaligned address (warp error 0xf) "
+       "accessing 0x7f0000000002 at offset 0x"},
+      {"a shared write out of range", "extern __shared__ float s[]; volatile float *p = s; p[1000000] = 1.0f;",
+       " stopped on an out-of-range address (warp error 0xe) accessing 0x"},
+  };
+  const std::string suffix = timed ? ", timed" : "";
+  auto offset_is_an_instruction = [](const std::string &error, const std::string &what) {
+    const size_t at = error.find(" at offset 0x");
+    check(at != std::string::npos, what + " names an offset into the stage's code: " + error);
+    const unsigned long long offset = std::stoull(error.substr(at + 13), nullptr, 16);
+    check(offset % 16 == 0 && offset < 0x10000, what + " names the offset of an instruction: " + error);
+    check(error.find(" of its code, on 1 SM;") != std::string::npos, what + " was raised on one SM: " + error);
+  };
+  const Layout kernel_layout = {{1, 0, 1, 2}};
+  for (const Kind &kind : kinds) {
+    const std::string what = std::string(kind.what) + " in the last launch of a kernel after a successful run" + suffix;
+    GeneratedKernel generated;
+    generated.backend = genType::CUDA;
+    generated.kernel_name = "fault";
+    generated.bindings.push_back({0, BufferRole::Input, Dtype::FLOAT, {1}, 1, 4, tensor({1}, {1.0f})});
+    generated.bindings.push_back({1, BufferRole::Output, Dtype::FLOAT, {1}, 1, 4, nullptr});
+    lay_out(generated, "kernel", 0, kernel_layout[0], 0, 2, [&](size_t) { return kind.statement; });
+    NerveOptions options;
+    options.context = NerveContext::create();
+    options.stage_timing = timed;
+    auto kernel = NerveKernel::compile(generated, options);
+    kernel.run();
+    const auto before = std::chrono::steady_clock::now();
+    const std::string error = rejects_exactly<std::runtime_error>([&] { kernel.run(); }, what, "nerve: ");
+    std::cout << "nerve " << what << ", reported in "
+              << std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - before).count() << " ms: " << error << '\n';
+    check(error.find(" while running fault") != std::string::npos, what + " names the kernel: " + error);
+    names_only(error, "kernel", kernel_layout, 2, kind.reported, what);
+    offset_is_an_instruction(error, what);
+    others_still_work([&] { kernel.run(); }, what);
+  }
+
+  const std::vector<int> shape = {64, 64};
+  auto traced = jit(half_and_center, Device::cuda());
+  traced.compile({shape});
+  auto plan = *FunctionAccess::plan(traced, {shape});
+  const Layout layout = {{4}, {2, 0, 1, 3}, {0}, {1}, {2}, {1, 1}};
+  for (size_t s = 0, first = 0; s < layout.size(); ++s)
+    first = lay_out(plan.stages[s].kernel, "program", s, layout[s], first, 4, [](size_t) { return "__trap();"; });
+  const std::string what = "a trap in the launch after a program's empty stage, after a successful run" + suffix;
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = NerveContext::create();
+  options.nerve.stage_timing = timed;
+  program_detail::ProgramExecutor program(plan, options);
+  const std::vector<float> ones(64 * 64, 1.0f);
+  std::vector<program_detail::ProgramUpload> inputs;
+  for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+    if (plan.values[id].input) inputs.push_back({id, std::as_bytes(std::span(ones))});
+  program.upload_inputs(inputs);
+  program.run();
+  const std::string error = rejects_exactly<std::runtime_error>([&] { program.run(); }, what, "nerve: ");
+  std::cout << "nerve " << what << ": " << error << '\n';
+  check(error.find("error 13 while running a program of 6 stages") != std::string::npos, what + " names the program: " + error);
+  names_only(error, "program", layout, 4, kinds[0].reported, what);
+  offset_is_an_instruction(error, what);
+  others_still_work([&] { program.run(); }, what);
 }
 
 static void fault(bool timed) {
@@ -1437,6 +1515,7 @@ int main(int argc, char **argv) {
       queued_fault(timed);
       program_fault(timed);
       launch_faults(timed);
+      warp_faults(timed);
     }
     std::cout << "nerve hardware tests passed: " << checks << " checks on " << available.reason << '\n';
     return 0;

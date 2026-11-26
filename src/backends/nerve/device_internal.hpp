@@ -59,8 +59,12 @@ struct Control {
 struct Commands;
 
 struct Work {
+  struct Stage {
+    std::string name;
+    std::uint64_t code_address = 0, code_bytes = 0;
+  };
   std::string what;
-  std::vector<std::string> stages;
+  std::vector<Stage> stages;
 };
 
 struct Gpu {
@@ -147,6 +151,7 @@ private:
   void finish(std::uint32_t sequence);
   void drain_before_free() noexcept;
   void wait(unsigned slot, std::uint32_t sequence);
+  std::string warp_error(const Work &running, size_t stage);
   void copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes);
 };
 

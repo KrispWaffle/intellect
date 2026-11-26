@@ -331,6 +331,43 @@ struct NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS {
 };
 static_assert(sizeof(NV83DE_ALLOC_PARAMETERS) == 12 && sizeof(NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_ENTRY) == 16);
 static_assert(sizeof(NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS) == 72);
+// The SM error state RM keeps for a channel: each SM's warp error, the
+// program counter of the warp that raised it and, for an access, its address.
+inline constexpr std::uint32_t NV83DE_CTRL_CMD_DEBUG_READ_ALL_SM_ERROR_STATES = 0x83de030c, NV83DE_CTRL_DEBUG_MAX_SMS_PER_CALL = 100;
+struct NV83DE_SM_ERROR_STATE_REGISTERS {
+  std::uint32_t hwwGlobalEsr, hwwWarpEsr, hwwWarpEsrPc, hwwGlobalEsrReportMask, hwwWarpEsrReportMask;
+  std::uint64_t hwwEsrAddr, hwwWarpEsrPc64;
+  std::uint32_t hwwCgaEsr, hwwCgaEsrReportMask;
+};
+struct NV83DE_MMU_FAULT_INFO {
+  std::uint8_t valid;
+  std::uint32_t faultInfo;
+};
+struct NV83DE_CTRL_DEBUG_READ_ALL_SM_ERROR_STATES_PARAMS {
+  NvHandle hTargetChannel;
+  std::uint32_t numSMsToRead;
+  NV83DE_SM_ERROR_STATE_REGISTERS smErrorStateArray[NV83DE_CTRL_DEBUG_MAX_SMS_PER_CALL];
+  std::uint32_t mmuFaultInfo;
+  NV83DE_MMU_FAULT_INFO mmuFault;
+  std::uint32_t startingSM;
+};
+// RM's numbering of the SMs, which the SM error state uses; it refuses to read more SMs than there are.
+inline constexpr std::uint32_t NV2080_CTRL_CMD_GR_GET_SM_TO_GPC_TPC_MAPPINGS = 0x2080120f;
+struct NV2080_CTRL_GR_GET_SM_TO_GPC_TPC_MAPPINGS_PARAMS {
+  struct {
+    std::uint32_t gpcId, tpcId;
+  } smId[240];
+  std::uint32_t smCount;
+  struct {
+    std::uint32_t flags;
+    alignas(8) std::uint64_t route;
+  } grRouteInfo;
+};
+static_assert(sizeof(NV2080_CTRL_GR_GET_SM_TO_GPC_TPC_MAPPINGS_PARAMS) == 1944);
+// NV_PGRAPH_PRI_GPC0_TPC0_SM0_HWW_WARP_ESR_ERROR, the low half of hwwWarpEsr.
+inline constexpr std::uint32_t WARP_ESR_ERROR_MASK = 0xffff;
+static_assert(sizeof(NV83DE_SM_ERROR_STATE_REGISTERS) == 48 && sizeof(NV83DE_MMU_FAULT_INFO) == 8);
+static_assert(sizeof(NV83DE_CTRL_DEBUG_READ_ALL_SM_ERROR_STATES_PARAMS) == 4824);
 
 struct NvNotification {
   std::uint64_t timeStamp;
