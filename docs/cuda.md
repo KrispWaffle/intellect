@@ -1023,8 +1023,21 @@ its host inputs.
   value. This preserves the division's rounding, including subnormal results.
   Powers with magnitudes from `2^-127` through `2^126` qualify; other constants
   retain `__fdiv_rn`, including `3`, `10`, zero, infinities and NaNs.
+  Multiplying by another constant's rounded reciprocal made no stage of the
+  examples, the benchmark suite or GPT-2 and SmolLM2 decoding more than 2.4%
+  faster on an RTX 5070 or an RTX 3060 Ti, so it is not done
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
+- Division by a computed value is `__fdiv_rn`. Multiplying by `__frcp_rn` of
+  the divisor would overflow to infinity for a subnormal divisor, where the
+  quotient is finite, and even the fastest division, `__fdividef`, makes
+  SmolLM2 decoding only 1.3% (RTX 5070) and 1.3% to 2.0% (RTX 3060 Ti)
+  faster ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 - Empty sum is positive zero, empty mean is NaN, and empty min/max is an error.
-- Min/max propagate NaNs and pick the right operand on signed-zero ties.
+- Min/max propagate NaNs and pick the right operand on signed-zero ties. Plain
+  `fmaxf`/`fminf` trees, which drop a NaN, made the stages they change of the
+  examples and the benchmark suite up to 15% faster on an RTX 3060 Ti but at
+  most 2.4% on an RTX 5070, and all the stages of a step at most 0.45%
+  faster, so they are not used ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 - Buffer reuse and the `Baseline` schedule never change arithmetic
   or ordering. Only tree sum/mean stages and `CudaTreeRow` row-group sums, from
   `Default` or an explicit plan, reassociate.
