@@ -29,3 +29,10 @@ rtx5070-146-wide2-pass1: exit 0 rows 125 load 1.20 1.86 1.79
 rtx5070-146-transposed-pass1: exit 0 rows 212 load 1.46 2.74 2.35
 rtx3060ti-146-aligned-pass1: exit 0 rows 24 load 5.04 3.28 2.79
 rtx3060ti-146-aligned-pass2: exit 0 rows 24 load 2.21 2.80 2.70
+rtx5070-146-below1-pass2: exit 0 rows 220 load 1.00 1.59 1.90
+rtx5070-146-below2-pass2: exit 0 rows 220 load 1.16 1.84 1.92
+rtx5070-146-below3-pass2: exit 0 rows 220 load 1.18 1.26 1.59
+rtx5070-146-beyond-pass2: exit 0 rows 146 load 1.15 1.18 1.46
+rtx5070-146-wide1-pass2: exit 0 rows 126 load 1.07 1.11 1.38
+rtx5070-146-wide2-pass2: exit 0 rows 125 load 1.45 2.19 1.89
+rtx5070-146-transposed-pass2: exit 0 rows 212 load 1.09 1.50 1.78
