@@ -6,9 +6,13 @@
 #include <string>
 #include <unordered_set>
 
+// copied_views: the matmul operands view selection would have read in place
+// and copied because Default would not tile them in place; the plan stores
+// them, and they are also in stored.
 StageSchedule default_recipe(const StagePlan &stage, genType backend,
                              const std::unordered_set<const IOp *> &stored,
-                             std::string &reason);
+                             std::string &reason,
+                             const std::unordered_set<const IOp *> &copied_views = {});
 
 StageSchedule baseline_recipe(const StagePlan &stage, genType backend, std::string &reason);
 

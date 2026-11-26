@@ -609,7 +609,7 @@ A CUDA matmul:
 
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
-| 1 | Both operands 2D, only the left read in place through a transposed view, M of 64 or less, N of 1,024 or less, K of 16,384 or less, and rule 3's size threshold met | scalar, so view selection copies the operand and rule 3 tiles the copy | [Strict tiled matmul](#strict-tiled-matmul) |
+| 1 | Both operands 2D, only the left read in place through a transposed view, rule 3's size threshold met or 16 dividing M, N and K with M of 32 or more and K of 1,024 or more, and either M of 64 or less with M x K of 2^21 or less, or M above 64 with K of 1,024 or more and N of M or more | scalar, so view selection copies the operand; the copy takes a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 | 2 | Both operands 2D, one read in place through a transposed view, and M and N of 32 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 | 3 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile; or, below that, both operands 2D and none read in place through a view, 16 dividing M, N and K, K of 128 or more and M x N of 16,384 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 
@@ -1216,24 +1216,38 @@ matmul under the size threshold. A 2D matmul of fewer than 32 output rows or
 columns, and a batched matmul such as attention's per-head `QK^T`, read a
 transposed or permuted view in place only from the size threshold.
 
-A transposed left operand is copied where the copy is tiled: a 2D matmul
-that would read only its left operand through a transposed view, from the
-size threshold, with M of 64 or less (`cuda_left_copy_timed_max_m`), N of
-1,024 or less and K of 16,384 or less, is not tiled in place, so view
-selection copies the view and the size threshold tiles the copy. Those bounds are the extents
-the sweep below timed; with them, the size threshold needs K of 256 or more.
-A batched matmul and one that reads both operands through transposed views
-still tile the views in place: card #146 timed their copies on both GPUs, and
-no copy was faster on every shape (the `beyond` set of
+A transposed left operand is copied where its copy tiles and the copy was
+faster: a 2D matmul that would read only its left operand through a
+transposed view is not tiled in place, so view selection copies the view and
+the copy is tiled, where the copy tiles (from the size threshold, or below it
+where 16 divides M, N and K, M is 32 or more and K is 1,024 or more,
+`cuda_left_copy_aligned_min_m` and `cuda_left_copy_min_k`) and either M is 64
+or less (`cuda_left_copy_max_m`) and the copy has at most 2^21 elements
+(`cuda_left_copy_max_elements`), or M is larger, K is 1,024 or more and N is
+M or more. View selection tells the recipe which operands it copied this way,
+and below the size threshold only such a copy takes the tile: a transpose
+stored because two matmuls share it, or because it transposes an expression,
+keeps the scalar matmul it had. Card #146 timed this against main's plans on
+the 55 shapes it changes, on both GPUs, two passes each: 0.49 to 0.97 of the
+time on the RTX 3060 Ti (median 0.87) and 0.47 to 0.98 on the RTX 5070. It
+covers the eight shapes card #107 left tiled in place below the size
+threshold, with M and N of 32 or more (0.82 to 0.90 and 0.85 to 0.93), and
+the ones past #107's extents: N above 1,024, K above 16,384 up to the copy's
+bound, and M above 64 where N is at least M. At M of 64 and K of 65,536 the
+copy gained no more than the spread of the timings on the RTX 3060 Ti (about
+2%, against 11% on the RTX 5070), hence the bound. Where M is larger than 64
+and N, as in an MLP's weight
+gradient `dW1 = x^T dY` with M = 784, the tile in place was faster (up to 1.49
+times faster at 2048x4096x64) and is kept; under the size threshold with M of
+16 the copy only tied the scalar plan on the RTX 5070. A batched matmul and
+one that reads both operands through transposed views still tile the views in
+place: card #146 timed their copies on both GPUs, and no copy was faster on
+every shape (the `beyond` set of
 [benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls),
-"Classes that keep main's plan"). A larger 2D matmul also tiles its left view
-in place. Below the size threshold, a 2D left view with M and N of 32 or more
-is still tiled in place, because its copy would leave the matmul scalar:
-against the copy and a scalar matmul, the tile in place took 0.73 to 0.76 of
-the time on the RTX 3060 Ti and 1.05 to 1.19 on the RTX 5070, on the eight
-such shapes of the sweep. Rerun on the RTX 3060 Ti with this rule, the 38
-shapes it copies ran in 0.44 to 0.93 of the time of their old tile in place
-(`left-copy-transposed.txt` in the same benchmark directory).
+"Classes that keep main's plan"). Card #107's first form of the rule, within
+M of 64, N of 1,024 and K of 16,384 from the size threshold, ran the 38 shapes
+it copied in 0.44 to 0.93 of the time of their old tile in place on the RTX
+3060 Ti (`left-copy-transposed.txt` in the same benchmark directory).
 
 Where the matmul is tiled either way, the sweep of PR #185 timed reading a 2D
 transposed view in place against copying the view, on an RTX 3060 Ti (CUDA
