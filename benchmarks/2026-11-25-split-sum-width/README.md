@@ -102,7 +102,7 @@ over the same random codes, the best of 7 calls, with the same hash of its
 
 | | ms per call |
 |---|---|
-| the decode with its branch, without the flag | 51.56 |
-| the decode with its branch, with the flag | 51.27 |
+| the decode with its branch, without the flag | 52.83 |
+| the decode with its branch, with the flag | 52.86 |
 | the decode with a select, without the flag | 30.47 |
-| both | 6.84 |
+| both | 6.81 |
