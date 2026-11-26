@@ -82,7 +82,11 @@ struct Request {
   bool cmd_tail = false;
 #else
   // Its own process group, so a terminal's Ctrl+C at ours misses what the
-  // child starts.
+  // child starts, and nothing in it is killed when the child ends. A timeout
+  // gives the child a group of its own either way, one that is killed,
+  // because only a group lets it stop what the child started. This flag is
+  // then the only choice of group a caller makes, so it is not folded with
+  // the timeout into one enum, which would add a timeout without a group.
   bool own_group = false;
 #endif
 };

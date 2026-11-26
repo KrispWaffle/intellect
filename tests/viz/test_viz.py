@@ -252,6 +252,67 @@ def check_child_releases_port(exe, out):
                 pass
 
 
+def check_child_releases_relay_connection(exe, out):
+    """A child the program starts while it uploads to a relay does not hold that connection."""
+    if sys.platform == "win32":
+        print("SKIP child_releases_relay_connection: the program starts its child with /bin/sh")
+        return
+    gate = out / "upload-gate"
+    pid_file = Path(f"{gate}.pid")
+    for leftover in (gate, pid_file):
+        leftover.unlink(missing_ok=True)
+    relay = socket.create_server(("127.0.0.1", 0))
+    relay.settimeout(60)
+    env = dict(os.environ, VIZ="1", VIZ_BROWSER="0", VIZ_RELAY=f"http://127.0.0.1:{relay.getsockname()[1]}")
+    for name in ("VIZ_PATH", "VIZ_RELAY_KEY"):
+        env.pop(name, None)
+    proc = subprocess.Popen([exe, "--exit-serve-spawn", str(gate)], env=env, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL)
+    upload, child = None, None
+    try:
+        try:
+            upload, _ = relay.accept()
+        except TimeoutError:
+            pass
+        check(upload is not None, "the program uploads its trace to VIZ_RELAY at exit")
+        if upload is None:
+            return
+        # The program now waits for an answer that never comes.
+        upload.settimeout(5)
+        upload.recv(65536)
+        gate.touch()
+        for _ in range(400):
+            if pid_file.exists() and pid_file.read_text().strip():
+                child = int(pid_file.read_text())
+                break
+            time.sleep(0.05)
+        check(child is not None, "the program starts its child during the upload")
+        if child is None:
+            return
+        proc.kill()
+        proc.wait()
+        closed = False
+        try:
+            while not closed:
+                closed = upload.recv(65536) == b""
+        except TimeoutError:
+            pass
+        except OSError:
+            closed = True
+        check(closed, "a child the program started does not keep its connection to the relay open")
+    finally:
+        proc.kill()
+        proc.wait()
+        relay.close()
+        if upload:
+            upload.close()
+        if child:
+            try:
+                os.kill(child, 9)
+            except ProcessLookupError:
+                pass
+
+
 def check(ok, what):
     global failures
     if not ok:
@@ -450,6 +511,30 @@ def check_timeouts(trace, said):
     check(all(plan_source(trace, p) for p in moved.values()), "each timed-out plan keeps the source it rendered to")
     check(all(b["plans"][0]["ms"] is not None and "rejected" not in b["plans"][0] for b in batches),
           "the requested plan, compiled before the search held compiles to 1 ms, is timed")
+
+
+def check_interrupted(trace, said):
+    """A search whose budget ended its first batch while timing it (viz_tests.cpp)."""
+    measured, rejected = (int(word) for word in said)
+    searches = trace.get("searches", [])
+    check(len(searches) == 1, f"one schedule search is recorded: {len(searches)}")
+    if len(searches) != 1:
+        return
+    check_source_tables(trace)
+    q = searches[0]
+    check((q["measured"], q["rejected"], q["complete"]) == (measured, rejected, False),
+          f"its counts are the search's: {q['measured']}, {q['rejected']}, {q['complete']}")
+    batches = q["batches"]
+    check(len(batches) == 1 and batches[0].get("interrupted") and not batches[0].get("confirms"),
+          f"the batch the budget ended is recorded, marked as interrupted: {[sorted(b) for b in batches]}")
+    if len(batches) != 1:
+        return
+    plans = batches[0]["plans"]
+    check(len({tuple(p["schedules"]) for p in plans}) == len(plans) == measured + rejected,
+          f"each plan the batch compiled or rejected is listed once: {len(plans)} of {measured + rejected}")
+    check(all(p["ms"] is None and not p.get("kept") for p in plans), "no plan of the batch is timed or kept")
+    check(all(plan_source(trace, p) for p in plans), "each listed plan keeps its source")
+    check(sum("rejected" in p for p in plans) == rejected, "the plans it rejected say why")
 
 
 def check_staged_search(trace, said, running):
@@ -799,6 +884,7 @@ def main():
     check_busy_ports(str(Path(args.exe).resolve()), out)
     check_browser(str(Path(args.exe).resolve()), out)
     check_child_releases_port(str(Path(args.exe).resolve()), out)
+    check_child_releases_relay_connection(str(Path(args.exe).resolve()), out)
 
     limit = json.loads((out / "limit.json").read_text(encoding="utf-8"))
     ids = {k["id"] for k in limit["kernels"]}
@@ -837,6 +923,8 @@ def main():
         check_staged_search(json.loads((out / "metrics.json").read_text(encoding="utf-8")), (out / "staged.txt").read_text().split(),
                             (out / "staged.c").read_text(encoding="utf-8"))
         check_timeouts(json.loads((out / "timeouts.json").read_text(encoding="utf-8")), (out / "timeouts.txt").read_text().split())
+        check_interrupted(json.loads((out / "interrupted.json").read_text(encoding="utf-8")),
+                          (out / "interrupted.txt").read_text().split())
 
     check_rollups(trace)
     check_run(trace.get("run", {}), args)

@@ -125,7 +125,7 @@ add_custom_command(OUTPUT "${webgpu_runtime_header}"
 target_sources(intellect_core PRIVATE "${viz_viewer_header}" "${webgpu_runtime_header}")
 target_include_directories(intellect_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(WIN32)
-    target_link_libraries(intellect_core PUBLIC ws2_32 shell32)
+    target_link_libraries(intellect_core PUBLIC ws2_32 shell32 ole32)
 endif()
 target_compile_features(intellect_core PUBLIC cxx_std_20)
 find_package(Threads REQUIRED)
