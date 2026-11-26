@@ -46,13 +46,19 @@ def load(gpu, parts=PARTS):
                 except FileNotFoundError:
                     continue
                 with f:
+                    seen_here = set()
                     for r in csv.DictReader(f):
                         view = r.get("view", "none")
                         flat = r.get("family", "2d").endswith("2d") if kind == "plain" else None
                         b = int(r["b"])
                         key = (kind, view, b, int(r["m"]), int(r["k"]), int(r["n"]))
+                        # A shape two parts time (wideviews repeats some right
+                        # views of below) keeps the first part's rows.
+                        if key in seen_here:
+                            sys.exit(f"{path}: {key} twice")
+                        seen_here.add(key)
                         if key in seen[p]:
-                            sys.exit(f"{path}: {key} twice in {p}")
+                            continue
                         seen[p].add(key)
                         for v in (PLAIN if kind == "plain" else VIEWS):
                             rows[key][v].append(float(r[v + "_ms"]))
@@ -138,7 +144,8 @@ def cuda_matmul(b, m, k, n, left_view, right_view, rule={}, left_copied=False):
         return 64
     # The 32x32 tile's padded output over the 16x16 tile's.
     padding = ((m + 31) // 32 * 32) * ((n + 31) // 32 * 32) / (((m + 15) // 16 * 16) * ((n + 15) // 16 * 16))
-    if ("wide_views" in rule or not in_place) and m >= 32 and n >= 32 and \
+    over_views = "wide_views" in rule or ("wide_left_views" in rule and left_view)
+    if (over_views or not in_place) and m >= 32 and n >= 32 and \
             wide_blocks >= rule.get("wide_min_blocks", 17) and padding <= rule.get("wide_max_padding", 2):
         return 32
     return 16
@@ -152,7 +159,8 @@ def plan(key, rule={}):
     if kind == "plain":
         tile = cuda_matmul(b, m, k, n, False, False, rule)
         return f"shared{tile}" if tile else "scalar"
-    left, right = view in ("left", "both"), view in ("right", "both")
+    # Attention's qk reads both operands through head views, pv its right one.
+    left, right = view in ("left", "both", "qk"), view in ("right", "both", "qk", "pv")
     tile = cuda_matmul(b, m, k, n, left, right, rule)
     if tile:
         return f"inplace{tile}"
@@ -232,6 +240,13 @@ RULES = {
     "left_copy2": {"left_copy2": True},
     "aligned_16384+left_copy2": {"aligned": True, "aligned_min_outputs": 16384, "left_copy2": True},
     "left_copy2_m32": {"left_copy2": True, "copy_min_m": 32},
+    "wide_left_views": {"wide_left_views": True},
+    # The rules adopted, one per pull request, and all three together.
+    "rule1": {"aligned": True, "aligned_min_outputs": 16384},
+    "rule2": {"left_copy2": True, "copy_min_m": 32},
+    "rule3": {"wide_left_views": True},
+    "rules": {"aligned": True, "aligned_min_outputs": 16384, "left_copy2": True, "copy_min_m": 32,
+              "wide_left_views": True},
 }
 
 
