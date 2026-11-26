@@ -239,7 +239,7 @@ int main() {
   nothing else. State a resident program swaps stays in GPU
   memory at any size.
 - A GPU error names the stage that faulted, counted across the whole program,
-  and the address and access, as [for a kernel](#errors).
+  and the page and access, as [for a kernel](#errors).
 - `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
   `nerve_timings()` returns the program's [stage times](#time-each-stage).
 - `nerve.compile_cache_directory` reaches every stage, so a second compile of
@@ -473,11 +473,11 @@ scratch buffers.
 |---|---|
 | Validation, before submission | Throws `std::invalid_argument`. Buffers are unchanged. |
 | NVRTC rejects the source, or the device code needs something the backend does not load | Throws `std::runtime_error`. The context stays usable. |
-| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel, the stage and the error code and, when the GPU reports an access to an unmapped address, the address and whether it was read or written. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
+| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel, the stage and the error code and, when the GPU reports an access to an unmapped address, the 4 KiB page the access hit and whether it read or wrote it. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
 
 For example: `nerve: the GPU reported error 31 while running fault: a kernel
 read or wrote an address nothing is mapped at; stage kernel_stage_1 faulted
-writing 0x7f0000000000; the context is now unusable`.
+writing the page at 0x7f0000000000; the context is now unusable`.
 
 A fault in a queued `run_device` is thrown by the next operation that waits
 for it, such as a `download`. The error names the kernel and stage that
@@ -485,8 +485,9 @@ faulted, not the operation that waited or the runs queued after it.
 
 The kernel module resets the faulting channel and logs the same code as an
 `Xid` in the kernel log. The error reaches the waiting host within tens of
-milliseconds. The address comes from a debugger object each context attaches
-to its compute engine.
+milliseconds. The page comes from a debugger object each context attaches to
+its compute engine. The GPU's MMU records the page, not the address: a write
+to `0x7f0000000124` names the page at `0x7f0000000000` on the RTX 3060 Ti.
 
 ## Limits
 
