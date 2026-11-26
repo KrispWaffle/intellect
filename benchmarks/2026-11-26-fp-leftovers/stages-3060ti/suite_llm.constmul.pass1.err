@@ -1,0 +1,2 @@
+result llm.gpt2-124m-decode tok/s 61.0774 higher
+result llm.smollm2-360m-decode tok/s 172.815 higher

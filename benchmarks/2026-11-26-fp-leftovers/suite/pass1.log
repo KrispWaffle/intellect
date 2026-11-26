@@ -1,0 +1,16 @@
+NVIDIA GeForce RTX 5070, 0 %, 18 MiB
+suite_training main pass 1: exit 0 2 s load 0.94 1.72 2.12
+suite_training fmax pass 1: exit 0 2 s load 0.95 1.71 2.11
+suite_training constmul pass 1: exit 0 3 s load 0.95 1.71 2.11
+suite_training recipmul pass 1: exit 0 2 s load 0.95 1.70 2.11
+suite_training divmul pass 1: exit 0 2 s load 0.95 1.70 2.11
+suite_llm main pass 1: exit 0 24 s load 1.10 1.67 2.09
+suite_llm fmax pass 1: exit 0 24 s load 1.28 1.68 2.08
+suite_llm constmul pass 1: exit 0 24 s load 1.18 1.62 2.05
+suite_llm recipmul pass 1: exit 0 24 s load 1.12 1.57 2.02
+suite_llm divmul pass 1: exit 0 24 s load 1.08 1.52 1.99
+suite_kernels main pass 1: exit 0 1 s load 1.08 1.52 1.99
+suite_kernels fmax pass 1: exit 0 2 s load 1.07 1.51 1.99
+suite_kernels constmul pass 1: exit 0 1 s load 1.07 1.51 1.99
+suite_kernels recipmul pass 1: exit 0 2 s load 1.07 1.51 1.99
+suite_kernels divmul pass 1: exit 0 1 s load 1.07 1.51 1.99

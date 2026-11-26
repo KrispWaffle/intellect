@@ -1,0 +1,7 @@
+kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source
+kernel,1,kernel,cuda,206,0,114.611397,0.556366005,0.546445,1.575479,"examples/benchmarks/kernel_analysis.cpp:481"
+kernel,2,kernel,cuda,103,0,57.981141,0.562923699,0.55959,0.675232,"examples/benchmarks/kernel_analysis.cpp:381"
+kernel,3,kernel,cuda,206,0,10.40328,0.0505013592,0.041606,0.91144,"examples/benchmarks/kernel_analysis.cpp:481"
+kernel,4,kernel,cuda,103,0,4.842356,0.047013165,0.045673,0.053106,"examples/benchmarks/kernel_analysis.cpp:381"
+kernel,5,kernel,cuda,206,0,10.330421,0.0501476748,0.041193,0.931815,"examples/benchmarks/kernel_analysis.cpp:481"
+kernel,6,kernel,cuda,103,0,4.818649,0.046783,0.045332,0.05437,"examples/benchmarks/kernel_analysis.cpp:381"

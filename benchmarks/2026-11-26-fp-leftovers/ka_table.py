@@ -16,7 +16,7 @@ def default_stages(path):
     gpu = re.findall(r"GPU execution ms: min=\S+ median=([0-9.]+)", section)
     return {f"{k} {op}": float(v) for k, op, v in stages}, [float(g) for g in gpu]
 
-VARIANTS = ("fmax", "constmul", "recipmul", "divmul")
+VARIANTS = tuple(sys.argv[2].split(",")) if len(sys.argv) > 2 else ("fmax", "constmul", "recipmul", "divmul")
 print("| case | pass | stage | main ms | " + " | ".join(f"{v} / main" for v in VARIANTS) + " |")
 print("|---|---:|---|---:|" + "---:|" * len(VARIANTS))
 for case in sorted({p.name.split(".")[0] for p in d.glob("ka_*.main.pass*.err")}):

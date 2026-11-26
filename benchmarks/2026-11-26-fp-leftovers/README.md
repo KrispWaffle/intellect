@@ -58,7 +58,76 @@ Over 27 programs and 68 optimized graphs:
 
 ## What the CUDA items could gain
 
-EXPERIMENT_RESULTS
+`experiment.patch` renders CUDA kernels in one of these ways when
+`INTELLECT_EXPERIMENT` names it, and changes nothing otherwise:
+
+| Variant | What changes |
+|---|---|
+| `fmax` | Every min/max, elementwise and in trees and row groups, is plain `fminf`/`fmaxf`, with no step index |
+| `constmul` | A division by a constant that is not a power of two, `mean`'s included, multiplies by the constant's rounded reciprocal |
+| `recipmul` | Every other division is `__fmul_rn(a, __frcp_rn(b))`; NVRTC hoists the reciprocal of a row's value out of the row loop |
+| `divmul` | `constmul`, and every other division is `__fdividef`, one MUFU reciprocal and a multiply: the ceiling for any reciprocal scheme |
+| `normrecip` | `nn::layer_norm` and `nn::rms_norm` multiply by `1 / sqrt(...)`, one division per row (`src/frontend/nn.cpp`) |
+
+`stages_run.sh emit` prints every kernel under each variant, and
+`affected.py` lists the stages whose source a variant changes. `profile`
+forces CUDA stage timing (`INTELLECT_FORCE_STAGE_TIMING`), so every Program
+stage gets a GPU-time row, on the transformer example (200 steps), the suite's
+`training`, `llm` and `kernels` programs, and `kernel_analysis` at N = 1024
+(norm, attention with 16 heads, loss); `stages_table.py` and `ka_table.py`
+print the tables. `suite` runs the suite programs as users run them, with no
+stage timing, for `suite_table.py`. Each pass runs every variant of a program
+back to back, in an order that rotates between passes, under the exclusive
+quiet lock and the GPU lock (`timed_pass.sh`). Release, at `e4c7480a`; the
+RTX 5070 on this machine (driver 595, CUDA 12.8), and the RTX 3060 Ti on
+user1pc (driver 575, CUDA 12.9) at `8415eb8b` (`stages-3060ti/`). A stage class
+is an operation and shape, such as `mul_1x960`, one per norm of the SmolLM2
+decode step; ratios are variant / main, summed over the class, and both
+passes agree within 0.03 unless a range is given.
+
+**Plain `fmaxf` trees are not adopted.** On the RTX 5070 no stage class of a
+real program reaches 5%: the decode softmax `div_5x3x512` runs at 0.987 to
+0.988 and
+the training programs' `sub_16x32` (`layer_norm`'s shift by the row maximum)
+at 0.98 to 1.02, so each program's stage time changes by -0.08% to +0.04%. On the RTX 3060 Ti the same classes run at 0.91 and 0.85
+to 0.87, but they are 2% to 4% of a step, which gains 0.3% to 0.4%.
+`kernel_analysis`'s synthetic rows gain more on both (the 1024-class loss row
+group 0.875 and 0.879, attention's softmax 0.94 and 0.87). As users run the
+suite on the RTX 5070, SmolLM2 decoding gains 0.3% to 0.4%. That does not pay
+for the contract: `fmaxf(NaN, x)` is `x`, so `max`, `argmax`, `relu` and
+`clamp` would drop a NaN where today they propagate it, hiding a diverging
+loss the way `x * 0 -> 0` would.
+
+**Constant reciprocals are not adopted.** `constmul` moves no stage class by
+more than 2.4% on either GPU (`mul_1x960` 0.976 to 0.989 and 0.984 to 0.988),
+and the suite's `attention-1024x8` runs at 0.993 to 0.998.
+
+**A reciprocal per division gains on stages, and its ceiling is about 1% of
+a decode step.**
+
+| Stage class | RTX 5070 `recipmul` | RTX 5070 `divmul` | RTX 3060 Ti `recipmul` | RTX 3060 Ti `divmul` |
+|---|---:|---:|---:|---:|
+| `mul_1x960`, SmolLM2's RMS norm (8.1% / 7.3% of decode stage time) | 0.851 to 0.856 | 0.846 to 0.849 | 0.911 to 0.919 | 0.903 to 0.907 |
+| `mul_1x2560`, SmolLM2's SiLU (2.8% / 2.3%) | 0.915 | 0.62 to 0.65 | 0.967 to 0.995 | 0.941 to 0.951 |
+| `div_5x3x512`, decode softmax (3.3% / 3.8%) | 0.994 to 0.996 | 0.983 to 0.991 | 0.937 to 0.938 | 0.930 to 0.940 |
+| `reduce_sum_2x16x1`, softmax backward sum (1.2%) | 0.78 to 0.88 | 0.46 to 0.52 | 0.52 to 0.55 | 0.50 to 0.53 |
+| `div_16x32` and `div_16x1`, scalar divisions in training (1.2% to 1.5%) | 0.93 to 1.03 | 0.97 to 1.01 | 1.03 to 1.07 | 0.97 to 1.00 |
+| all stages of the suite's LLM decoding | -1.42% to -1.46% | -2.27% to -2.37% | -0.85% to -0.96% | -1.04% to -1.13% |
+| all stages of the transformer example | -0.30% to -0.32% | -0.75% to -0.87% | -0.44% to -0.49% | -1.08% to -1.12% |
+
+As users run the suite on the RTX 5070 (`suite/`), `recipmul` makes SmolLM2
+decoding 1.1% faster and `divmul` 1.3%, in both passes, against a noise band
+of about 0.3% for that result; GPT-2 decoding stays within 0.2%, and the
+training steps within their 3% to 5% noise. `recipmul` is not safe as a
+compiler rule, though: for a subnormal `b`, `1 / b` overflows to infinity,
+so `a * (1 / b)` is infinite where `a / b` is finite. A reciprocal is only safe
+where the divisor's range is known.
+
+NORMRECIP_RESULTS
+
+The trailing syntax errors in `stages/pass2.log` come from editing
+`stages_run.sh` while that pass ran; they were printed after its last program
+exited, and every run in it says `exit 0`.
 
 ## Rerunning
 

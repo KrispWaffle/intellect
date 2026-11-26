@@ -1,0 +1,16 @@
+NVIDIA GeForce RTX 3060 Ti, 12 %, 253 MiB
+suite_training main pass 1: exit 0 1 s load 3.38 3.21 2.92
+suite_training fmax pass 1: exit 0 1 s load 3.38 3.21 2.92
+suite_training constmul pass 1: exit 0 1 s load 3.35 3.20 2.92
+suite_training recipmul pass 1: exit 0 1 s load 3.35 3.20 2.92
+suite_training divmul pass 1: exit 0 0 s load 3.35 3.20 2.92
+suite_llm main pass 1: exit 0 15 s load 3.58 3.26 2.94
+suite_llm fmax pass 1: exit 0 14 s load 3.58 3.28 2.96
+suite_llm constmul pass 1: exit 0 14 s load 3.49 3.27 2.96
+suite_llm recipmul pass 1: exit 0 14 s load 3.53 3.29 2.97
+suite_llm divmul pass 1: exit 0 15 s load 3.41 3.28 2.97
+suite_kernels main pass 1: exit 0 1 s load 3.41 3.28 2.97
+suite_kernels fmax pass 1: exit 0 1 s load 3.30 3.25 2.96
+suite_kernels constmul pass 1: exit 0 2 s load 3.30 3.25 2.96
+suite_kernels recipmul pass 1: exit 0 1 s load 3.30 3.25 2.96
+suite_kernels divmul pass 1: exit 0 1 s load 3.30 3.25 2.96

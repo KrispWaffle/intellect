@@ -114,3 +114,45 @@ index 71a573b3..49bb6675 100644
        emit("}");
        tree_combine("acc", "at", op, stage.schedule.row_threads, 1, launch.entry_name, emit);
        emit("if (lane == 0u) ", stat, " = acc;");
+diff --git a/src/frontend/nn.cpp b/src/frontend/nn.cpp
+index 6de5336a..30355b44 100644
+--- a/src/frontend/nn.cpp
++++ b/src/frontend/nn.cpp
+@@ -1,3 +1,5 @@
++#include <cstdlib>
++#include <cstring>
+ #include "frontend/nn.hpp"
+ #include "frontend/autograd.hpp"
+ #include "compiler/graph.hpp"
+@@ -440,6 +442,11 @@ TensorPtr leaky_relu(const TensorPtr &x, float negative_slope) {
+   return x * where(less(tensor(0.0f), x), tensor(1.0f), tensor(negative_slope));
+ }
+ 
++static bool norm_recip() {
++  const char *e = std::getenv("INTELLECT_EXPERIMENT");
++  return e && std::strstr(e, "normrecip");
++}
++
+ TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                      const TensorPtr &weight, const TensorPtr &bias, float eps) {
+   const auto axes = checked_normalized_axes("layer_norm", x, normalized_shape, {weight, bias});
+@@ -451,7 +458,8 @@ TensorPtr layer_norm(const TensorPtr &x, const std::vector<int> &normalized_shap
+     shifted = x - where(finite_range, top, tensor(0.0f));
+   }
+   auto centered = shifted - mean(shifted, axes, true);
+-  auto y = centered / sqrt(mean(centered * centered, axes, true) + tensor(eps));
++  auto deviation = sqrt(mean(centered * centered, axes, true) + tensor(eps));
++  auto y = norm_recip() ? centered * (tensor(1.0f) / deviation) : centered / deviation;
+   if (weight)
+     y = y * weight;
+   return bias ? y + bias : y;
+@@ -461,7 +469,8 @@ TensorPtr rms_norm(const TensorPtr &x, const std::vector<int> &normalized_shape,
+                    const TensorPtr &weight, std::optional<float> eps) {
+   const auto axes = checked_normalized_axes("rms_norm", x, normalized_shape, {weight});
+   const float e = eps.value_or(std::numeric_limits<float>::epsilon());
+-  auto y = x / sqrt(mean(x * x, axes, true) + tensor(e));
++  auto root = sqrt(mean(x * x, axes, true) + tensor(e));
++  auto y = norm_recip() ? x * (tensor(1.0f) / root) : x / root;
+   return weight ? y * weight : y;
+ }
+ 
