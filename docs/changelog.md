@@ -441,6 +441,13 @@ collapsed. -->
 
     ### Fixed
 
+    - On an RTX 50 series GPU, a Nerve run whose kernel raised a warp error,
+      such as a trap or a misaligned access, reported success with a wrong
+      result, and the error reached the next run about 17 ms later. The
+      channel now waits for the launches' own releases before a run
+      completes, as libcuda's does, instead of for the GPU to go idle, and
+      the run reports its own error. A one-launch run also takes about 0.6 µs
+      less on the RTX 3060 Ti.
     - A Nerve error an SM raises, error 13, such as `__trap()`, a misaligned
       access, or a shared or local access out of range, names the warp error,
       the offset of the instruction that raised it in its stage's code and the

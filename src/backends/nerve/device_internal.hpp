@@ -127,6 +127,9 @@ private:
   std::vector<Slab> slabs;
   Channel compute, copy;
   Memory signal, staging, stack;
+  // In GPU memory: the channel polls it, and polling pinned host memory cost
+  // a run about 0.7 us on the RTX 3060 Ti.
+  Control finished_stages;
   bool poisoned = false;
   std::string poison;
   static constexpr std::uint32_t command_slots = 64;
@@ -148,7 +151,7 @@ private:
   void unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept;
   void open_channel(Channel &, std::uint32_t engine_class, std::uint32_t slots);
   void submit(Channel &, std::uint64_t address, std::uint32_t words);
-  void queue(const Commands &, const std::shared_ptr<const Work> &);
+  void queue(const Commands &, const std::shared_ptr<const Work> &, bool wait_for_idle);
   void finish(std::uint32_t sequence);
   void drain_before_free() noexcept;
   void wait(unsigned slot, std::uint32_t sequence);

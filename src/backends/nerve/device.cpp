@@ -51,7 +51,7 @@ constexpr std::uint32_t ring_entries = 1024, command_slot_bytes = 128;
 // Channel semaphores only reach 40 bit addresses, so everything stays below that.
 constexpr std::uint64_t address_base = 0x1000000000ull, address_bytes = (1ull << 40) - address_base;
 constexpr std::uint64_t channel_range_bytes = 0x4000000;
-enum Signal : unsigned { compute_slot, copy_slot, finished_stages_slot };
+enum Signal : unsigned { compute_slot, copy_slot };
 
 std::uint64_t round_up(std::uint64_t value, std::uint64_t to) { return (value + to - 1) / to * to; }
 
@@ -607,6 +607,8 @@ void Gpu::bring_up() {
   rm_control(group, NVA06C_CTRL_CMD_GPFIFO_SCHEDULE, schedule, "scheduling the channels");
 
   signal = allocate_pinned(page);
+  finished_stages = take_control(64, 64);
+  std::memset(finished_stages.host, 0, 64);
   staging = allocate_pinned(staging_bytes);
 }
 
@@ -691,7 +693,7 @@ void Gpu::wait(unsigned slot, std::uint32_t sequence) {
       const Work none{c == &compute ? "computing" : "copying", {}};
       const Work &running = queued ? *submissions[oldest % command_slots] : none;
       poison = "error " + std::to_string(error.info32) + " while " + running.what + ": " + error_name(error.info32);
-      const std::uint32_t done = signals[finished_stages_slot];
+      const std::uint32_t done = *reinterpret_cast<const volatile std::uint32_t *>(finished_stages.host);
       const std::string stage = done < running.stages.size() ? "stage " + running.stages[done].name : "";
       NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS faults{};
       try {
@@ -758,18 +760,22 @@ std::string Gpu::warp_error(const Work &running, size_t stage) {
   return text + ", on " + std::to_string(reporting) + (reporting == 1 ? " SM" : " SMs");
 }
 
-void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work) {
+void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work, bool wait_for_idle) {
   const std::uint32_t sequence = submitted + 1;
   finish(sequence - command_slots);
   const std::uint64_t stages_word = finished_stages_signal(), sequence_word = signal.address + compute_slot * 4;
-  // Host methods run in channel order. The release at the end waits until this
-  // submission's launches finish, which also holds back the next submission's
-  // launches, so the reset at the start follows the previous launches.
+  // Host methods run in channel order. A submission's launches end with the
+  // channel's acquire of the finished-stages word (launch()), which holds
+  // back the release at the end and the next submission's commands until they
+  // finish, so the reset at the start follows the previous launches. One
+  // without launches, or whose launches also write timestamps, which the
+  // acquire does not order, waits for the GPU to go idle as well.
   Commands c;
   c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(stages_word), high(stages_word), 0, 0, NVC56F_SEM_EXECUTE_RELEASE});
   c.append(body);
   c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,
-        {low(sequence_word), high(sequence_word), sequence, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
+        {low(sequence_word), high(sequence_word), sequence, 0,
+         wait_for_idle ? NVC56F_SEM_EXECUTE_RELEASE_WFI : NVC56F_SEM_EXECUTE_RELEASE});
   const std::uint64_t at = (sequence % command_slots) * command_slot_bytes;
   std::memcpy(compute.commands.host + at, c.words, c.count * 4);
   submit(compute, compute.commands.address + at, c.count);
@@ -791,7 +797,16 @@ void Gpu::launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &wo
            NVC56F_SEM_EXECUTE_RELEASE_WFI | NVC56F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT | NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_PCAS_A, {static_cast<std::uint32_t>(descriptor >> 8)});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, {NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE});
-  queue(c, work);
+  // Each launch descriptor counts itself into the finished-stages word as it
+  // finishes, so the word reaches the number of launches once the last one
+  // finished, its writes made visible to the host by its barrier. The channel
+  // waits for that here, as libcuda's channel waits for its kernel's release.
+  // A launch that raised a warp error makes no release, so the run reports its
+  // own error; on Blackwell it still counts as finished for a wait-for-idle.
+  const std::uint64_t stages_word = finished_stages_signal();
+  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,
+        {low(stages_word), high(stages_word), static_cast<std::uint32_t>(work->stages.size()), 0, NVC56F_SEM_EXECUTE_ACQ_CIRC_GEQ});
+  queue(c, work, start_stamp != 0);
   caches_stale = false;
 }
 
@@ -811,7 +826,7 @@ void Gpu::drain_before_free() noexcept {
   }
 }
 
-std::uint64_t Gpu::finished_stages_signal() const { return signal.address + finished_stages_slot * 4; }
+std::uint64_t Gpu::finished_stages_signal() const { return finished_stages.address; }
 
 void Gpu::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes) {
   const std::uint64_t released = signal.address + copy_slot * 4;
@@ -864,7 +879,7 @@ void Gpu::need_stack(std::uint32_t bytes_per_thread) {
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_A, {high(grown.address), low(grown.address)});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A, {high(per_tpc), low(per_tpc), 0xff});
   try {
-    queue(c, configuring);
+    queue(c, configuring, true);
     drain();
   } catch (...) {
     release(grown);

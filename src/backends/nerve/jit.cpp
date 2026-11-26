@@ -353,11 +353,11 @@ struct NerveKernel::Impl {
       constant_buffer(0, constants_address, k.constant0.size());
       for (const auto *list : {&cubin.constants, &k.constants})
         for (const CubinConstants &c : *list) constant_buffer(c.index, control.address + c.offset, c.bytes);
+      write_when_finished(q.data(), format.release0, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1),
+                          qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
       if (i + 1 < active.size()) {
         start_next(q.data(), format, descriptor_address + stride, descriptor_address + stride + qmd_bytes,
                    cubin.kernels.at(active[i + 1]->entry_name).constant0.size());
-        write_when_finished(q.data(), format.release0, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1),
-                            qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
       } else {
         const std::uint32_t once_the_host_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR;
         set(q.data(), format.cwd_membar_type, once_the_host_sees_its_writes);
@@ -571,12 +571,11 @@ const std::vector<Work::Stage> &ProgramAccess::stages(const NerveKernel &kernel)
 void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveKernel *next) {
   NerveKernel::Impl &k = *kernel.impl;
   const qmd::Format &format = *k.state->generation->descriptor;
-  const size_t count = next ? k.launches.size() : k.launches.size() - 1;
   std::vector<std::uint32_t> q(format.words);
-  for (size_t i = 0; i < count; ++i) {
+  for (size_t i = 0; i < k.launches.size(); ++i) {
     std::uint8_t *descriptor = k.control.host + k.blocks_at + i * k.stride;
     std::memcpy(q.data(), descriptor, q.size() * 4);
-    if (i + 1 == k.launches.size()) {
+    if (next && i + 1 == k.launches.size()) {
       const NerveKernel::Impl &n = *next->impl;
       const std::uint64_t first = n.control.address + n.blocks_at;
       start_next(q.data(), format, first, first + descriptor_bytes(format), n.launches.front().constant_bytes);

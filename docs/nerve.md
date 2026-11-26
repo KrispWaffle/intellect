@@ -267,9 +267,10 @@ kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
   not once they are queued. Untimed runs queued before it finish first.
 - Without the option, a run sends no extra command and its launch descriptors
   write no timestamps.
-- The timestamps do not wait for the GPU to go idle, as the run's final write
-  does, so every timed run checks that each one landed and throws
-  `std::runtime_error` naming the stage whose timestamp did not.
+- A timed run's final write waits for the GPU to go idle, which an untimed
+  run's does not need to, so its timestamps have landed by then. Every timed
+  run checks that each one did and throws `std::runtime_error` naming the
+  stage whose timestamp did not.
 - The RTX 3060 Ti records the end of a launch to 1.024 µs and the run's start
   to 32 ns, so a stage time is good to about a microsecond. A launch that ends
   within that microsecond of the timestamp before it reads 0.
@@ -423,20 +424,33 @@ flowchart LR
   constant buffer as its own constant buffer 5 and has the GPU fetch it while
   it runs, as libcuda's graph links do, so the next stage finds its
   parameters cached. Each
-  descriptor but the last also writes the number of stages finished to a word
-  in host memory, which each run first sets to zero. It names the stage that
-  was running if the GPU reports an error.
+  descriptor also writes the number of stages finished to a word in GPU
+  memory, which each run first sets to zero. The run waits for it to count
+  every launch, and it names the stage that was running if the GPU reports an
+  error.
 - **Submission.** The host writes the run's few commands into one of 64
   slots, puts one entry in the channel's ring, advances the put index, reads
   it back and writes the doorbell. These are memory accesses, with no system
   call. The read returns once the GPU has taken the writes before it; a
   doorbell that arrives ahead of them is lost, which happens when another
   process is using the GPU. A 65th queued run waits for the oldest to finish.
-- **Completion.** The run's last command waits until the GPU is idle and then
-  writes the run's sequence number to a word in host memory. That wait also
-  holds back the next queued run, so runs never overlap. The host waits for a
-  run by polling the word until it reaches the run's number. A wait that
-  outlasts about a millisecond starts yielding the CPU between polls.
+- **Completion.** After its launches the channel waits until the
+  finished-stages word counts all of them, as libcuda's channel waits for its
+  kernel's release, then writes the run's sequence number to a word in host
+  memory. That wait also holds back the next queued run, so runs never
+  overlap; the last launch's barrier has made its writes visible to the host
+  by then. The host waits for a run by polling the word until it reaches the
+  run's number. A wait that outlasts about a millisecond starts yielding the
+  CPU between polls.
+- **A fault.** A launch that raised a warp error, such as a trap, makes neither
+  its release nor its dependent launch, so the channel stops at that wait and
+  the run that faulted reports its own error, once the kernel module resets
+  the channel. Waiting instead for the GPU to go idle, as Nerve did before,
+  passed such a launch on Blackwell, which counts it as finished: the run
+  reported success and the error reached the next one about 17 ms later.
+  Polling the word in GPU memory instead of a wait for idle also takes about
+  0.6 µs off a one-launch run on the RTX 3060 Ti
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
 - **Timestamps.** With [stage timing](#time-each-stage), each launch
   descriptor also writes the launch's number and then the GPU's nanosecond
   timer to pinned host memory as the launch finishes. A command before the

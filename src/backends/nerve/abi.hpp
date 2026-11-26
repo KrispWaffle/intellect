@@ -388,7 +388,8 @@ inline constexpr std::uint32_t SET_OBJECT = 0x0;
 // The methods after SEM_ADDR_LO take the address's high 8 bits, the payload's
 // low and high words, and SEM_EXECUTE.
 inline constexpr std::uint32_t NVC56F_SEM_ADDR_LO = 0x5c;
-inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_RELEASE = 1u, NVC56F_SEM_EXECUTE_RELEASE_WFI = 1u | (1u << 20);
+inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_RELEASE = 1u, NVC56F_SEM_EXECUTE_RELEASE_WFI = 1u | (1u << 20),
+                               NVC56F_SEM_EXECUTE_ACQ_CIRC_GEQ = 3u;
 // A release with the timestamp bit writes the payload, then the GPU's nanosecond timer.
 inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT = 1u << 24, NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP = 1u << 25;
 inline constexpr std::uint32_t NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A = 0x2a0, NVC6C0_SEND_PCAS_A = 0x2b4,
