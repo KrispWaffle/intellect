@@ -1966,15 +1966,15 @@ function searchBatches(search) {
   const seen = new Set();
   const batches = search.batches.map(batch => {
     const reference = batch.plans[0];
-    return { round: batch.round, stage: batch.stage, confirms: !!batch.confirms, plans: batch.plans.map((plan, i) => {
+    return { round: batch.round, stage: batch.stage, confirms: !!batch.confirms, interrupted: !!batch.interrupted, plans: batch.plans.map((plan, i) => {
       const key = plan.schedules.join('\n'), isNew = !seen.has(key);
       seen.add(key);
       return { schedules: plan.schedules, ms: plan.ms, source: plan.source, rejected: plan.rejected, requested: i === 0, isNew: isNew && i > 0,
-        result: plan.ms == null ? 'rejected' : plan.kept ? 'kept' : 'dropped',
+        result: plan.ms == null ? (batch.interrupted && !plan.rejected ? 'not timed' : 'rejected') : plan.kept ? 'kept' : 'dropped',
         change: i === 0 || plan.ms == null || reference.ms == null ? null : (plan.ms - reference.ms) / reference.ms };
     }) };
   });
-  const last = batches[batches.length - 1];
+  const last = lastTimed(batches);
   if (search.done && last && last.confirms) {
     const chosen = last.plans.find(plan => plan.result === 'kept');
     last.plans.forEach(plan => { if (plan.ms != null) plan.result = plan === chosen ? 'selected' : 'dropped'; });
@@ -1984,6 +1984,11 @@ function searchBatches(search) {
     if (chosen) chosen.result = 'selected';
   }
   return batches;
+}
+
+// A batch the budget ended has no times, so the search's selection came from the batch before it.
+function lastTimed(batches) {
+  return batches.filter(batch => !batch.interrupted).pop();
 }
 
 function planSource(trace, plan) {
@@ -2000,13 +2005,13 @@ function renderSearch(k, st, view) {
   if (!batches.length) return box.append(h('p', { class: 'para', text: q.done ? 'This search measured no plan: its budget ended first, or the kernel has nothing to search.' : 'This search has measured no plan yet.' }));
   const stages = (k.steps.find(x => x.kind === 'schedule') || { stages: [] }).stages;
   const stageName = i => stages[i] ? `S${stages[i].index}${stages[i].summary ? ' ' + stages[i].summary : ''}` : `S${i}`;
-  const last = batches[batches.length - 1], best = last.plans.filter(plan => plan.ms != null).sort((a, b) => a.ms - b.ms)[0];
+  const last = lastTimed(batches), best = last && last.plans.filter(plan => plan.ms != null).sort((a, b) => a.ms - b.ms)[0];
   const tile = (label, value, note) => h('div', { class: 'tile' }, h('div', { class: 'label', text: label }), h('div', { class: 'value', text: value }), note ? h('div', { class: 'label', text: note }) : null);
   box.append(h('div', { class: 'tiles', style: 'padding:0 0 10px' },
-    tile('Requested plan', fmtMs(q.done ? q.requested_ms : last.plans[0].ms), 'per run, in the last batch'),
-    tile('Selected plan', q.done ? fmtMs(q.selected_ms) : best ? fmtMs(best.ms) : '–', q.done ? changeText(q.selected_ms, q.requested_ms) : 'fastest so far'),
+    tile('Requested plan', !last ? '–' : fmtMs(q.done ? q.requested_ms : last.plans[0].ms), 'per run, in the last batch'),
+    tile('Selected plan', !last ? '–' : q.done ? fmtMs(q.selected_ms) : best ? fmtMs(best.ms) : '–', !last ? 'no batch was timed' : q.done ? changeText(q.selected_ms, q.requested_ms) : 'fastest so far'),
     tile('Plans measured', (q.done ? q.measured : searchPlans(q).length).toLocaleString(), q.done ? `${q.rejected.toLocaleString()} rejected` : 'so far'),
-    tile('Rounds', String(q.done ? q.rounds : last.round), !q.done ? 'still searching' : q.complete ? 'finished' : 'stopped by its budget')));
+    tile('Rounds', String(q.done ? q.rounds : batches[batches.length - 1].round), !q.done ? 'still searching' : q.complete ? 'finished' : 'stopped by its budget')));
   box.append(h('p', { class: 'para', text: 'The search measures plans in batches: the requested plan, the plans kept so far, and a few new ones, each one move of a stage away from a kept plan. It times a batch together and keeps the fastest. A change is against the requested plan in the same batch; times of two batches do not compare. A last batch times the fastest plan against the requested plan alone, and selects it only if it is at least 2% faster there with each of its seven samples shorter than every sample of the requested plan.' + (T.sources ? ' Click a plan to see its source, as a change from the requested plan\'s, and why the search rejected it.' : '') }));
   const requested = q.batches[0].plans[0].schedules, requestedSource = planSource(T, q.batches[0].plans[0]);
   const listing = (label, text) => h('div', { class: 'diff' }, h('div', { class: 'lbl', text: label }), text.split('\n').map(line => h('div', { text: '  ' + line })));
@@ -2046,7 +2051,7 @@ function renderSearch(k, st, view) {
     });
     box.append(h('div', { class: 'compare-card' },
       h('h3', { text: batch.confirms ? `Batch ${at + 1} of ${batches.length} · the fastest plan against the requested plan alone`
-        : `Batch ${at + 1} of ${batches.length} · round ${batch.round} · moves of ${stageName(batch.stage)}` }),
+        : `Batch ${at + 1} of ${batches.length} · round ${batch.round} · moves of ${stageName(batch.stage)}${batch.interrupted ? ' · ended by the budget before it was timed' : ''}` }),
       table(['Plan', '', { label: 'Per run', num: true }, '', { label: 'Change', num: true }, 'Result'], rows)));
   });
 }

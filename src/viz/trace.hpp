@@ -80,10 +80,17 @@ struct SearchPlan {
 };
 // stage is set when a kernel of several stages is searched a stage at a time.
 std::uint64_t search_begin(std::uint64_t kernel, std::optional<std::size_t> stage = std::nullopt);
-// confirms marks the batch that times the selection against the requested
-// plan alone; its kept plan is the one selected.
+enum class Batch {
+  Moves,
+  // Times the selection against the requested plan alone; its kept plan is
+  // the one selected.
+  Confirms,
+  // Moves the budget ended before they were timed: the plans compiled or
+  // rejected by then, none timed or kept.
+  Interrupted,
+};
 void search_batch(std::uint64_t search, int round, std::size_t stage, std::vector<SearchPlan> plans,
-                  bool confirms = false);
+                  Batch kind = Batch::Moves);
 void search_end(std::uint64_t search, double requested_ms, double selected_ms, std::size_t measured,
                 std::size_t rejected, int rounds, bool complete, bool cache_hit);
 

@@ -104,6 +104,16 @@ const searchesOf = k => k.steps.filter(st => st.kind === 'search').map(st => st.
 eq(searched.kernels.map(k => [k.id, searchesOf(k)]), [[7, [3]], ['7.0', []], ['7.1', [1]], ['7.2', [2]]],
   'a stage search is a step of the stage it searched, and a whole-kernel search of the kernel');
 
+const { searchBatches } = vm.runInContext(section('function searchBatches(', 'function planSource(') + '\n({ searchBatches })',
+  vm.createContext({}));
+const plan = (schedule, ms, extra = {}) => ({ schedules: [schedule], ms, ...extra });
+const ended = searchBatches({ done: true, batches: [
+  { round: 1, stage: 0, plans: [plan('scalar', 10, { kept: true }), plan('lanes', 5, { kept: true })] },
+  { round: 2, stage: 0, interrupted: true,
+    plans: [plan('scalar', null), plan('lanes', null), plan('unroll', null, { rejected: 'timed out' }), plan('split', null)] }] });
+eq(ended.map(b => b.plans.map(p => p.result)), [['kept', 'selected'], ['not timed', 'not timed', 'rejected', 'not timed']],
+  'a batch the budget ended selects nothing; its plans are rejected or not timed, and the batch before it selects');
+
 function split(what, mutate) {
   const t = copy(layers);
   mutate(t, t.steps[1].stages[1]);

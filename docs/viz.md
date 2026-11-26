@@ -550,7 +550,12 @@ what the search did, where the search itself returns only its selection:
   time per run with a bar on the batch's scale, its change, and whether it
   was kept, dropped, rejected or, in the last batch, selected;
 - when the search found a faster plan, a last batch that times it against
-  the requested plan alone, and selects it or keeps the requested plan.
+  the requested plan alone, and selects it or keeps the requested plan;
+- when the budget ended a batch after it began compiling, that batch,
+  marked as ended by the budget, with the plans it had compiled or rejected
+  by then. Those are in the counts of plans measured and rejected, and none
+  has a time: each is rejected or **not timed**. The selection is the batch
+  before it.
 
 A plan's change is against the requested plan's time in the same batch. The
 search times the requested plan again with every batch because the machine
