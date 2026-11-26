@@ -1,10 +1,9 @@
 #!/bin/sh
 # run_passes.sh: worth_it.cpp for each workload and backend, and the
 # documented command (BEAM=2 examples/training/transformer.cpp), into
-# results.csv. Each workload and backend runs, in this order, so that rows
-# with the search off and on alternate:
-#   off-cold      search off, empty caches
+# results.csv. Each process is a row:
 #   on-first      search on, empty caches: it searches every kernel
+#   off-cold      search off, empty caches
 #   off-warm      search off, the JIT cache off-cold filled
 #   on-later      search on, the caches on-first filled: every kernel a hit
 #   on-driver     CUDA only: search on, empty JIT and schedule caches, but the
@@ -12,13 +11,19 @@
 # "Empty caches" means a new XDG_CACHE_HOME (the JIT's module cache and the
 # schedule cache) and, on CUDA, a new CUDA_CACHE_PATH (the driver's cache of
 # compiled PTX), so the machine's ~/.nv/ComputeCache is never read or written.
-# Each process holds /tmp/intellect-quiet.lock exclusively, and on CUDA
-# /tmp/intellect-gpu.lock, after announcing itself in
-# /tmp/intellect-quiet.wanted, and releases both before the next row. Do not
-# wrap this script in a lock: it takes them itself.
+# Rows with the search off and on use separate caches, so their order does
+# not change what they find.
+#
+# Each workload and backend takes three holds of /tmp/intellect-quiet.lock,
+# exclusive, and on CUDA /tmp/intellect-gpu.lock, after announcing itself in
+# /tmp/intellect-quiet.wanted: on-first alone, since its search can take
+# minutes; then off-cold, off-warm, on-later, off-warm, on-later in one
+# sitting, so the step times with the search off and on alternate twice;
+# then on-driver alone. Do not wrap this script in a lock: it takes them
+# itself.
 #   INTELLECT=build/release/intellect benchmarks/2026-11-26-search-worth-it/run_passes.sh
 # PASSES, WORKLOADS, BACKENDS and OUT choose a part, so a pass can be split
-# across sittings; ROWS limits the rows (default: all five).
+# across sittings.
 set -u
 INTELLECT=${INTELLECT:?set INTELLECT to a release intellect}
 INTELLECT=$(cd "$(dirname "$INTELLECT")" && pwd)/$(basename "$INTELLECT")
@@ -38,14 +43,18 @@ fi
 PASSES=${PASSES:-1 2}
 WORKLOADS=${WORKLOADS:-example mnist transformer gpt2 smollm}
 BACKENDS=${BACKENDS:-c llvm cuda}
-ROWS=${ROWS:-off-cold on-first off-warm on-later on-driver}
+# A hold lasts at most 10 minutes, so a row stops at LIMIT seconds; its row
+# then reads "timeout" (exit 124), and a later row that reuses its caches
+# goes on from the selections it stored.
+LIMIT=${LIMIT:-570}
+GAP=${GAP:-30}
 OUT=${OUT:-results.csv}
 [ -f "$OUT" ] || echo "pass,workload,backend,run,seconds,compile_s,step_ms,check,searched,cache_hits,measured,load1,gpu" > "$OUT"
 
 announce() {
   while :; do
     if [ -e /tmp/intellect-quiet.wanted ] && [ -z "$(find /tmp/intellect-quiet.wanted -mmin +45 2>/dev/null)" ]; then
-      sleep 20
+      sleep 1
       continue
     fi
     [ -e /tmp/intellect-quiet.wanted ] && rm -f /tmp/intellect-quiet.wanted
@@ -54,12 +63,26 @@ announce() {
   OWN_WANTED=1
 }
 
-# One process under the locks. The worth_it rows print their own CSV row;
-# the example's row is its wall time and its mean training loss.
+acquire() {
+  announce
+  exec 9>/tmp/intellect-quiet.lock
+  flock -x 9
+  if [ "$1" = cuda ]; then exec 8>/tmp/intellect-gpu.lock; flock -x 8; fi
+}
+
+# Releases both locks, then leaves a gap before the next request, so shared
+# holders that waited on it, such as other agents' builds, get the lock.
+release() {
+  exec 8>&- 9>&-
+  rm -f /tmp/intellect-quiet.wanted
+  OWN_WANTED=0
+  sleep "$GAP"
+}
+
+# One process, run while the caller holds the locks. The worth_it rows print
+# their own CSV row; the example's row is its wall time and its mean loss.
 row() {
   pass=$1 workload=$2 backend=$3 run=$4
-  # The caches each row reads: off-warm reuses off-cold's, on-later on-first's,
-  # and on-driver only on-first's driver cache.
   dir=$WORK/$pass-$workload-$backend
   case "$run" in
     off-cold) xdg=$dir/xdg-off nv=$dir/nv-off; rm -rf "$xdg" "$nv" ;;
@@ -70,34 +93,27 @@ row() {
   esac
   mkdir -p "$xdg" "$nv"
   switch=${run%%-*}
-  announce
-  exec 9>/tmp/intellect-quiet.lock
-  flock -x 9
   gpu=-
-  if [ "$backend" = cuda ]; then
-    exec 8>/tmp/intellect-gpu.lock; flock -x 8
+  [ "$backend" = cuda ] &&
     gpu=$(nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits | tr -d ' ' | tr , /)
-  fi
   load=$(cut -d' ' -f1 /proc/loadavg)
   start=$(date +%s.%N)
   if [ "$workload" = example ]; then
     beam=0; [ "$switch" = on ] && beam=2
     device=--cpu; [ "$backend" = cuda ] && device=--cuda
     XDG_CACHE_HOME="$xdg" CUDA_CACHE_PATH="$nv" CUDA_CACHE_MAXSIZE=4294967296 BEAM=$beam \
-      "$WORK/example_program" $device > "$WORK/out" 2> "$WORK/err" 9>&- 8>&-
+      timeout "$LIMIT" "$WORK/example_program" $device > "$WORK/out" 2> "$WORK/err" 9>&- 8>&-
   else
     env -u BEAM XDG_CACHE_HOME="$xdg" CUDA_CACHE_PATH="$nv" CUDA_CACHE_MAXSIZE=4294967296 \
-      "$WORK/worth_it" "$workload" "$backend" "$switch" > "$WORK/out" 2> "$WORK/err" 9>&- 8>&-
+      timeout "$LIMIT" "$WORK/worth_it" "$workload" "$backend" "$switch" > "$WORK/out" 2> "$WORK/err" 9>&- 8>&-
   fi
   status=$?
   seconds=$(echo "$(date +%s.%N) - $start" | bc)
-  exec 8>&- 9>&-
-  rm -f /tmp/intellect-quiet.wanted
-  OWN_WANTED=0
   if [ $status -ne 0 ]; then
     echo "pass $pass $workload $backend $run: exit $status" >&2
     cat "$WORK/err" >&2
-    echo "$pass,$workload,$backend,$run,$seconds,failed,,,,,,$load,$gpu" >> "$OUT"
+    result=failed; [ $status -eq 124 ] && result=timeout
+    echo "$pass,$workload,$backend,$run,$seconds,$result,,,,,,$load,$gpu" >> "$OUT"
     return 1
   fi
   if [ "$workload" = example ]; then
@@ -115,10 +131,19 @@ for pass in $PASSES; do
   for workload in $WORKLOADS; do
     for backend in $BACKENDS; do
       [ "$workload" = example ] && [ "$backend" = llvm ] && continue
-      for run in $ROWS; do
-        [ "$run" = on-driver ] && [ "$backend" != cuda ] && continue
+      acquire "$backend"
+      row "$pass" "$workload" "$backend" on-first || failed=1
+      release
+      acquire "$backend"
+      for run in off-cold off-warm on-later off-warm on-later; do
         row "$pass" "$workload" "$backend" "$run" || failed=1
       done
+      release
+      if [ "$backend" = cuda ]; then
+        acquire "$backend"
+        row "$pass" "$workload" "$backend" on-driver || failed=1
+        release
+      fi
     done
   done
 done
