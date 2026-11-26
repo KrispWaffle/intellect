@@ -106,3 +106,32 @@ over the same random codes, the best of 7 calls, with the same hash of its
 | the decode with its branch, with the flag | 52.86 |
 | the decode with a select, without the flag | 30.47 |
 | both | 6.81 |
+
+## A CPU without AVX-512
+
+`user1pc/`: the same passes and `narrow/run.sh` on an i7-12700 (AVX2, 8 P and
+4 E cores), clang 18.1.3 for the JIT, release builds, main (7fb5f744) against
+319c31c7, the wave's merged tree, 2026-11-26. `passes.log` has the load during
+each pass, 1.2 to 1.8; all 54 cases are counted on both sides. The time with
+the change over the time without, for the partial counts `Default` picks:
+
+| Row sum | 8 partial sums | 16 partial sums |
+|---|---|---|
+| 16 to 96 terms, 13 cases | 0.58 to 0.96 | |
+| 128 to 4,096 terms, 13 cases | | 0.48 to 0.86 |
+| `sum(x * y, {1})`, 1,024 terms | | 0.80 |
+
+No case is slower in the count `Default` picks. Ten are in counts it does not
+pick for those rows: 16 partial sums at 32 and 48 terms (up to 1.35), 32 at 64
+and 96 terms (up to 1.20) and 64 at 128 terms (up to 1.10). The LLVM IR
+backend took 0.98 to 1.03 of its time in the columns `Default` picks.
+
+The narrow kernel gains from the select and nothing from the flag there
+(`user1pc/narrow/results.txt`, one hash):
+
+| | ms per call |
+|---|---|
+| the decode with its branch, without the flag | 108.59 |
+| the decode with its branch, with the flag | 109.16 |
+| the decode with a select, without the flag | 92.53 |
+| both | 92.45 |
