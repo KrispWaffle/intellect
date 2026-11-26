@@ -523,11 +523,11 @@ holds only the tensors its own programs read. A GPU that holds an unwritten
 tensor `nn::load` [mapped from a file](#checkpoint-files) asks the OS to take
 the tensor's whole host pages back. A tensor built in memory keeps its host
 values. A program on the function's own device takes the
-function's device options; a program on another device takes that device's
+function's backend and device options; a program on another device takes that device's
 defaults and the function's graph options. `intellect profile` prints a
 `function` row for each program, while `cuda_graphs()`, `cuda_timings()` and
 `nerve_timings()` describe the function's own program alone. The programs on
-the CPU are C, apart from an LLVM function's own program, and a function
+the CPU are C, or LLVM for an LLVM function, and a function
 compiled with assembly refuses tensors placed on another device. With the
 [compile search](performance.md#searching-every-compile) on, a program is
 searched before the programs ahead of it have run, on zeros for the values

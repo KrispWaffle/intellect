@@ -334,6 +334,7 @@ struct CompiledFunction::Impl {
     CompileOptions where = device;
     where.graph = options.compile.graph;
     if (device == options.compile.device.value_or(Device::cpu())) {
+      where.backend = options.compile.backend;
       where.native = options.compile.native;
       where.cuda = options.compile.cuda;
       where.nerve = options.compile.nerve;
