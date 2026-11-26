@@ -20,7 +20,7 @@ libs() { echo "$1/libintellect_core.a -L/usr/local/cuda/lib64 -ldl -lnvrtc -lcud
 c++ $flags "$bench" $(libs "$base") -o "$work/bench-main" || exit 1
 c++ $flags "$bench" $(libs "$head") -o "$work/bench-head" || exit 1
 c++ $flags "$here/waits.cpp" $(libs "$head") -o "$work/waits-head" || exit 1
-for knob in no-finished-stages program-queued download-no-drain; do
+for knob in no-finished-stages no-acquire reset-after program-queued download-no-drain; do
   python3 "$here/knobs.py" "$root" "$work/$knob" "$knob" || exit 1
   objects=""
   for f in device jit program; do
@@ -54,7 +54,7 @@ for pass in 1 2; do
     nvidia-smi --query-gpu=name,driver_version,utilization.gpu --format=csv,noheader
     others=$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader)
     if [ -n "$others" ]; then echo "FAILED: the GPU runs $others"; exit 1; fi
-    for build in main head no-finished-stages program-queued; do
+    for build in main head no-finished-stages no-acquire reset-after program-queued; do
       for c in "add 1" "add 64" "mean 64"; do
         echo "pass $pass $build chain $c"
         timeout 300 "$work/bench-$build" chain $c "nerve, waits" "nerve, queued" "libcuda graph, waits" || echo "FAILED: exit $?"
@@ -85,7 +85,7 @@ for line in open(sys.argv[1]):
     if m and section:
         counts[section] += 1
         rows.setdefault((section[2], section[1], m.group(1).strip()), []).append(float(m.group(2)))
-expected = 2 * (4 * 4 + 2)
+expected = 2 * (6 * 4 + 2)
 short = [s for s, n in counts.items() if n != want[s[2].split()[0]]]
 if len(counts) != expected or short:
     sys.exit(f"missing results: {len(counts)} of {expected} sections; short: {short}")

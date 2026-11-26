@@ -3,8 +3,12 @@
 usage: knobs.py ROOT OUT KNOB
 
   no-finished-stages  drop the finished-stages word: the reset each submission
-                      starts with and the release each launch descriptor but
-                      the last makes
+                      starts with, the release each launch descriptor makes,
+                      and the channel's acquire of it after the launches
+  no-acquire          keep the word but not the acquire: Nerve before it
+                      waited for a run's launches to count themselves
+  reset-after         reset the word after a submission's completion release
+                      instead of before its launches
   program-queued      an untimed program call returns once its launches are
                       queued, and the download of its results waits for them
   download-no-drain   a download waits for nothing queued before it: wrong in
@@ -15,15 +19,24 @@ import shutil
 import sys
 from pathlib import Path
 
+ACQUIRE = ("  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,\n"
+           "        {low(stages_word), high(stages_word), static_cast<std::uint32_t>(work->stages.size()), 0, NVC56F_SEM_EXECUTE_ACQ_CIRC_GEQ});\n")
+RESET = "  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(stages_word), high(stages_word), 0, 0, NVC56F_SEM_EXECUTE_RELEASE});\n"
 KNOBS = {
-    "no-finished-stages": [
+    "no-acquire": [("device.cpp", ACQUIRE, "")],
+    "reset-after": [
+        ("device.cpp", RESET, ""),
         ("device.cpp",
-         "  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(stages_word), high(stages_word), 0, 0, NVC56F_SEM_EXECUTE_RELEASE});\n",
-         ""),
+         "        {low(sequence_word), high(sequence_word), sequence, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});\n",
+         "        {low(sequence_word), high(sequence_word), sequence, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});\n" + RESET),
+    ],
+    "no-finished-stages": [
+        ("device.cpp", RESET, ""),
         ("jit.cpp",
-         "        write_when_finished(q.data(), format.release0, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1),\n"
-         "                            qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);\n",
+         "      write_when_finished(q.data(), format.release0, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1),\n"
+         "                          qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);\n",
          ""),
+        ("device.cpp", ACQUIRE, ""),
         ("jit.cpp",
          "    write_when_finished(q.data(), format.release0, k.state->finished_stages_signal(), static_cast<std::uint32_t>(offset + i + 1),\n"
          "                        qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);\n",
