@@ -94,21 +94,33 @@ def aligned(b, m, k, n):
     return b == 1 and m >= 16 and n >= 16 and k >= 128 and m % 16 == 0 and n % 16 == 0 and k % 16 == 0
 
 
-def cuda_matmul(b, m, k, n, left_view, right_view, rule={}):
+def cuda_matmul(b, m, k, n, left_view, right_view, rule={}, left_copied=False):
     """The tile, 16, 32 or 64, recipe.cpp's cuda_matmul gives a matmul, or 0
     for scalar. left_view and right_view: that operand is read through a
-    transposed view in place. rule names the changes of card #146 to apply;
-    the empty set is main's recipe."""
+    transposed view in place; left_copied: the left operand is a stored copy
+    of a transposed view. rule names the changes of card #146 to apply; the
+    empty set is main's recipe."""
     batched = b > 1
     blocks = b * ((m + 63) // 64) * ((n + 63) // 64)
     wide_blocks = b * ((m + 31) // 32) * ((n + 31) // 32)
     register = blocks >= 24
     ok = sized(b, m, k, n)
-    if "aligned" in rule and aligned(b, m, k, n):
+    if "aligned" in rule and aligned(b, m, k, n) and m * n >= rule.get("aligned_min_outputs", 0):
+        ok = True
+    # Rule 2's shapes: a 2D left view is copied, and its copy tiled, from the
+    # size threshold with M of 64 or less, or from K of 1,024 with N of M or
+    # more where 16 divides M, N and K.
+    copy_shape = not batched and ((m <= 64 and sized(b, m, k, n)) or
+                                  (k >= 1024 and n >= m and
+                                   (sized(b, m, k, n) or (aligned(b, m, k, n) and m >= rule.get("copy_min_m", 16)))))
+    if "left_copy2" in rule and left_copied and copy_shape:
         ok = True
     in_place = left_view or right_view
     left_only = not batched and left_view and not right_view
-    if "left_copy" in rule:
+    if "left_copy2" in rule:
+        if left_only and copy_shape:
+            return 0
+    elif "left_copy" in rule:
         # Copy where the copy tiles: from the size threshold with M of 64 or
         # less, or from K of 1,024 with N of M or more.
         if left_only and ok and ((m <= 64 and sized(b, m, k, n)) or (k >= 1024 and n >= m)):
@@ -144,7 +156,7 @@ def plan(key, rule={}):
     tile = cuda_matmul(b, m, k, n, left, right, rule)
     if tile:
         return f"inplace{tile}"
-    tile = cuda_matmul(b, m, k, n, False, False, rule)
+    tile = cuda_matmul(b, m, k, n, False, False, rule, left_copied=left and not right)
     return f"copy{tile}" if tile else "copy_scalar"
 
 
@@ -216,6 +228,10 @@ RULES = {
     "wide_max_padding_1.1": {"wide_max_padding": 1.1},
     "wide_24_padding_1.1": {"wide_min_blocks": 24, "wide_max_padding": 1.1},
     "all": {"aligned": True, "left_copy": True, "wide_views": True},
+    "aligned_16384": {"aligned": True, "aligned_min_outputs": 16384},
+    "left_copy2": {"left_copy2": True},
+    "aligned_16384+left_copy2": {"aligned": True, "aligned_min_outputs": 16384, "left_copy2": True},
+    "left_copy2_m32": {"left_copy2": True, "copy_min_m": 32},
 }
 
 

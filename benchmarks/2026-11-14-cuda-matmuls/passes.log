@@ -20,3 +20,10 @@ rtx3060ti-146-wide2-pass2: exit 0 rows 125 load 2.77 2.82 2.56
 rtx3060ti-146-transposed-pass2: exit 0 rows 212 load 3.87 3.69 2.99
 rtx3060ti-146-wideviews-pass1: exit 0 rows 152 load 1.55 1.86 2.70
 rtx3060ti-146-wideviews-pass2: exit 0 rows 152 load 1.24 1.71 2.45
+rtx5070-146-below1-pass1: exit 0 rows 220 load 2.10 2.19 2.41
+rtx5070-146-below2-pass1: exit 0 rows 220 load 1.17 1.28 1.82
+rtx5070-146-below3-pass1: exit 0 rows 220 load 1.89 1.59 1.79
+rtx5070-146-beyond-pass1: exit 0 rows 146 load 1.16 1.17 1.43
+rtx5070-146-wide1-pass1: exit 0 rows 126 load 1.50 1.72 1.64
+rtx5070-146-wide2-pass1: exit 0 rows 125 load 1.20 1.86 1.79
+rtx5070-146-transposed-pass1: exit 0 rows 212 load 1.46 2.74 2.35
