@@ -1,0 +1,6 @@
+base-pass1: exit 0 rows 54 load 1.76 2.47 3.29 2026-11-26T04:18:07Z
+new-pass1: exit 0 rows 54 load 1.54 2.38 3.24 2026-11-26T04:18:25Z
+base-pass2: exit 0 rows 54 load 1.47 2.30 3.20 2026-11-26T04:18:43Z
+new-pass2: exit 0 rows 54 load 1.44 2.26 3.16 2026-11-26T04:19:01Z
+base-pass3: exit 0 rows 54 load 1.31 2.17 3.12 2026-11-26T04:19:18Z
+new-pass3: exit 0 rows 54 load 1.24 2.12 3.08 2026-11-26T04:19:36Z
