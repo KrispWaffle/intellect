@@ -4,6 +4,7 @@
 #include "backends/nerve/device.hpp"
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -57,6 +58,14 @@ struct Control {
 
 struct Commands;
 
+// What a submission runs: the kernel or program and its launches' stages, in
+// launch order. Each queued submission keeps one, so a GPU error met by a
+// later wait can name what faulted whatever was freed since.
+struct Work {
+  std::string what;
+  std::vector<std::string> stages;
+};
+
 struct Gpu {
   explicit Gpu(int ordinal, bool identify_only = false);
   ~Gpu() noexcept;
@@ -88,8 +97,7 @@ struct Gpu {
   void download(void *data, std::uint64_t address, std::uint64_t bytes);
   void need_stack(std::uint32_t bytes_per_thread);
   static constexpr std::uint32_t start_stamp_payload = 1;
-  void launch(std::uint64_t descriptor, const std::string &what, std::span<const std::string> stages,
-              std::uint64_t start_stamp = 0);
+  void launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp = 0);
   void drain();
   std::uint64_t finished_stages_signal() const;
   static constexpr std::uint64_t shared_window = 0x729400000000ull, stack_window = 0x729300000000ull;
@@ -121,11 +129,7 @@ private:
   std::string poison;
   static constexpr std::uint32_t command_slots = 64;
   std::uint32_t submitted = 0, finished = 0, copies = 0;
-  struct Submission {
-    const std::string *what = nullptr;
-    std::span<const std::string> stages;
-  };
-  Submission submissions[command_slots];
+  std::shared_ptr<const Work> submissions[command_slots];
 
   void identify();
   void bring_up();
@@ -142,7 +146,7 @@ private:
   void unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept;
   void open_channel(Channel &, std::uint32_t engine_class);
   void submit(Channel &, std::uint64_t address, std::uint32_t words);
-  void queue(const Commands &, const std::string &what, std::span<const std::string> stages);
+  void queue(const Commands &, const std::shared_ptr<const Work> &);
   void finish(std::uint32_t sequence);
   void drain_before_free() noexcept;
   void wait(unsigned slot, std::uint32_t sequence);

@@ -669,10 +669,9 @@ void Gpu::wait(unsigned slot, std::uint32_t sequence) {
       // The channel stops at a fault, so the oldest unfinished submission faulted.
       const std::uint32_t oldest = signals[compute_slot] + 1;
       const bool queued = c == &compute && static_cast<std::int32_t>(submitted - oldest) >= 0;
-      const Submission running = queued ? submissions[oldest % command_slots] : Submission{};
-      poison = "error " + std::to_string(error.info32) + " while " +
-               (running.what ? *running.what : std::string(c == &compute ? "computing" : "copying")) + ": " +
-               error_name(error.info32);
+      const Work none{c == &compute ? "computing" : "copying", {}};
+      const Work &running = queued ? *submissions[oldest % command_slots] : none;
+      poison = "error " + std::to_string(error.info32) + " while " + running.what + ": " + error_name(error.info32);
       // The SM error state would map the faulting program counter to a stage,
       // but RM reads it only on virtual GPUs and refuses it here.
       const std::uint32_t done = signals[finished_stages_slot];
@@ -699,7 +698,7 @@ void Gpu::wait(unsigned slot, std::uint32_t sequence) {
   }
 }
 
-void Gpu::queue(const Commands &body, const std::string &what, std::span<const std::string> stages) {
+void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work) {
   const std::uint32_t sequence = submitted + 1;
   finish(sequence - command_slots);
   const std::uint64_t stages_word = finished_stages_signal(), sequence_word = signal.address + compute_slot * 4;
@@ -713,14 +712,14 @@ void Gpu::queue(const Commands &body, const std::string &what, std::span<const s
         {low(sequence_word), high(sequence_word), sequence, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
   const std::uint64_t at = (sequence % command_slots) * command_slot_bytes;
   std::memcpy(compute.commands.host + at, c.words, c.count * 4);
-  submissions[sequence % command_slots] = {&what, stages};
   submit(compute, compute.commands.address + at, c.count);
+  // A kernel run again finds its own Work in the slot.
+  if (std::shared_ptr<const Work> &slot = submissions[sequence % command_slots]; slot != work) slot = work;
   submitted = sequence;
   ++compute_submissions;
 }
 
-void Gpu::launch(std::uint64_t descriptor, const std::string &what, std::span<const std::string> stages,
-                    std::uint64_t start_stamp) {
+void Gpu::launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp) {
   Commands c;
   if (caches_stale)
     c.add(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI,
@@ -732,7 +731,7 @@ void Gpu::launch(std::uint64_t descriptor, const std::string &what, std::span<co
            NVC56F_SEM_EXECUTE_RELEASE_WFI | NVC56F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT | NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_PCAS_A, {static_cast<std::uint32_t>(descriptor >> 8)});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, {NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE});
-  queue(c, what, stages);
+  queue(c, work);
   caches_stale = false;
 }
 
@@ -794,7 +793,7 @@ void Gpu::need_stack(std::uint32_t bytes_per_thread) {
   bytes_per_thread = static_cast<std::uint32_t>(round_up(bytes_per_thread, 32));
   if (bytes_per_thread <= stack_bytes) return;
   const std::uint64_t per_tpc = round_up(round_up(std::uint64_t(bytes_per_thread) * 32, 0x200) * warps_per_sm * sms_per_tpc, 0x8000);
-  static const std::string configuring = "configuring kernel stack memory";
+  static const auto configuring = std::make_shared<const Work>(Work{"configuring kernel stack memory", {}});
   Memory grown = allocate(round_up(per_tpc * tpcs_per_gpc * gpcs, 0x20000));
   Commands c;
   if (!compute.bound) {
@@ -805,7 +804,7 @@ void Gpu::need_stack(std::uint32_t bytes_per_thread) {
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_A, {high(grown.address), low(grown.address)});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A, {high(per_tpc), low(per_tpc), 0xff});
   try {
-    queue(c, configuring, {});
+    queue(c, configuring);
     drain();
   } catch (...) {
     release(grown);
