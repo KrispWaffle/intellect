@@ -1,0 +1,6 @@
+CENSUS div_const_other=1/1 div_elementwise=1/300 reduce_minmax(in-elems)=1/900
+CENSUS div_const_other=1/1 reduce_minmax(in-elems)=1/900
+CENSUS div_const_other=1/1 div_elementwise=5/495 elementwise_minmax=1/9600 reduce_minmax(in-elems)=1/900
+CENSUS div_const_other=1/1 elementwise_minmax=1/9600 reduce_minmax(in-elems)=1/900
+CENSUS
+CENSUS elementwise_minmax=1/25600

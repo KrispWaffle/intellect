@@ -1,0 +1,107 @@
+diff --git a/src/compiler/graph.cpp b/src/compiler/graph.cpp
+index 0ace52c5..e96e38d9 100644
+--- a/src/compiler/graph.cpp
++++ b/src/compiler/graph.cpp
+@@ -1,5 +1,6 @@
+ #include "compiler/graph.hpp"
+ #include <bit>
++#include <cmath>
+ #include <cstdint>
+ #include <sstream>
+ #include <stdexcept>
+@@ -602,6 +603,79 @@ static IOpPtr const_fold(const IOpPtr &n) {
+   return folded;
+ }
+ 
++// census (temporary, not shipped)
++#include <cstdio>
++#include <cstdlib>
++#include <map>
++static void census(const std::vector<IOpPtr> &roots) {
++  static const bool on = std::getenv("INTELLECT_CENSUS") != nullptr;
++  if (!on)
++    return;
++  std::map<std::string, std::pair<long long, long long>> c;
++  std::unordered_set<const IOp *> seen;
++  auto elems = [](const IOpPtr &n) {
++    long long e = 1;
++    for (int d : n->shape) e *= d;
++    return e;
++  };
++  auto isc = [](const IOpPtr &n) {
++    return n && n->op == Op::CONST && std::holds_alternative<float>(n->arg);
++  };
++  auto cv = [](const IOpPtr &n) { return std::get<float>(n->arg); };
++  auto hit = [&](const std::string &k, const IOpPtr &n) {
++    auto &p = c[k];
++    p.first++;
++    p.second += elems(n);
++  };
++  std::vector<IOpPtr> stack(roots.begin(), roots.end());
++  while (!stack.empty()) {
++    auto n = stack.back();
++    stack.pop_back();
++    if (!n || !seen.insert(n.get()).second)
++      continue;
++    for (auto &s : n->src) stack.push_back(s);
++    const bool bin = n->src.size() == 2 && n->src[0] && n->src[1];
++    if (n->op == Op::MUL && bin) {
++      for (int i = 0; i < 2; i++)
++        if (isc(n->src[i]) && cv(n->src[i]) == 0.0f) hit("mul_zero", n);
++      for (int i = 0; i < 2; i++) {
++        auto &in = n->src[i];
++        if (isc(n->src[1 - i]) && in->op == Op::MUL && in->src.size() == 2 &&
++            (isc(in->src[0]) || isc(in->src[1])))
++          hit("mul_const_mul_const", n);
++      }
++    }
++    if (n->op == Op::SUB && bin && n->src[0] == n->src[1]) hit("sub_self", n);
++    if (n->op == Op::ADD && bin)
++      for (int i = 0; i < 2; i++)
++        if (isc(n->src[i]) && cv(n->src[i]) == 0.0f)
++          hit(std::signbit(cv(n->src[i])) ? "add_neg_zero" : "add_pos_zero", n);
++    if (n->op == Op::EXP && n->src.size() == 1 && n->src[0]->op == Op::SUB &&
++        n->src[0]->src.size() == 2 && n->src[0]->src[1]->op == Op::LOG)
++      hit("exp_sub_log", n);
++    if (n->op == Op::DIV && bin) {
++      if (isc(n->src[1])) {
++        float d = cv(n->src[1]);
++        int e;
++        float m = std::frexp(std::fabs(d), &e);
++        hit(m == 0.5f ? "div_const_pow2" : "div_const_other", n);
++      } else if (elems(n->src[1]) < elems(n)) {
++        hit("div_broadcast_divisor", n);
++      } else {
++        hit("div_elementwise", n);
++      }
++    }
++    if (n->op == Op::REDUCE && (n->reduction.kind == ReduceKind::Max ||
++                                n->reduction.kind == ReduceKind::Min))
++      hit("reduce_minmax(in-elems)", n->src[0]);
++    if ((n->op == Op::MAXIMUM || n->op == Op::MINIMUM) && bin) hit("elementwise_minmax", n);
++  }
++  std::string line = "CENSUS";
++  for (auto &[k, v] : c)
++    line += " " + k + "=" + std::to_string(v.first) + "/" + std::to_string(v.second);
++  std::fprintf(stderr, "%s\n", line.c_str());
++}
++
+ static const std::vector<OptimizationRule> optimization_rules = {
+     {"const_fold", const_fold,
+      "ADD, SUB, MUL or DIV of two float CONSTs -> the CONST of their result"},
+@@ -611,6 +685,7 @@ void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
+     throw std::invalid_argument("cannot optimize a null IOp");
+   auto shape = root->shape;
+   root = apply_optimizations(root, optimization_rules, observer);
++  census({root});
+   if (root->shape != shape)
+     throw std::logic_error("optimizer changed output shape from " +
+                            shape_to_str(shape) + " to " +
+@@ -625,6 +700,7 @@ void ComputationGraph::optimize_forest(std::vector<IOpPtr> &roots,
+                              shape_to_str(roots[i]->shape) + " to " +
+                              shape_to_str(optimized[i]->shape));
+   roots = std::move(optimized);
++  census(roots);
+ }
+ void ComputationGraph::analyze_graph(
+     IOp *node, std::unordered_map<IOp *, std::tuple<int, int, bool>> &cache) {
