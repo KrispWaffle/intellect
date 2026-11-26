@@ -449,11 +449,11 @@ void Gpu::give_control(Control &c) noexcept {
   c = {};
 }
 
-void Gpu::open_channel(Channel &c, std::uint32_t engine_class) {
+void Gpu::open_channel(Channel &c, std::uint32_t engine_class, std::uint32_t slots) {
   c.notifier = allocate_notifier();
   c.ring = take_control(ring_entries * 8, page);
   c.userd = take_control(page, page);
-  c.commands = take_control(command_slots * command_slot_bytes, page);
+  c.commands = take_control(slots * command_slot_bytes, page);
   std::memset(c.userd.host, 0, page);
   const Memory &slab = slabs[c.userd.slab].memory;
   NV_CHANNEL_ALLOC_PARAMS p{};
@@ -598,8 +598,8 @@ void Gpu::bring_up() {
   share_params.flags = NV_CTXSHARE_ALLOCATION_FLAGS_SUBCONTEXT_ASYNC;
   share = rm_alloc(group, FERMI_CONTEXT_SHARE_A, &share_params, "creating a context share");
 
-  open_channel(compute, generation->compute);
-  open_channel(copy, generation->copy);
+  open_channel(compute, generation->compute, command_slots);
+  open_channel(copy, generation->copy, 1);
   NV83DE_ALLOC_PARAMETERS attach{0, root, compute.object};
   debugger = rm_alloc(device, GT200_DEBUGGER, &attach, "attaching a debugger");
   NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS schedule{};

@@ -146,7 +146,7 @@ private:
   void map_gpu(Memory &);
   void add_slab(std::uint64_t bytes);
   void unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept;
-  void open_channel(Channel &, std::uint32_t engine_class);
+  void open_channel(Channel &, std::uint32_t engine_class, std::uint32_t slots);
   void submit(Channel &, std::uint64_t address, std::uint32_t words);
   void queue(const Commands &, const std::shared_ptr<const Work> &);
   void finish(std::uint32_t sequence);
