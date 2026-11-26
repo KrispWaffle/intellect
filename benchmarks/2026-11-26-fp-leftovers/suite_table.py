@@ -17,7 +17,8 @@ def results(path):
 print("| result | better | pass | main | " + " | ".join(f"{v} / main" for v in VARIANTS) + " |")
 print("|---|---|---:|---:|" + "---:|" * len(VARIANTS))
 for program in sorted({p.name.split(".")[0] for p in d.glob("*.main.pass*.out")}):
-    for pass_ in (1, 2):
+    passes = sorted({int(p.name.split(".pass")[1].split(".")[0]) for p in d.glob(f"{program}.main.pass*.out")})
+    for pass_ in passes:
         runs = {}
         for v in ("main",) + VARIANTS:
             p = d / f"{program}.{v}.pass{pass_}.out"
