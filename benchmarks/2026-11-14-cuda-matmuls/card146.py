@@ -3,6 +3,7 @@ what a candidate rule would change.
 
     python3 card146.py rtx3060ti        # reads rtx3060ti-146-*-pass{1,2}-*.csv
     python3 card146.py rtx3060ti below1 below2 below3   # only those parts
+    python3 card146.py --check-plans plans.csv rules    # a --plans dump against a rule
 
 A shape's time for a variant is the mean of its two passes, and its spread
 is the larger relative difference between the passes of the two variants
@@ -245,6 +246,7 @@ RULES = {
     "rule1": {"aligned": True, "aligned_min_outputs": 16384},
     "rule2": {"left_copy2": True, "copy_min_m": 32},
     "rule3": {"wide_left_views": True},
+    "rules12": {"aligned": True, "aligned_min_outputs": 16384, "left_copy2": True, "copy_min_m": 32},
     "rules": {"aligned": True, "aligned_min_outputs": 16384, "left_copy2": True, "copy_min_m": 32,
               "wide_left_views": True},
 }
@@ -282,7 +284,26 @@ def report_rows(rows, reasons):
               f"{best} {best_ms:.5f} | {mean(t[base]) / best_ms:.2f} | {reasons[key]}")
 
 
+def check_plans(path, rule_name):
+    """Every row of a --plans dump must be the variant plan() gives it under
+    RULES[rule_name] ("main" for main's recipe): the mirror is the recipe."""
+    rule = {} if rule_name == "main" else RULES[rule_name]
+    count = 0
+    with open(path, newline="") as f:
+        for r in csv.DictReader(f):
+            kind = "plain" if r["view"] == "plain" else "views"
+            key = (kind, "none" if kind == "plain" else r["view"], int(r["b"]), int(r["m"]), int(r["k"]), int(r["n"]))
+            got = (schedule_variant if kind == "plain" else view_variant)(r["default_schedule"])
+            if got != plan(key, rule):
+                sys.exit(f"{path}: {key} is {got} ({r['default_schedule']}), {rule_name} gives {plan(key, rule)}")
+            count += 1
+    print(f"{path}: all {count} rows are {rule_name}'s plans")
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "--check-plans":
+        check_plans(sys.argv[2], sys.argv[3])
+        sys.exit(0)
     rows, reasons = load(sys.argv[1], sys.argv[2:] or PARTS)
     print(f"{len(rows)} shapes in both passes")
     report_classes(rows)

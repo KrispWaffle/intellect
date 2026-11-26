@@ -58,6 +58,7 @@
 //   intellect matmuls.cpp --set smoke --out smoke
 //   intellect matmuls.cpp --set all --list          # the shapes, nothing run
 //   intellect matmuls.cpp --set below --part 1/3 --out below-p1
+//   intellect matmuls.cpp --set below --plans       # Default's plan per row, nothing run
 // --set is all, plain, transposed, below, beyond, wide, wideviews, aligned, smoke or none; --part
 // P/N runs rows P, P + N, P + 2N, ... of the set (1-based), so a set splits
 // into N parts that each run alone; --samples (7), --target-ms (3).
@@ -493,6 +494,9 @@ struct Timed {
 struct Settings {
   int samples = 7;
   double target_ms = 3.0;
+  // --plans: print each plain and view row's Default schedule, compile and
+  // time nothing.
+  bool plans = false;
 };
 
 // The host's matmul of input set `set` for shape s: per output, ascending K
@@ -624,6 +628,10 @@ void plain_row(const Shape &s, const Settings &settings, Sink &sink) {
     if (g.plan.stages.size() != 1) throw std::runtime_error("Default plan of " + name(s) + " is not one stage");
     schedule = schedule_text(matmul_stage(g.plan).schedule);
     reason = matmul_stage(g.plan).reason;
+    if (settings.plans) {
+      std::cout << "plain," << s.b << ',' << s.m << ',' << s.k << ',' << s.n << ",\"" << schedule << "\"\n";
+      return;
+    }
     for (size_t v = 0; v < std::size(plain_variants); ++v) try {
         candidates.push_back({plain_variants[v], CudaJitKernel::compile(forced(g, plain_lanes[v]))});
         column.push_back(v);
@@ -790,6 +798,11 @@ void view_row(const Shape &s, const Settings &settings, Sink &sink) {
       stages += (stages.empty() ? "" : "; ") + schedule_text(stage.schedule);
       reasons += (reasons.empty() ? "" : "; ") + stage.reason;
     }
+    if (settings.plans) {
+      std::cout << (s.heads ? s.family : s.view == View::Left ? "left" : s.view == View::Right ? "right" : "both")
+                << ',' << s.b << ',' << s.m << ',' << s.k << ',' << s.n << ",\"" << stages << "\"\n";
+      return;
+    }
     auto add = [&](const char *variant, auto make) {
       try {
         candidates.push_back({variant, CudaJitKernel::compile(make())});
@@ -857,6 +870,7 @@ int main(int argc, char **argv) {
     const std::string o = argv[i];
     if (o == "--list") { list = true; continue; }
     if (o == "--self-test") { test = true; continue; }
+    if (o == "--plans") { settings.plans = true; continue; }
     if (i + 1 == argc) { std::cerr << o << " needs a value\n"; return 2; }
     const std::string value = argv[++i];
     if (o == "--set") set = value;
@@ -883,6 +897,14 @@ int main(int argc, char **argv) {
     }
     std::cout << rows.size() - transposed - views << " plain, " << transposed << " transposed, " << views
               << " views\n";
+    return 0;
+  }
+  if (settings.plans) {
+    std::cout << "view,b,m,k,n,default_schedule\n";
+    Sink unused{"/dev/null", ""};
+    for (const auto &s : rows)
+      if (s.views) view_row(s, settings, unused);
+      else if (s.view == View::None) plain_row(s, settings, unused);
     return 0;
   }
   if (!CudaJitKernel::availability(0).available) { std::cerr << "no CUDA\n"; return 77; }
