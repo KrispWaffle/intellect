@@ -1925,6 +1925,9 @@ static void tiled_metadata() {
 }
 static void compile_timeout() {
   const auto generated=generate(tensor({3},{1,2,3})+tensor(2.0f),{genType::CUDA});
+  std::cout<<"compile_timeout: "<<(cuda_detail::nvrtc_stops_compiles()
+      ? "NVRTC can stop a compile; checking that it stops a slow one"
+      : "NVRTC cannot stop a compile; checking that a timeout is refused")<<'\n';
   if(!cuda_detail::nvrtc_stops_compiles()) {
     CudaJitOptions options; options.compile_timeout=std::chrono::seconds(60);
     rejects<std::invalid_argument>([&]{CudaJitKernel::compile(generated,options);},

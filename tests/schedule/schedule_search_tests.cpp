@@ -1678,6 +1678,11 @@ void cuda_compile_timeout() {
   KernelPlan candidate = kernel.plan;
   candidate.stages[stage].schedule = schedule_moves(kernel.plan, stage, Backend::CUDA).at(0);
   Bench bench(kernel, {}, [] { return false; }, std::chrono::milliseconds(200));
+  std::cout << "CUDA compile_timeout: "
+            << (cuda_detail::nvrtc_stops_compiles()
+                    ? "NVRTC can stop a compile; checking that a slow trial is rejected for it"
+                    : "NVRTC cannot stop a compile; checking that the search sets no timeout")
+            << '\n';
   if (!cuda_detail::nvrtc_stops_compiles()) {
     const auto times = bench.measure({kernel.plan, candidate});
     check(times.size() == 2 && times[0] && times[1] && bench.rejected() == 0,
