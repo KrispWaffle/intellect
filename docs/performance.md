@@ -3138,9 +3138,11 @@ CPU training program whose steps, over all its runs on one machine with the same
 shapes, save more than the first search costs and every later run's lookup
 adds: the C transformer step below saves about 0.06 ms a step, so it pays back
 its 26 s search after about half a million steps, and each later run's 42 to
-50 ms after about 750 more. Leave it off when the steps' savings will not cover
-the first search and the later runs' lookups, as for the CUDA steps here, which
-save about 0.004 ms a step, and for anything that runs few steps.
+50 ms after about 750 more. The CUDA transformer step saves about 0.004 ms a
+step, so its 137 to 150 s search pays back after about 35 to 38 million steps,
+before any later run's lookup. Leave it off when the steps' savings will not
+cover the first search and the later runs' lookups, as for anything that runs
+few steps.
 
 Measured on the four models of [the benchmark suite](benchmarks.md#benchmark-suite)
 at its shapes, beam 2, on a Ryzen 7 7800X3D (16 threads, clang 21) and an RTX
