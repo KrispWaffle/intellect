@@ -258,13 +258,22 @@ the mean of two passes (`<gpu>-146.txt`, "rule rule1" and so on):
 | Rule | Shapes changed | RTX 3060 Ti | RTX 5070 |
 |---|---:|---|---|
 | 1. A stored 2D matmul under the size threshold tiles where 16 divides M, N and K, K is 128 or more and M x N is 16,384 or more | 38 | 0.39 to 0.87, median 0.66 | 0.62 to 0.90, median 0.77 |
-| 2. A 2D left view is copied and the copy tiled where the copy tiles (from the size threshold, or under it where 16 divides M, N and K, M is 32 or more and K 1,024 or more) and M is 64 or less, or K is 1,024 or more and N is M or more | 58 | 0.49 to 0.98, median 0.87 | 0.47 to 0.98, median 0.86 |
+| 2. A 2D left view is copied and the copy tiled where the copy tiles (from the size threshold, or under it where 16 divides M, N and K, M is 32 or more and K 1,024 or more) and either M is 64 or less with M x K of 2^21 or less, or M is larger, K is 1,024 or more and N is M or more | 55 | 0.49 to 0.97, median 0.87 | 0.47 to 0.98, median 0.85 |
 | 3. The 32x32 tile also reads a left view in place, after rules 1 and 2 | 32 | 0.58 to 0.90, median 0.71 | 0.71 to 0.94, median 0.79 |
-| All three | 128 | 0.39 to 0.98, median 0.81 | 0.47 to 0.98, median 0.83 |
+| 4. Under the size threshold, a batched matmul with M and N of 32 or more tiles its views in place where the right operand is among them | 40 | 0.44 to 0.83, median 0.70 | 0.43 to 0.86, median 0.66 |
+| All four | 165 | 0.38 to 0.97, median 0.75 | 0.42 to 0.98, median 0.79 |
 
-Every changed shape is faster by more than its spread on both GPUs. Rule 3
-alone would also take the 32x32 tile over the left view of 32x32768x1024,
-1.01 on the RTX 5070, which rule 2 copies first.
+Every changed shape is faster by more than its spread on both GPUs, for each
+rule alone and on top of the ones before it. Rule 3 alone would also take the
+32x32 tile over the left view of 32x32768x1024, 1.01 on the RTX 5070, which
+rule 2 copies first. Rule 2's bound on the copy leaves M of 64 with K of
+65,536 in place: there the copy gained 1 to 2.5% on the RTX 3060 Ti, within
+the spread of a direct comparison of the two `Default`s (0.987 against a
+spread of 0.020 at 64x65536x16), though 11% on the RTX 5070. Below the size
+threshold, rule 2 tiles only a copy that view selection made for it; a left
+transpose stored because two matmuls share it, or because it transposes an
+expression, keeps main's scalar matmul (a stored matmul of those shapes ran
+up to 1.02 times the scalar stage's time on the RTX 5070).
 
 How the rules were narrowed, on these passes:
 
@@ -293,8 +302,8 @@ How the rules were narrowed, on these passes:
   so there is no rule for them. Above the threshold they tile in place, and
   rule 3 gives them the 32x32 tile where it applies. The other 40 rows of
   `batched_views`, batched right views, both operands transposed and
-  attention's QK^T and PV over head views, run 0.43 to 0.86 on both GPUs, which
-  a later rule takes.
+  attention's QK^T and PV over head views, run 0.43 to 0.86 on both GPUs:
+  rule 4.
 - Both operands transposed (26 2D shapes): copying both and tiling the copy
   takes 0.84 to 2.53 of the in-place tile's time on the RTX 3060 Ti and 0.67 to
   1.88 on the RTX 5070; copying only the left one, which view selection cannot
