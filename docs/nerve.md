@@ -318,46 +318,54 @@ RTX 3060 Ti (Ampere), driver 575:
 
 | | Nerve | libcuda graph | CUDA backend | CUDA backend, graphs |
 |---|---:|---:|---:|---:|
-| One launch, queued | 2.26 | 1.63 | | |
-| One launch, waited for | 4.60 | 4.12 | 7.40 | 7.13 |
-| 64 dependent launches of an add-one kernel | 57.01 | 57.06 | 106.40 | 62.36 |
-| 64 dependent launches of a mean kernel | 132.40 | 134.05 | 197.34 | 153.61 |
-| A resident Adam step of a 784-128-10 MLP, batch 64 | 110.03 | | 131.95 | 115.79 |
+| One launch, queued | 1.63 | 1.63 | | |
+| One launch, waited for | 4.04 | 4.12 | 7.40 | 7.13 |
+| 64 dependent launches of an add-one kernel | 56.59 | 57.06 | 106.40 | 62.36 |
+| 64 dependent launches of a mean kernel | 131.81 | 134.05 | 197.34 | 153.61 |
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 109.09 | | 131.95 | 115.79 |
 
 RTX 5070 (Blackwell), driver 595:
 
 | | Nerve | libcuda graph | CUDA backend | CUDA backend, graphs |
 |---|---:|---:|---:|---:|
-| One launch, queued | 1.33 | 2.05 | | |
-| One launch, waited for | 4.24 | 4.47 | 7.23 | 6.54 |
-| 64 dependent launches of an add-one kernel | 43.01 | 42.89 | 94.11 | 48.15 |
-| 64 dependent launches of a mean kernel | 95.17 | 94.93 | 113.16 | 103.61 |
-| A resident Adam step of a 784-128-10 MLP, batch 64 | 53.06 | | 65.09 | 61.26 |
+| One launch, queued | 2.05 | 2.05 | | |
+| One launch, waited for | 5.12 | 4.47 | 7.23 | 6.54 |
+| 64 dependent launches of an add-one kernel | 44.03 | 42.89 | 94.11 | 48.15 |
+| 64 dependent launches of a mean kernel | 96.00 | 94.93 | 113.16 | 103.61 |
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 53.27 | | 65.09 | 61.26 |
 
-Every row comes from the
-[constant prefetch run](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-nerve-shared-memory-launches),
-which runs that benchmark's program and rounds on each GPU.
+The Nerve column comes from the [runs that changed how a run
+completes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers) (two passes each), the other columns from the
+[constant prefetch run](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-nerve-shared-memory-launches);
+both run that benchmark's program and rounds on each GPU.
 
 - A Nerve run returns once its launches are queued; "waited for" adds a wait
   until they finish, which is what the CUDA backend's `run_device` always
   does. The libcuda column is `cuGraphLaunch` of the same cubin, then
   `cuStreamSynchronize`.
-- **One launch.** On the RTX 5070 Nerve waits for a launch faster than
-  libcuda does; on the RTX 3060 Ti libcuda is faster.
+- **One launch.** On the RTX 3060 Ti Nerve waits for a launch as fast as a
+  libcuda graph does (4.04 against 4.06 µs in the same processes). On the RTX
+  5070 it trails by about 0.7 µs (5.12 against 4.43): there a run ends with
+  the channel's acquire of the finished-stages word, which makes a run whose
+  kernel faulted [report its own error](#what-a-run-does), and the acquire
+  costs a run 0.7 to 0.9 µs on that GPU against a wait for idle. Acquiring
+  once, at the wait, for every launch queued since, instead of in every
+  submission, might recover that.
 - **Chained launches.** Nerve chains its launches on the GPU as a libcuda
   graph does, with the same [barriers](#what-a-run-does) and the same
   prefetch of the next launch's constants. On the RTX 3060 Ti 64 add-one
-  launches tie a libcuda graph, and 64 mean launches take 1.2% less time. On
-  the RTX 5070 both chains tie a libcuda graph, within the spread between
-  passes. There the add-one tie took task chasing, which libcuda's links
-  enable there and Ampere's descriptors have no field for; a link costs 0.076
-  µs more without it.
-- **The training step.** Nerve is the fastest on both GPUs: a step takes 5%
-  less time than with the CUDA backend's graphs on the RTX 3060 Ti and 13% less
-  on the RTX 5070, and 17% and 18% less than with its direct launches. Its
-  program's `run()`, the call that queues the stages and waits for them, takes
-  108.7 against a CUDA graph's 105.9 µs on the RTX 3060 Ti, and 51.7 against
-  52.0 µs on the RTX 5070. Most of Nerve's lead is the host's part of a step,
+  launches take 0.9% less time than a libcuda graph and 64 mean launches 1.7%
+  less. On the RTX 5070 both trail it by about 1 µs, the acquire's cost. There
+  the add-one chain also takes task chasing, which libcuda's links enable
+  there and Ampere's descriptors have no field for; a link costs 0.076 µs
+  more without it.
+- **The training step.** Nerve is the fastest on both GPUs: in the same
+  processes a step takes 5% less time than with the CUDA backend's graphs on
+  the RTX 3060 Ti (109.09 against 114.88 µs) and 11% less on the RTX 5070
+  (53.27 against 59.73 µs), and 17% less than with its direct launches on
+  both. Its program's `run()`, the call that queues the stages and waits for
+  them, takes 107.7 against a CUDA graph's 105.0 µs on the RTX 3060 Ti, and
+  51.9 against 50.3 µs on the RTX 5070. Most of Nerve's lead is the host's part of a step,
   its uploads, the loss's download and checks, because a step makes no
   copy-engine transfer: 8.8 µs with CUDA graphs and 0.5 µs on Nerve on the RTX
   3060 Ti, and 8.4 and 0.5 µs on the RTX 5070. The
@@ -365,6 +373,11 @@ which runs that benchmark's program and rounds on each GPU.
   saved 6.1 µs on each GPU.
 - Every path computes the same results bit for bit, the step's losses
   included.
+- **A language model.** SmolLM2-135M-Instruct's real bf16 checkpoint decodes
+  454 tokens a second on Nerve against 397 on the CUDA backend on the RTX 3060
+  Ti, and 678 against 636 on the RTX 5070, through its cached decode step, with
+  the same logits bit for bit
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-smollm2-135m-nerve)).
 
 Before Nerve prefetched the next stage's constants, the same cubin's 64 mean
 launches took 147.7 µs on Nerve against 133.4 µs in a libcuda graph on the RTX
@@ -461,8 +474,9 @@ flowchart LR
   the channel. Waiting instead for the GPU to go idle, as Nerve did before,
   passed such a launch on Blackwell, which counts it as finished: the run
   reported success and the error reached the next one about 17 ms later.
-  Polling the word in GPU memory instead of a wait for idle also takes about
-  0.6 µs off a one-launch run on the RTX 3060 Ti
+  Polling the word in GPU memory instead of a wait for idle takes about 0.6
+  µs off a one-launch run on the RTX 3060 Ti and adds 0.7 to 0.9 µs on the
+  RTX 5070
   ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
 - **Timestamps.** With [stage timing](#time-each-stage), each launch
   descriptor also writes the launch's number and then the GPU's nanosecond

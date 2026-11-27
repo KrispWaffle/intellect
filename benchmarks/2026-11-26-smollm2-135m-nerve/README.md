@@ -13,6 +13,7 @@ and compares every run with PyTorch on the same tokens.
 | `rejects.sh` | feeds `compare.py` inputs that compare nothing or less than they should, and fails unless it rejects each |
 | `run.sh` | two passes of the four GPU runs under the exclusive quiet lock and the GPU lock, then the CPU run and `compare.py` over all five |
 | `rtx3060ti/` | `runs.txt`, `compare.txt` and `rejects.txt` from user1pc |
+| `rtx5070/` | `runs.txt` and `compare.txt` from anja (RTX 5070, driver 595.99.02), at `e1a6a620` |
 
 ```sh
 benchmarks/2026-11-26-smollm2-135m-nerve/run.sh build/release MODEL_DIR OUT
@@ -27,7 +28,7 @@ and are not committed.
 
 Intel Core i7-12700, RTX 3060 Ti (driver 575.57.08), clang 18 for the source
 runner, a release build of this branch, CUDA 12.9's NVRTC, PyTorch 2.15 on
-the CPU. Load 1.8 to 2.0 during the passes, nothing else on the GPU
+the CPU. Load 0.6 to 0.7 during the passes, nothing else on the GPU
 (`runs.txt` records both).
 
 ## Results
@@ -53,10 +54,16 @@ Decoded tokens per second, the median token of 40 in each pass:
 
 | Path | Nerve | CUDA backend |
 |---|---:|---:|
-| Cached step | 454.4 and 453.8 (2.201 and 2.204 ms a token) | 395.4 and 394.8 (2.529 and 2.533 ms) |
-| Whole-context kernel | 46.2 and 46.0 (21.66 and 21.73 ms) | 44.8 and 44.7 (22.33 and 22.37 ms) |
+| Cached step | 454.2 and 454.1 (2.202 and 2.202 ms a token) | 396.6 and 396.9 (2.522 and 2.520 ms) |
+| Whole-context kernel | 46.0 and 46.0 (21.73 and 21.75 ms) | 44.8 and 44.6 (22.31 and 22.40 ms) |
 
-The CPU's cached step decodes 88.6 tokens per second. The cached step's
+The CPU's cached step decodes 87.5 tokens per second.
+
+On the RTX 5070 (`rtx5070/`) both Nerve paths again write CUDA's logits bit
+for bit and match PyTorch f32 within 0.000132 with its top token at all 61
+positions. Nerve's cached step decodes 678.0 and 673.7 tokens/s against
+CUDA's 636.4 and 637.0, and the whole-context kernel 100.1 and 99.9 against
+99.2 and 99.0. The cached step's
 first call compiles its program: 3.5 s on Nerve and 0.4 s on CUDA with a
 warm cache (Nerve has no compile cache set here, so it runs NVRTC for each
 stage; that is #185).

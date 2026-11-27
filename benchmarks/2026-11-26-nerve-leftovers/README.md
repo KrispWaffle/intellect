@@ -212,6 +212,28 @@ pipeline instead (`SET_REPORT_SEMAPHORE` with operation ACQUIRE) is refused
 with error 69, and resetting the word after the run instead of before its
 launches made no difference (`rtx3060ti/acquire-everywhere/`).
 
+On the RTX 5070 at `e1a6a620` (`rtx5070/final/`, two passes, load 1.1 to 1.4,
+nothing else on the GPU) the same design reports every warp case at the run
+itself, in 16.6 to 45.9 ms, the stress finds 0 stale reads in 8.39e10 checks
+(control 253,469,820) and the `__ldg` stress 0 in 1.68e10. It costs there
+what the wait for idle saves on the RTX 3060 Ti, µs:
+
+| | `main` | `no-acquire` | this head | libcuda graph |
+|---|---:|---:|---:|---:|
+| One launch, waited for | 4.25 | 4.21 | 5.12 | 4.43 |
+| One launch, queued | 1.34 | 1.35 | 2.05 | |
+| 64 add-one launches, waited / queued | 43.14 / 40.08 | 43.04 / 39.99 | 44.03 / 40.96 | 42.96 |
+| 64 mean launches, waited / queued | 95.28 / 91.77 | 95.12 / 91.59 | 96.00 / 92.22 | 94.97 |
+| Adam step | 52.44 | 52.62 | 53.27 | CUDA graphs 59.73 |
+
+So on Blackwell a waited-for launch now trails a libcuda graph by about 0.7
+µs, and a queued submission costs 0.7 µs more than before, 1.6% of the step,
+for fault reports that are right where `main`'s were wrong. libcuda's own
+stream launch acquires the same way (`rtx5070/libcuda-trap-methods.txt`); a
+graph's launches were not traced. Acquiring once, at the wait, for every
+launch queued since, instead of in every submission, might recover the cost;
+it is not done here.
+
 A first attempt copied the compute pipeline release that ends libcuda's run
 on the RTX 3060 Ti (`SET_REPORT_SEMAPHORE`, `rtx3060ti/libcuda-cuda-trap-methods.txt`)
 into each submission and waited for it too. It cost a waited-for launch 0.09
