@@ -1922,8 +1922,8 @@ static void tiled_metadata() {
   }
 }
 // NVRTC stops a compile past compile_timeout at its next check. The slow
-// source took more than 2 minutes to compile without a timeout on an RTX
-// 5070's NVRTC 12.8, and came back in under 2 s with a 200 ms one.
+// source took more than 2 minutes to compile without a timeout with NVRTC
+// 12.8 on a Ryzen 7 7800X3D, and came back in 1.5 s with a 200 ms one.
 static void compile_timeout() {
   const auto generated=generate(tensor({3},{1,2,3})+tensor(2.0f),{genType::CUDA});
   std::string slow="extern \"C\" __global__ void intellect_slow(float *out, const float *in) {\n  float a = in[threadIdx.x];\n";
