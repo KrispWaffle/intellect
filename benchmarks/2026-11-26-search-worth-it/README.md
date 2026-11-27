@@ -15,11 +15,11 @@ a first compile of 17 s to 5 minutes.
 | File | Holds |
 |---|---|
 | `worth_it.cpp` | one row per process: a workload at the suite's shapes (the example transformer's Adam step, the MNIST step at batch 128, GPT-2 124M decode at context 64, SmolLM2-360M decode at context 512, random weights), on C, LLVM or CUDA, with the switch off or on (beam 2) |
-| `run_passes.sh` | each workload and backend in three exclusive holds of the quiet lock (and the GPU lock on CUDA): the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Caches are per row, through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv` is never read |
+| `run_passes.sh` | each workload and backend in three exclusive holds of the quiet lock (and the GPU lock on CUDA): the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Caches are per row, through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv` is never read. `LIMIT` (570 s) stops a row before a hold passes 10 minutes; `GAP` (30 s) is the pause after each hold, in which other agents' builds take the lock |
 | `results.csv`, `results-smollm.csv` | anja, two passes (see below for the commits) |
 | `user1pc/results-run1.csv`, `user1pc/results-run2.csv` | user1pc, two runs of part of a pass (the example and MNIST, then MNIST and the transformer) |
-| `tune_vs_search.cpp`, `tune-vs-search.txt` | the CUDA first-run tuner (`CudaTuneOptions`) against the search on six matmul kernels |
-| `drift.cpp`, `drift-cpu.txt` | why the example ends at another loss with the search on |
+| `tune_vs_search.cpp`, `tune-vs-search.txt` | the CUDA first-run tuner (`CudaTuneOptions`) against the search on six matmul kernels; it builds only on a main that still has the tuner, such as `e4c7480a` |
+| `drift.cpp`, `drift-cpu.txt`, `drift-cuda.txt` | why the example ends at another loss with the search on |
 | `compile_shim.c`, `compile-shim-mnist-cuda.txt` | an `LD_PRELOAD` library that times every NVRTC compile and CUDA module load, and its counts for a first CUDA search of the MNIST step |
 | `later_run.cpp`, `later-run.txt` | where a later run's compile with the switch on spends what it adds |
 | `flow_cost.cpp`, `flow-cost.txt` | what NVRTC's flow callback, which `compile_timeout` installs, costs a compile, and how late it stops one |
@@ -116,6 +116,12 @@ digits through step 500 and then drift: the mean loss ends at 0.443 under
 `Default`, 0.412 under `Baseline` and 0.395 searched. That is rounding carried
 through 2,000 Adam steps, as large between two valid sum orders as with the
 search.
+
+On CUDA (`drift-cuda.txt`) the first step's loss matches the reference within
+1.2e-7 under all three, and the searched parameters differ from `Default`'s by
+at most 4.2e-5 of the largest after it, against 7.5e-5 between `Default` and
+`Baseline`. All three losses are 0.967231 at step 500 and then drift: the mean
+loss ends at 0.421 under `Default`, 0.424 under `Baseline` and 0.374 searched.
 
 ## The CUDA driver's share of a first search
 

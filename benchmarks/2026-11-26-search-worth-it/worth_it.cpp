@@ -52,7 +52,6 @@ T bf16(const T &t) {
   return tensor(t->shape, StorageType::BF16, std::move(bits));
 }
 
-// benchmarks/suite/llm.cpp's random GPT-2 124M and SmolLM2-360M weights.
 nn::StateDict gpt2_weights() {
   const int vocab = 50257, positions = 1024, width = 768, layers = 12;
   nn::StateDict w;
@@ -108,8 +107,6 @@ struct Row {
   double compile_s = 0, step_ms = 0, check = 0;
 };
 
-// A training step: the loss of the first step, then 10-step samples. Every
-// parameter must have changed and stayed finite.
 template <class Step> Row train(const bench::Parameters &parameters, Step &&compile) {
   const auto before = bench::snapshot(parameters);
   Row row;

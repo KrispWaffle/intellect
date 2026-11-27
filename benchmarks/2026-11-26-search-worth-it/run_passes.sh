@@ -45,9 +45,6 @@ fi
 PASSES=${PASSES:-1 2}
 WORKLOADS=${WORKLOADS:-example mnist transformer gpt2 smollm}
 BACKENDS=${BACKENDS:-c llvm cuda}
-# A hold lasts at most 10 minutes, so a row stops at LIMIT seconds; its row
-# then reads "timeout" (exit 124), and a later row that reuses its caches
-# goes on from the selections it stored.
 LIMIT=${LIMIT:-570}
 GAP=${GAP:-30}
 OUT=${OUT:-results.csv}
@@ -72,8 +69,6 @@ acquire() {
   if [ "$1" = cuda ]; then exec 8>/tmp/intellect-gpu.lock; flock -x 8; fi
 }
 
-# Releases both locks, then leaves a gap before the next request, so shared
-# holders that waited on it, such as other agents' builds, get the lock.
 release() {
   exec 8>&- 9>&-
   rm -f /tmp/intellect-quiet.wanted
@@ -81,8 +76,6 @@ release() {
   sleep "$GAP"
 }
 
-# One process, run while the caller holds the locks. The worth_it rows print
-# their own CSV row; the example's row is its wall time and its mean loss.
 row() {
   pass=$1 workload=$2 backend=$3 run=$4
   dir=$WORK/$pass-$workload-$backend
@@ -128,7 +121,6 @@ row() {
   fi
 }
 
-# Whether OUT holds the row that starts a group.
 recorded() { grep -q "^$1,$2,$3,$4," "$OUT"; }
 
 failed=0

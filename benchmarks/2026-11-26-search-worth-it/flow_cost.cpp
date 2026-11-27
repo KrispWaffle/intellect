@@ -3,8 +3,6 @@
 //   c++ -O2 -std=c++20 flow_cost.cpp -I$CUDA/include -L$CUDA/lib64 -lnvrtc -o flow_cost
 //   flow_cost LINES ROUNDS     alternate ROUNDS compiles with and without it
 //   flow_cost LINES 0 LIMIT_S  one compile with a limit of LIMIT_S seconds
-// The source is LINES lines of sinf chains, as the cuda.hardware test's slow
-// kernel is; it compiles to PTX for compute_120 as intellect does.
 #include <nvrtc.h>
 #include <algorithm>
 #include <chrono>

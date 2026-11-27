@@ -3205,8 +3205,10 @@ searched; after it, the searched parameters differed from `Default`'s by at
 most 4.4e-5 of the largest parameter, less than `Default`'s and `Baseline`'s
 differ from each other (6.8e-5). The losses then agree to three digits for 500
 steps and drift apart, `Baseline`'s as far from `Default`'s as the searched
-program's: 0.412 and 0.395 against 0.443, on the CPU (`drift.cpp` in the
-benchmark).
+program's: 0.412 and 0.395 against 0.443 on the CPU. On CUDA the first step
+matches as closely, the searched parameters again differ from `Default`'s by
+less than `Baseline`'s do, and the loss ends at 0.421, 0.424 under `Baseline`
+and 0.374 searched (`drift.cpp` in the benchmark).
 
 `compile_search_tally()` counts what the switch has done in the process:
 kernels with moves that it searched, how many of those the cache answered,

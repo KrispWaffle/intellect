@@ -101,8 +101,6 @@ int main(int argc, char **argv) try {
                                                   reshape(y, {config.context}));
   CompileOptions options{cuda ? Device::cuda(0) : Device::cpu()};
   if (args[1] == "baseline") options.graph = GraphCompileOptions{.schedule = ScheduleMode::Baseline};
-  // The example reads one batch, then every window once for its first mean
-  // loss, which brings the batches back to the second window.
   text.next();
   nn::Adam optimizer(model.parameters(), 0.002f);
   auto train = optimizer.compile(loss, options);
