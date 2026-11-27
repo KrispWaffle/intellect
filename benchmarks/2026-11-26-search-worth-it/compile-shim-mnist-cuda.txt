@@ -1,0 +1,9 @@
+# worth_it mnist cuda on, LD_PRELOAD=compile_shim.so, shared quiet lock and the GPU lock (counts, not a quiet timing)
+# empty JIT, schedule and driver caches:
+mnist,cuda,on,19.1165375,0.3504768,2.31228065,12,0,296
+compile-shim nvrtc count=314 total_s=9.293 max_ms=224.8 p50_ms=20.3 p99_ms=170.5
+compile-shim load count=314 total_s=3.742 max_ms=116.6 p50_ms=8.3 p99_ms=96.2
+# empty JIT and schedule caches, the driver cache the run above filled:
+mnist,cuda,on,14.1628142,0.3620488,2.31228065,12,0,279
+compile-shim nvrtc count=297 total_s=8.341 max_ms=181.5 p50_ms=18.9 p99_ms=165.9
+compile-shim load count=297 total_s=0.307 max_ms=104.9 p50_ms=0.1 p99_ms=10.2
