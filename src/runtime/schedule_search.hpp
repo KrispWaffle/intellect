@@ -22,7 +22,10 @@ struct ScheduleSearchOptions {
   // a set's checks included.
   std::optional<std::chrono::milliseconds> budget;
   // Time one trial's C or LLVM compile may take before its plan is rejected.
-  // NVRTC compiles CUDA plans in this process and has no timeout.
+  // With NVRTC 12.8 or later a CUDA trial's NVRTC compile gets it too, and is
+  // rejected when NVRTC stops at a check of the time past it, which can come
+  // seconds late; the driver's compile of a CUDA plan's PTX at load has no
+  // limit.
   std::chrono::milliseconds compile_timeout{10000};
   // Plans kept after each batch, from 1.
   int beam = 2;
@@ -81,7 +84,7 @@ struct ScheduleSearch {
 //
 // CPU plans are timed by the clock around run_into, CUDA plans by the GPU time
 // of their launches. A WGSL kernel comes back unchanged, having no moves.
-// options.graph and options.cuda.tune.enabled are rejected.
+// options.graph is rejected.
 //
 // A cached selection is applied without compiling or running anything, if
 // the moves it records lead from requested's schedules to each of its own. Its

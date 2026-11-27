@@ -223,16 +223,14 @@ struct NativeProgram {
 GenerateOptions generate_options(const CompileOptions &options) {
   const Device device = options.device.value_or(Device::cpu());
   const Backend backend = options.backend.value_or(default_backend(device));
-  if (backend != default_backend(device))
-    reject("shared programs support CPU/C, CUDA, Nerve and WebGPU only");
+  if (backend != default_backend(device) && !(device.kind() == Device::Kind::CPU && backend == Backend::LLVM))
+    reject("shared programs support C and LLVM on the CPU, CUDA, Nerve and WebGPU only");
   if (device.kind() != Device::Kind::CUDA) {
     const CudaExecutionOptions defaults;
     const auto &cuda = options.cuda;
     if (cuda.context || cuda.reuse_device_buffers != defaults.reuse_device_buffers ||
-        cuda.reuse_scratch != defaults.reuse_scratch ||
-        cuda.tune.enabled != defaults.tune.enabled ||
-        cuda.tune.budget != defaults.tune.budget || cuda.graphs || cuda.stage_timing ||
-        !cuda.compile_cache_directory.empty())
+        cuda.reuse_scratch != defaults.reuse_scratch || cuda.graphs || cuda.stage_timing ||
+        !cuda.compile_cache_directory.empty() || cuda.compile_timeout)
       reject("CUDA options require a CUDA device");
   }
   if (device.kind() != Device::Kind::CPU) {
@@ -258,8 +256,6 @@ GenerateOptions generate_options(const CompileOptions &options) {
       reject("CUDA context belongs to another device");
     if (!options.cuda.reuse_device_buffers)
       reject("shared programs require persistent CUDA buffers");
-    if (options.cuda.tune.enabled)
-      reject("shared programs do not yet support CUDA tuning");
     if (options.cuda.graphs && options.cuda.stage_timing)
       reject("CUDA stage timing cannot be combined with graphs");
   }
@@ -290,7 +286,8 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
   for (const auto &stage : plan.stages)
     if (stage.kernel.backend != generated.backend)
       reject("stage backend differs from selected device");
-  if (inputs == InputStorage::Borrowed && generated.backend != genType::C)
+  const bool native = generated.backend == genType::C || generated.backend == genType::LLVM;
+  if (inputs == InputStorage::Borrowed && !native)
     reject("borrowed inputs require the CPU");
   if (inputs != InputStorage::Borrowed && !owned_inputs.empty())
     reject("owned inputs require borrowed inputs");
@@ -300,7 +297,7 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
   impl->plan = std::move(plan);
   impl->viz_id = viz::program(impl->plan, generated);
   const auto before = source_capture::last_id;
-  if (generated.backend == genType::C) {
+  if (native) {
     validate_program(impl->plan);
     impl->native = std::make_unique<NativeProgram>(impl->plan, options, std::move(swaps),
                                                    inputs, owned_inputs, impl->viz_id);
@@ -321,10 +318,10 @@ ProgramExecutor::ProgramExecutor(ProgramPlan plan, const CompileOptions &options
     cuda.device = options.device.value_or(Device::cpu()).ordinal();
     cuda.context = options.cuda.context;
     cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
-    cuda.tune = options.cuda.tune;
     cuda.graphs = options.cuda.graphs;
     cuda.stage_timing = options.cuda.stage_timing;
     cuda.compile_cache_directory = options.cuda.compile_cache_directory;
+    cuda.compile_timeout = options.cuda.compile_timeout;
     impl->lane = "CUDA device " + std::to_string(cuda.device);
     viz::Span span("compile", impl->viz_id, impl->lane);
     impl->cuda = std::make_unique<cuda_detail::ProgramExecutor>(

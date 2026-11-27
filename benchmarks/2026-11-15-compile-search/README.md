@@ -10,7 +10,10 @@ command the docs give, and a larger model as an Adam training step
 All numbers here were taken before #185 retuned `default_recipe`, on the
 `Default` plans of main at 3ca1ea6. The plans the search starts from have
 changed since; what a search costs depends mostly on how many stages it
-searches, which they did not change.
+searches, which they did not change. They also predate the store rule (#272), the
+`CudaWalk` move (#280), parallel trial compiles (#291) and the clang-only JIT
+(#303); `benchmarks/2026-11-26-search-worth-it` has
+the search measured on today's main.
 
 | File | Holds |
 |---|---|

@@ -172,8 +172,8 @@ bit for bit; see the
 
 For explicit LLVM or assembly execution, use `CompileOptions` with
 `options.backend = Backend::LLVM` or `Backend::ASM`. Native compiler settings go
-in `options.native`. C, `ScheduleMode::Default`, strict float32 behavior, and
-disabled CUDA tuning remain the defaults. Source-only `generate()` is separate
+in `options.native`. C, `ScheduleMode::Default` and strict float32 behavior
+remain the defaults. Source-only `generate()` is separate
 and needs no runtime compiler, CUDA toolkit, or GPU.
 
 [examples/basics/execution.cpp](examples/basics/execution.cpp) compiles once, rebinds inputs,
@@ -277,7 +277,7 @@ has a new shape, so the function traces and compiles again.
 Parameters the function closes over, like `w`, are read on every call, and
 `options.write_back` lets the function update them, as a training step does.
 Values the function computes on the host are frozen at trace time. On CUDA,
-and with C on the CPU, each signature runs as one program, so work shared by
+and with C or LLVM on the CPU, each signature runs as one program, so work shared by
 several outputs runs once per call. Pass `FunctionOptions` as the second
 argument to pick a device; on CUDA, `options.compile.cuda.graphs = true` replays
 each call's launches as one CUDA graph. See

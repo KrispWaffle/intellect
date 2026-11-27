@@ -446,10 +446,9 @@ static void source_kernels() {
   check(l.entry_name == "axpy" && l.grid_x == 3 && l.block_x == 2 && l.shared_bytes == 0 &&
         l.output_numel == 6 && l.destination_buffer == 2 && l.read_buffers == std::vector<size_t>{0,1} &&
         l.schedule == StageSchedule{}, "launch keeps the caller's geometry");
-  for (bool reuse : {false,true}) for (bool tuning : {false,true}) {
-    auto access = prepare_cuda_access(k,{.reuse_scratch = reuse, .tuning = tuning});
-    check(!access->verified_access() && !access->tuning_eligible() && access->physical_bytes() == 0,
-          "source kernel accepted unverified and never tuned");
+  for (bool reuse : {false,true}) {
+    auto access = prepare_cuda_access(k,{.reuse_scratch = reuse});
+    check(!access->verified_access() && access->physical_bytes() == 0, "source kernel accepted unverified");
   }
   auto fill = source_kernel({"extern \"C\" __global__ void fill(float *out) { out[threadIdx.x] = 1.0f; }",
                              "fill", {}, {4}, 1, 4, 16}, "cuda jit");

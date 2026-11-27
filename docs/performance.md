@@ -4,8 +4,7 @@ This guide covers how a kernel's stages run: stage plans, the
 [loop transformations](#loop-transformations) a stage's schedule is a list
 of, [the default recipe](#the-default-recipe) that picks them, matmul and
 reduction epilogue fusion, CUDA row groups and scatters, device residency and
-verified scratch sharing,
-bounded opt-in tuning, and [schedule search](#schedule-search). Everything
+verified scratch sharing, and [schedule search](#schedule-search). Everything
 except the sums and means that `Default`
 [reorders](#graph-optimization-versus-schedules) keeps the strict float32
 contract described in [CUDA execution](cuda.md#stages-and-numerical-behavior).
@@ -22,8 +21,7 @@ and the fold of a tree reduction's partials. Every schedule splits large C
 stages across [CPU threads](#cpu-threads), and the lanes of a CPU block run
 fused matmul epilogues.
 
-Tuning stays disabled by default and is separate from source generation and
-schedule policy. Host CUDA calls upload only
+Host CUDA calls upload only
 [changed inputs](cuda.md#unchanged-inputs) and download their output on every
 run. The explicit synchronous resident API does
 not change that host behavior.
@@ -228,7 +226,6 @@ why a stage has its schedule:
 | `scalar reduction of a fused producer` | a CUDA sum or mean that would take 32-thread blocks but evaluates a fused producer |
 | `row group with tree sums` | a [CUDA row group](#cuda-row-groups) |
 | `attention with an online softmax over N keys` | a WebGPU [fused attention](webgpu.md#attention), N the key count; `masked attention ...` when a mask adds to its scores |
-| `tuning candidate scalar`, `tuning candidate tile16` | a matmul stage whose schedule [opt-in tuning](cuda.md#optional-autotuning) changed |
 
 A `; fused matmul epilogue`, `; fused reduction epilogue`, or `; fused reduction prologue`
 suffix marks a fused stage.
@@ -2716,16 +2713,6 @@ generated.source = std::move(code.source);
 generated.launches = std::move(code.launches);
 ```
 
-## Bounded opt-in tuning
-
-`CudaJitOptions::tune.enabled` makes a CUDA kernel's first run compare two
-strict schedules of its matmul stages, the scalar stage and a shared-memory
-tile, and keep the faster for that kernel. It is off by default, changes no
-plan that `generate` returns, and keeps its decisions in memory.
-[Optional autotuning](cuda.md#optional-autotuning) has the API, the
-measurement, the decision cache and the bounds.
-[Schedule search](#schedule-search) is the general tool.
-
 ## Schedule search
 
 `search_schedule` measures a kernel's plan against other schedules for its
@@ -2756,7 +2743,7 @@ Kernel kernel = Kernel::compile(found.kernel);
 
 The second argument is a `CompileOptions`: its device, native compiler and
 CUDA context are the ones the trials use, so pass what the final
-`Kernel::compile` gets. `options.graph` and `options.cuda.tune.enabled` are
+`Kernel::compile` gets. `options.graph` is
 rejected. [examples/basics/schedule_search.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/schedule_search.cpp)
 runs a search on the CPU and needs no GPU:
 
@@ -2909,8 +2896,20 @@ holds the whole limit. A compile that runs longer or holds more is stopped and
 its plan is rejected like one that fails to compile, and the search goes on
 with the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
 second more to report where it was.
-NVRTC compiles CUDA plans inside the process and cannot be stopped, so CUDA
-trials have no compile timeout.
+With NVRTC 12.8 or later, a CUDA trial's NVRTC compile gets the same
+`compile_timeout`, or the `options.cuda.compile_timeout` the search was given
+if that is shorter, and its plan is rejected when NVRTC stops it. NVRTC checks
+the time at points through its compile, so it stops up to seconds late, and a
+compile that ends past the time before its next check stands. An older NVRTC
+cannot stop a compile, and its trials have no compile timeout ([compile timeout](cuda.md#compile-once-run-repeatedly)).
+Two bounds stay absent on CUDA. The driver compiles a trial's PTX to the GPU's
+code when the search loads the module into its own context, which it must do to
+time the plan, and that load cannot be stopped. And NVRTC and the driver run
+inside the process, where no memory limit can stop them without stopping the
+process. Neither came near the native bounds in a search of the MNIST step on
+an RTX 5070: of 314 trials, NVRTC took at most 225 ms (median 20 ms) and the
+driver's load at most 117 ms (median 8 ms) with its cache empty
+([benchmarks/2026-11-26-search-worth-it](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-search-worth-it)).
 
 A batch's new native plans (C, LLVM and assembly) compile at once,
 `compile_jobs` of them at a time (`ScheduleSearchOptions::compile_jobs`). Each
@@ -3097,21 +3096,19 @@ compile throw `std::invalid_argument`. A call to `set_compile_search` takes prec
   kernel, or the requested kernel is compiled. The [cache](#cached-selections)
   keeps the outcome of that check, so a later compile runs neither kernel. The
   budget bounds the check too: a budget that ends it compiles the requested
-  kernel. A requested `options.cuda.tune` then tunes the selected kernel as
-  before.
+  kernel.
 - A `jit()` function searches when it traces for a call, with the placeholders
   of the trace holding that call's inputs, so the search checks and times its
   plans on real values, and `fn` sees those values instead of zeros. A
-  function that runs as a program (C, CUDA) searches each stage of the
-  program; one that compiles a kernel per output (LLVM, assembly) searches
+  function that runs as a program (C, LLVM, CUDA) searches each stage of the
+  program; one that compiles a kernel per output (assembly) searches
   each kernel. `compile(shapes)` of a function that takes inputs does nothing
   while the switch is on, since there is no call to take values from; the
   first call traces and searches. A WebGPU function traces and compiles as it
   does with the switch off.
 - `Optimizer::compile` and `nn::compile_resident` take no inputs, so they
   search when they compile, on the parameters, data and optimizer state they
-  read then. They search programs on C and CUDA and a kernel per output on
-  LLVM; `compile_resident` takes no LLVM.
+  read then. They search programs on C, LLVM and CUDA.
 - WebGPU kernels and programs are not searched: WGSL stages have no moves.
 - Nerve kernels are not searched: trials are measured through the CUDA driver
   library. See [Nerve](nerve.md#limits).
@@ -3127,38 +3124,121 @@ needs no values. So a
 program compiled a second time on the same device searches nothing and runs
 nothing to find its schedules. Partition and fusion are the program's.
 
-What it costs, measured on a Ryzen 7 7800X3D on 16 threads and an RTX 5070,
-before `Default` was retuned in #185
-([benchmarks/2026-11-15-compile-search](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-compile-search)):
+#### Is it worth turning on?
 
-| Program | Off | On, first run | On, later run |
-|---|---:|---:|---:|
-| `BEAM=2 intellect examples/training/transformer.cpp`, CPU | 4.5 s | 141 s | 1.3 s |
-| the same, CUDA | 7.4 s | 187 s | 8.6 s |
-| Adam step of width 128, C: compile | 2.6 s | 106 to 108 s | 0.1 s |
-| the same, LLVM, a kernel per output: compile | 22 s | 417 to 419 s | 5.6 s |
-| the same, CUDA: compile | 4.5 s | 126 to 140 s | 4.6 s |
-| inference program of width 128: compile | 0.4 to 1.1 s | 31 to 40 s | 0.04 to 1.1 s |
+Rarely. On C it makes a training step 2.5 to 15% faster on a Ryzen 7 7800X3D,
+for a first compile of 3 to 28 s instead of under 1 s, and decoding no faster.
+On an RTX 5070 it gains 0.3 to 2.2%, for a first compile of 19 s to 5 minutes
+instead of 0.4 to 9 s. A later run on the same machine takes every selection from the
+cache and adds 1 ms to 0.6 s to the compile on C (below). So turn it on for a
+CPU training program whose steps, over all its runs on one machine with the same
+shapes, save more than the first search costs and every later run's lookup
+adds: the C transformer step below saves about 0.06 ms a step, so it pays back
+its 26 s search after about half a million steps, and each later run's 42 to
+50 ms after about 750 more. The CUDA transformer step saves about 0.004 ms a
+step, so its 137 to 150 s search pays back after about 35 to 38 million steps,
+before any later run's lookup. Leave it off when the steps' savings will not
+cover the first search and the later runs' lookups, as for anything that runs
+few steps.
 
-The first run searches every kernel with moves, a stage at a time, and a
-later run takes every selection from the cache. A first run on CUDA also
-waits for the driver to compile each trial's PTX, while the driver's own
-cache of compiled code is empty: 720 s instead of 98 s for the example with
-`--steps 20 --layers 1`. On these models the selections gain little: the
-width-128 step takes 3 to 6% less time on C and 4% less on LLVM, and the
-same on CUDA and in inference, within the spread of two passes. Most of their
-kernels take under 25 us, mostly dispatch and launch.
+Measured on the four models of [the benchmark suite](benchmarks.md#benchmark-suite)
+at its shapes, beam 2, on a Ryzen 7 7800X3D (16 threads, clang 21) and an RTX
+5070, Release builds, two passes
+([benchmarks/2026-11-26-search-worth-it](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-search-worth-it)).
+The first three ran at main `e4c7480a`; their CUDA programs' `Default` stage
+schedules are the same in a build of `51b1d5af`, this change's stack on main
+`3d6d8fa0` (`cuda-plans.txt` in the benchmark). SmolLM2 ran at `51b1d5af`, this change's
+stack on `3d6d8fa0`. A first compile starts from empty caches, the CUDA
+driver's included; "step" is the median of 15 samples, and each pass times two
+with the switch off and two on, alternated in one exclusive hold. The gain is
+between the medians of the four samples off and the four on:
+
+| Program, backend | Off: first compile | On: first compile | Off: step | On: step | Gain |
+|---|---:|---:|---:|---:|---:|
+| transformer training step, C | 0.68 to 0.72 s | 26 to 28 s | 0.373 to 0.415 ms | 0.318 to 0.360 ms | 15% |
+| the same, LLVM | 0.32 s | 14.9 s | 0.164 to 0.165 ms | 0.148 to 0.160 ms | 6% |
+| the same, CUDA | 2.0 s | 139 to 152 s | 0.962 to 0.982 ms | 0.957 to 0.971 ms | 0.4% |
+| MNIST training step, C | 0.12 to 0.13 s | 2.8 s | 0.331 to 0.355 ms | 0.326 to 0.348 ms | 2.5% |
+| the same, LLVM | 0.08 s | 2.9 s | 1.76 to 1.93 ms | 1.71 to 1.72 ms | 7% |
+| the same, CUDA | 0.37 to 0.46 s | 19.3 to 19.4 s | 0.356 to 0.362 ms | 0.354 to 0.357 ms | 0.3% |
+| GPT-2 124M decode at context 64, C | 1.4 s | 80 to 81 s | 57.6 to 60.1 ms | 57.4 to 58.0 ms | 0.7%, within the spread: 58.0 ms off and cold |
+| the same, LLVM | 3.7 s | 246 s | 643 to 646 ms | 553 to 554 ms | 14% |
+| the same, CUDA | 8.1 to 8.2 s | 217 to 230 s | 5.62 to 5.64 ms | 5.60 to 5.61 ms | 0.5% |
+| SmolLM2-360M decode at context 512, C | 1.1 to 1.2 s | 79 to 89 s | 15.75 to 15.81 ms | 15.82 to 16.18 ms | -0.5% |
+| the same, LLVM | 0.72 s | 33 s | 52.8 to 53.0 ms | 53.0 ms | -0.2% |
+| the same, CUDA | 9.4 s | 313 s | 2.904 to 2.906 ms | 2.840 to 2.846 ms | 2.2% |
+
+At `e4c7480a`, before LLVM ran a training step as one program, it ran a kernel
+per output: there the search made the transformer step 6% faster, the MNIST
+step 4% and GPT-2's decode 14%, for first compiles of 91 to 93 s, 6 s and 242
+to 246 s, and SmolLM2's resident decode did not run on LLVM. The README has
+those rows.
+
+The LLVM rows were measured once, at `8e9f5b01`, with LLVM running these as programs. An LLVM
+kernel runs on one thread, so the two decodes take 11 and 3.4 times as long
+there as on C, and the 14% the search finds for GPT-2 on LLVM leaves it ten
+times slower than C without a search.
+
+`BEAM=2 intellect examples/training/transformer.cpp`, the documented command,
+takes 44.5 to 45 s instead of 2.0 s on the CPU and 215 to 218 s instead of 5.5
+to 5.7 s on CUDA, and later runs come close but were slower with the switch on
+in every pair: 1.08 to 1.15 s against 1.03 to 1.09 s, 48 to 59 ms more, and
+4.10 to 4.20 s against 4.05 to 4.18 s, 24 to 51 ms more. Its steps are too few
+to win back any of that.
+
+A first search on CUDA also waits for the driver, which compiles a trial's PTX
+to the GPU's code when the trial's module loads and its cache
+(`CUDA_CACHE_PATH`, `~/.nv/ComputeCache` by default) holds no compiled code for
+that PTX. In
+a first search of the MNIST step, 314 module loads took 3.7 s with that cache
+empty, and NVRTC 9.3 s, of a 19 s search; a second search, with the cache filled
+by the first, made 297 loads, which took 0.3 s. The two searches need not load
+the same set of trials. Run again with the driver's cache already
+holding a first search's trials, a first search took 7 to 24% less time on the
+RTX 5070: 118 s instead of 139 to 152 s for the transformer step, 175 to 177 s
+instead of 217 to 230 s for GPT-2, 267 s instead of 313 s for SmolLM2. On the
+RTX 3060 Ti it took 45 to 53% less: 84 s instead of 152 s for the transformer
+step, 137 s instead of 267 s for the example.
+
+On an Intel Core i7-12700 (20 threads, AVX2, clang 18) and an RTX 3060 Ti the
+pattern is the same: the transformer step on C took 0.269 to 0.274 ms searched
+against 0.302 to 0.329 ms, up to 18% less, for a 29.6 s first compile, and on
+CUDA 1.135 to 1.138 ms against 1.152 to 1.161 ms, for 152 s. The MNIST step on
+C took 0.332 to 0.346 ms against 0.387 to 0.394 ms in one run and spread too
+far to tell in another, and on CUDA 1% less. The example's first run took 54 s
+on C and 267 s on CUDA.
+
+The gain pays for the first compile only after many steps: the C transformer
+step saves about 0.06 ms a step, so its 26 s search pays back after about
+half a million steps, and the CUDA step's 0.004 ms after tens of millions.
+
+A later run still does part of the search's work: each stage is rendered as a
+kernel of its own for its record's key, each record is read and checked against
+the moves, and the kernel is rendered again with the selections. On C that
+added 42 to 50 ms to the transformer step's compile, 41 to 67 ms to SmolLM2's
+and 0.56 to 0.58 s to GPT-2's 402 stages. For GPT-2, rendering the stages as
+kernels of their own takes about 120 ms and rendering the whole kernel about
+110 ms, timed apart (`later_run.cpp`).
+
+A searched program can end a training run at another loss. The selections can
+add sums in another order, as `Default` and `Baseline` do, and two searches can
+select differently among plans that each beat the requested one.
+The documented example ends at a mean loss of 0.443 with the search off on the
+CPU, and at 0.445 and 0.411 in two searched passes; on CUDA 0.421 off, and
+0.432 and 0.448 searched. Trained the same way, the first step's loss matched a
+double-precision reference to a relative error of 5e-8 on the CPU and 1.3e-7 on CUDA under
+`Default`, under `Baseline` and searched. After it, the searched parameters
+differed from `Default`'s by at most 4.43e-5 of the largest parameter on the
+CPU and 4.16e-5 on CUDA, less than `Default`'s and `Baseline`'s differ from each
+other (6.76e-5 and 7.50e-5). The losses at step 500 are within 0.11% of each
+other, and the runs then drift apart, consistent with rounding carried through
+training: the mean loss ends at 0.443 under `Default`, 0.412 under `Baseline`
+and 0.395 searched on the CPU, and 0.421, 0.424 and 0.374 on CUDA (`drift.cpp`
+in the benchmark).
 
 `compile_search_tally()` counts what the switch has done in the process:
 kernels with moves that it searched, how many of those the cache answered,
 and how many plans the searches measured.
-
-The [CUDA first-run tuner](#bounded-opt-in-tuning) stays as it is. Its two
-candidates, the scalar matmul and the 16x16 tile, are among the search's
-moves, but it is an opt-in option of single kernels with its own contract (a
-budget at the first run, decisions in memory), and removing a public option
-is a change of its own. With both on, the tuner works on the kernel the
-search selected; programs reject tuning, with the switch on or off.
 
 ### Limits
 
@@ -3198,8 +3278,5 @@ search selected; programs reject tuning, with the switch on or off.
 - Times come from the input values present at the search. A kernel whose cost
   depends on its values, such as a scatter, may be measured on unrepresentative
   ones.
-- The older [bounded opt-in tuning](#bounded-opt-in-tuning) is separate: it
-  compares two matmul schedules inside a CUDA kernel's first run and keeps its
-  decisions in memory.
 
 [Documentation home](index.md)

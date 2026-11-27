@@ -201,9 +201,7 @@ void ContextOperation::release_retained() noexcept {
     return free_memory(p, *owner) == CUDA_SUCCESS;
   });
   std::erase_if(owner->unreleased_modules, [&](CUmodule m) {
-    if (unload_module(m, *owner) != CUDA_SUCCESS) return false;
-    test::record_module_unload();
-    return true;
+    return unload_module(m, *owner) == CUDA_SUCCESS;
   });
 #endif
 }

@@ -1,0 +1,8 @@
+# tune_vs_search M K N on the RTX 5070, the GPU lock held, the shared quiet lock (GPU times of the kernels)
+m,k,n,default_us,tune_state,tune_first_ms,tuned_us,search_s,searched_us,search_rounds
+65,129,81,5.536,Measured,32.0543,5.536,1.41021,5.568,1
+64,768,2304,39.936,Measured,65.4687,39.904,2.20814,39.936,1
+64,3072,768,82.784,Measured,52.9097,82.816,1.92597,82.816,1
+256,256,256,13.312,Measured,28.7028,13.216,2.76135,11.264,2
+1024,1024,1024,230.912,Measured,61.4907,230.848,2.70574,224.704,2
+16,32,128,3.52,Measured,28.9094,3.584,4.32839,3.584,4

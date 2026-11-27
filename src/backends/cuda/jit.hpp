@@ -15,34 +15,11 @@
 
 namespace cuda_detail { struct ProgramAccess; }
 
-struct CudaTuneOptions {
-  bool enabled = false;
-  std::chrono::milliseconds budget{250};
-};
-enum class CudaTuneState {
-  Disabled, Pending, Skipped, Measured, CacheHit, Fallback
-};
-struct CudaTuneMeasurement {
-  bool tiled;
-  double execution_ms;
-  size_t samples;
-};
-struct CudaTuneInfo {
-  CudaTuneState state = CudaTuneState::Disabled;
-  std::vector<CudaTuneMeasurement> measurements;
-  size_t extra_compiles = 0;
-  size_t validation_runs = 0;
-  double elapsed_ms = 0;
-  bool budget_exceeded = false;
-  std::string reason;
-};
-
 struct CudaJitOptions {
   int device = 0;
   bool reuse_device_buffers = true;
   std::optional<CudaContext> context;
   bool reuse_scratch = true;
-  CudaTuneOptions tune;
   // Captures the launch sequence as a CUDA graph and replays it with one
   // cuGraphLaunch. A run whose device pointers changed recaptures and updates
   // the graph in place, so graphs pay off when pointers stay put: retained
@@ -56,6 +33,11 @@ struct CudaJitOptions {
   // cache errors never fail a compile. The CUDA driver keeps its own
   // PTX-to-device-code cache via CUDA_CACHE_PATH.
   std::filesystem::path compile_cache_directory;
+  // Stops an NVRTC compile that runs longer, with an error, at NVRTC's next
+  // check, which can come seconds late. The driver's compile of the PTX to
+  // the GPU's code, at module load, has no such check and is not bounded.
+  // Unset: no limit. Needs NVRTC 12.8 or later; older ones reject it.
+  std::optional<std::chrono::milliseconds> compile_timeout;
 };
 // Graph activity since compile. Direct launches leave every count at zero.
 struct CudaGraphInfo {
@@ -91,10 +73,6 @@ struct CudaTimings {
 // Borrowed spans must remain valid until reset/rebind or the last run.
 // Tensor bindings are retained. Do not run or rebind one object concurrently.
 // Operations preserve the caller thread's entire CUDA context stack.
-// Opt-in tuning can invalidate generated()/scratch_info() references on first run.
-// Fetch selected metadata, including interior references, after that run.
-// Successful tuning elapsed stops at selection; whole calls also retire the old
-// module and perform the final requested execution.
 class CudaJitKernel {
 public:
   static CudaAvailability availability(int device = 0);
@@ -116,7 +94,6 @@ public:
   const CudaTimings &timings() const;
   CudaContext context() const;
   const CudaScratchInfo &scratch_info() const;
-  const CudaTuneInfo &tuning() const;
   const CudaGraphInfo &graphs() const;
   void bind_input(size_t, std::span<const float>);
   void bind_input(size_t, std::shared_ptr<const Tensor>);
@@ -127,8 +104,8 @@ public:
   // Diagnostic batch: upload changed inputs once, repeat the complete direct launch
   // sequence, and download once. execution_ms is the total for one event pair
   // around the batch, with no synchronization between repetitions. Inputs stay
-  // fixed throughout. Requires 1..1,000,000 repetitions and rejects graphs,
-  // stage timing, and autotuning. Normal run_into measurements are unchanged.
+  // fixed throughout. Requires 1..1,000,000 repetitions and rejects graphs
+  // and stage timing. Normal run_into measurements are unchanged.
   void run_batched_into(std::span<float>, size_t repetitions) const;
   std::vector<float> run() const;
 private:

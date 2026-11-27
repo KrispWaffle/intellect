@@ -78,8 +78,6 @@ add_library(intellect_core STATIC
     src/backends/cuda/device.cpp
     src/backends/cuda/access.cpp
     src/backends/cuda/scratch_plan.cpp
-    src/backends/cuda/semantic_key.cpp
-    src/backends/cuda/tune_cache.cpp
     src/backends/cuda/jit.cpp
     src/backends/cuda/program.cpp
     src/backends/cuda/render.cpp
@@ -200,7 +198,7 @@ if(PROJECT_IS_TOP_LEVEL AND BUILD_TESTING AND INTELLECT_BUILD_CLI)
     add_subdirectory(tests)
 endif()
 
-include(cmake/CudaTuneFingerprint.cmake)
+include(cmake/CudaCacheFingerprint.cmake)
 
 if(INTELLECT_BUILD_EXAMPLES)
     add_subdirectory(examples)

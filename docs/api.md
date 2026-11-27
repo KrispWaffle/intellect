@@ -133,7 +133,6 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel skips a tensor input, and a `jit()` function a captured tensor, whose `version` has not moved since its last upload. |
 | `cuda.reuse_scratch` | True; a kernel's scratch bindings share memory when their lifetimes allow ([scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention)). A program's stages have no scratch, so `jit()` functions and training steps ignore it. |
-| `cuda.tune` | Disabled with a 250 ms budget; CUDA tuning is opt-in. |
 | `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
 | `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
 | `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#ptx-cache)). |
@@ -142,10 +141,10 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `nerve.stage_timing` | Nerve only. False; per-launch GPU times in `timings().stage_ms` and `nerve_timings()` are opt-in ([stage timing](nerve.md#time-each-stage)). |
 
 Nondefault settings for the inactive executor are rejected rather than ignored.
-For example, CPU compilation rejects CUDA tuning, and CUDA compilation rejects a
+For example, CPU compilation rejects CUDA graphs, and CUDA compilation rejects a
 native compiler path. Assigning an inactive setting its default value is harmless.
-Graph optimization, scheduling, and tuning are separate controls; tuning is
-opt-in.
+Graph optimization and scheduling are separate controls; to measure other
+schedules for a kernel, use the [schedule search](performance.md#schedule-search).
 `ScheduleMode::Default` splits C and LLVM sums and means of 32 or
 more terms over trailing axes ([CPU split sums](performance.md#cpu-split-sums)), and on CUDA
 it folds sums and means as [trees](cuda.md#tree-reductions) and in
@@ -188,10 +187,8 @@ output reuse through the common API.
 `kernel.device()`, `backend()`, and `generated()` describe the selected executor.
 `kernel.cuda()` returns a checked `const CudaJitKernel &`; it throws
 `std::logic_error` for a CPU or moved-from kernel. Use that view for `context()`,
-resident `run_device`, timings, scratch inspection, and tuning results. It cannot
-replace the owned executor and does not extend the kernel's lifetime. With tuning
-enabled, fetch `generated()` and `scratch_info()` metadata after the first eligible
-run because selection can invalidate previously obtained references.
+resident `run_device`, timings, scratch inspection, and graph counters. It cannot
+replace the owned executor and does not extend the kernel's lifetime.
 
 ### Compile generated source
 
@@ -211,7 +208,7 @@ ordinal 0 unless an explicit compatible device selects another ordinal. An expli
 backend must match exactly. Any engaged `options.graph`, even default-valued
 `options.graph.emplace()`, is rejected because generation already happened. The
 wrapper forwards the supplied source, bindings, ABI, and launch metadata without
-regeneration. Opt-in CUDA tuning may still select another verified implementation.
+regeneration.
 
 `search_schedule(generated, options)` measures other schedules for a generated
 kernel's stages on the selected device and returns the fastest plan it found as
@@ -242,8 +239,8 @@ kernels it searched and how many came from the cache; see
 `jit(fn, options)` wraps a function from input tensors to output tensors, like
 `jax.jit` or tinygrad's `TinyJit`. On the first call with a given list of input
 shapes, it traces `fn`, compiles the outputs and caches the plan: one program
-for all outputs with the C backend on the CPU, the default, or on CUDA or Nerve, and one
-`Kernel` per output with LLVM, assembly or WebGPU. Later calls with the same
+for all outputs with the C backend on the CPU, the default, with LLVM, or on CUDA or
+Nerve, and one `Kernel` per output with assembly or WebGPU. Later calls with the same
 shapes bind the new inputs and replay the plan. They do not call `fn`, rebuild
 the graph or recompile:
 
@@ -290,8 +287,7 @@ specialization holds the values live at once rather than every value.
   device copy of each captured ARRAY tensor, so another input shape adds only
   its own values ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-jit-captured-copies)). Set `compile.cuda.graphs` to replay a
   call's launches as one CUDA graph. The program needs persistent device
-  buffers and does not support tuning, so the constructor rejects
-  `compile.cuda.tune.enabled`,
+  buffers, so the constructor rejects
   `compile.cuda.reuse_device_buffers = false`, and graphs combined with
   `stage_timing`. A CUDA function whose outputs are all its inputs or captured
   tensors compiles no kernels; each call uploads those values that changed and
@@ -326,15 +322,15 @@ The function sees placeholder inputs while it is traced:
   compute, and a narrow one throws `std::invalid_argument` naming its storage.
 - Tensors the function creates, and host values such as `tensor(scale)`, become
   constants of the trace.
-- With LLVM, assembly and WebGPU, outputs compile as separate kernels, so a
+- With assembly and WebGPU, outputs compile as separate kernels, so a
   subexpression shared by two outputs runs once per output, the same tradeoff
-  as `Optimizer::compile` with the LLVM, assembly or WebGPU backend.
+  as `Optimizer::compile` with the assembly or WebGPU backend.
 - Gradients built inside the function with `gradients()` compile like any other
   output.
 
-For LLVM, assembly and WebGPU functions, `f.kernels(input_shapes)` returns the
+For assembly and WebGPU functions, `f.kernels(input_shapes)` returns the
 cached plan's kernels in output order, or null. A program has no per-output
-kernels, so `kernels()` throws `std::logic_error` for C and CUDA functions;
+kernels, so `kernels()` throws `std::logic_error` for C, LLVM and CUDA functions;
 `intellect inspect` lists a program's stages. For a CUDA function,
 `f.cuda_graphs(input_shapes)` and `f.cuda_timings(input_shapes)` return the
 program's graph counters and timings, or null when those shapes have no plan;
@@ -386,7 +382,7 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   function was traced, and not be passed as outputs. A new value
   may be the tensor itself, which writes nothing, an output, another tensor's
   new value or another captured tensor.
-- With LLVM, assembly and WebGPU, each new value compiles as one more kernel.
+- With assembly and WebGPU, each new value compiles as one more kernel.
   Every kernel runs before any tensor is written, and `kernels()` lists them
   after the outputs. A resident WebGPU function runs as one program instead.
 - On CUDA, a call downloads the new values into the host tensors, and the next
@@ -394,7 +390,7 @@ float loss = step({})[0]->values()[0]; // w now holds the updated weights
   rewrites them.
 
 Set `FunctionOptions::resident` to keep the listed tensors in the program
-between calls instead. It needs C on the CPU, CUDA, Nerve or WebGPU. Calls
+between calls instead. It needs C or LLVM on the CPU, CUDA, Nerve or WebGPU. Calls
 neither read nor write the tensors' host storage, so on CUDA, Nerve and WebGPU
 the state stays on the device:
 
@@ -424,7 +420,7 @@ function's:
 
 | `in_place_states` | Programs that update in place |
 |---|---|
-| unset | C on the CPU and WebGPU |
+| unset | C and LLVM on the CPU, and WebGPU |
 | `true` | those, CUDA and Nerve |
 | `false` | none |
 
@@ -527,12 +523,12 @@ holds only the tensors its own programs read. A GPU that holds an unwritten
 tensor `nn::load` [mapped from a file](#checkpoint-files) asks the OS to take
 the tensor's whole host pages back. A tensor built in memory keeps its host
 values. A program on the function's own device takes the
-function's device options; a program on another device takes that device's
+function's backend and device options; a program on another device takes that device's
 defaults and the function's graph options. `intellect profile` prints a
 `function` row for each program, while `cuda_graphs()`, `cuda_timings()` and
 `nerve_timings()` describe the function's own program alone. The programs on
-the CPU are C, so a function compiled with LLVM or assembly refuses tensors
-placed on another device. With the
+the CPU are C, or LLVM for an LLVM function, and a function
+compiled with assembly refuses tensors placed on another device. With the
 [compile search](performance.md#searching-every-compile) on, a program is
 searched before the programs ahead of it have run, on zeros for the values
 they hand it.
@@ -1314,12 +1310,12 @@ of a resident session, which uploads the new values. After a call the array
 holds the values that call used. Neither a kernel from `Kernel::compile` nor
 a `jit` replay calls `resample`.
 
-On the CPU with the C backend, the default, and on CUDA, the step is a
+On the CPU with the C backend, the default, or LLVM, and on CUDA, the step is a
 [`jit()` function](#updating-captured-tensors) that returns the loss and every
 update, written back to the optimizer's targets. It compiles as one program, so
 the loss, the gradients and the updates share one forward pass.
 On the CPU, each call runs the program on the host arrays in place, without
-copying them. With the LLVM or assembly backend, the step is a set of
+copying them. With the assembly backend, the step is a set of
 single-output kernels instead: one for the loss, one per gradient, one for the
 clipping scale when clipping is on, and one per updated buffer (Adam has three
 per parameter, SGD with momentum two, and accumulation adds one gradient sum per
@@ -1344,8 +1340,7 @@ arrays the step reads [whose `version` moved](cuda.md#unchanged-inputs) since
 their last upload, so an unchanged batch stays on the device. It copies back
 the loss and the updated values together. A failed copy leaves every
 parameter and state array unchanged. The CUDA program needs persistent device
-buffers and does not support tuning, so `compile` rejects `cuda.tune.enabled`
-and `cuda.reuse_device_buffers = false`.
+buffers, so `compile` rejects `cuda.reuse_device_buffers = false`.
 
 To keep state on the device, opt into
 `nn::compile_resident(optim, loss, options)`. It is the same function with
@@ -1781,9 +1776,9 @@ intellect examples/training/mnist.cpp DIR
 - `simple.cpp` and `basic_jit.cpp` compile and run small kernels.
 - `basic.cpp` generates a C kernel and prints which tensor goes in each
   argument.
-- `execution.cpp`, `function_jit.cpp`, `cuda.cpp`, `cuda_tuning.cpp`, `viz.cpp`
+- `execution.cpp`, `function_jit.cpp`, `cuda.cpp`, `viz.cpp`
   and `schedule.cpp` show [execution](#execution), traced functions, CUDA,
-  tuning, the [viewer](viz.md) and schedules. `schedule.cpp` prints and runs
+  the [viewer](viz.md) and schedules. `schedule.cpp` prints and runs
   Baseline and Default CUDA plans and compares average end-to-end times; see the
   [schedule example](performance.md#run-and-time-both-schedules).
 - `schedule_search.cpp` searches a C kernel's schedules on the CPU and checks

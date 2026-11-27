@@ -1,4 +1,4 @@
-"""Capture resident CUDA stages and benchmark a tuned kernel only once."""
+"""Capture resident CUDA stages and benchmark a graph-replayed kernel only once."""
 import argparse
 import csv
 import io
@@ -103,20 +103,20 @@ def main():
         assert float(profile["function"]["total_ms"]) >= float(profile["program"]["total_ms"]), profile
         assert "\nFunctions\n" in run("profile", "--format", "table", function).stdout
 
-        tuned = fixture / "source_capture_cuda.cpp"
-        assert "CUDA replays 2" in run(tuned).stdout
-        inspected = list(csv.DictReader(io.StringIO(run("inspect", tuned).stdout)))
+        graphed = fixture / "source_capture_cuda.cpp"
+        assert "CUDA replays 2" in run(graphed).stdout
+        inspected = list(csv.DictReader(io.StringIO(run("inspect", graphed).stdout)))
         assert len(inspected) == 1 and inspected[0]["kernel_id"] == "1", inspected
-        profiled = run("profile", tuned)
+        profiled = run("profile", graphed)
         assert "CUDA replays 2" in profiled.stderr, profiled.stderr
         profile = list(csv.DictReader(io.StringIO(profiled.stdout)))
         assert len(profile) == 1 and profile[0]["calls"] == "2" and profile[0]["kernel_id"] == "1", profile
         assert profile[0]["kernel"] == inspected[0]["kernel"], profile
-        assert run("emit", "--kernel", "1", tuned).stdout.count("// Captured kernel") == 1
-        measured = run("bench", "--warmups", "1", "--samples", "2", tuned)
+        assert run("emit", "--kernel", "1", graphed).stdout.count("// Captured kernel") == 1
+        measured = run("bench", "--warmups", "1", "--samples", "2", graphed)
         rows = list(csv.DictReader(io.StringIO(measured.stdout)))
         assert len(rows) == 1, rows
-        assert rows[0]["kernel"] == "tuned_capture" and rows[0]["backend"] == "cuda", rows
+        assert rows[0]["kernel"] == "graph_capture" and rows[0]["backend"] == "cuda", rows
         assert rows[0]["samples"] == "2", rows
         assert "CUDA replays 5" in measured.stderr, measured.stderr
 

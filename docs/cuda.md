@@ -89,8 +89,8 @@ layout. This does not replace packaging your own application.
 | Windows build, MSVC 2022 | CUDA 12.8, 13.3, 13.4 |
 | GPU smoke, RTX 5070, driver 610.88 | CUDA 12.8, 13.3 |
 
-To check a toolkit, run `cuda.smoke`, `execution.cuda`, `cuda.residency`,
-`cuda.tuning` and `example.cuda_bench` with `INTELLECT_REQUIRE_CUDA_TESTS=ON`.
+To check a toolkit, run `cuda.smoke`, `execution.cuda`, `cuda.residency`
+and `example.cuda_bench` with `INTELLECT_REQUIRE_CUDA_TESTS=ON`.
 These cover runtime loading, context behavior and capture inputs; the CUDA
 hardware suites cover numerics. A toolkit without a GPU can still run the
 NVRTC-only compilation test. CI workflows are manually dispatched.
@@ -145,6 +145,17 @@ new compile.
 **Ownership.** Kernels are move-only and own their stream, compiled module and
 private allocations. Do not run or rebind one kernel concurrently. A context can
 be shared explicitly with other kernels and device buffers.
+
+**Compile timeout.** `CudaJitOptions::compile_timeout`, or
+`CompileOptions::cuda.compile_timeout`, stops an NVRTC compile that runs
+longer and throws `std::runtime_error` naming the timeout. It is unset by
+default, which means no limit, and needs NVRTC 12.8 or later. NVRTC checks the
+time at points through its compile, so it stops late: with NVRTC 12.8 on a
+Ryzen 7 7800X3D, a 200 ms limit stopped a 2,000-line kernel, which was still compiling after
+590 s without one, after 1.5 s, and a 5 s limit after 10.3 s. The driver's
+compile of the PTX to the GPU's code, when the module loads, has no such
+check and no limit. The [schedule search](performance.md#search-checks-and-timing)
+gives each CUDA trial its own `compile_timeout`.
 
 ### Device buffer reuse
 
@@ -376,7 +387,7 @@ is the complete program. Run it with `intellect examples/basics/cuda_source.cpp`
   `reset_inputs()`.
 - **Not checked.** intellect does not parse the source, so it cannot prove what
   the kernel reads or writes. `scratch_info().verified_access` is false,
-  `reuse_scratch` changes nothing, and tuning reports `Skipped`. Fill the
+  and `reuse_scratch` changes nothing. Fill the
   output with NaN before a run you check, as the example does, so a skipped
   element fails the check.
 
@@ -472,8 +483,6 @@ is the complete program. Run it with `intellect examples/basics/cuda_op.cpp`.
     - [Scratch sharing](#scratch-sharing-versus-allocation-retention) stays on.
       The operation's output never shares memory with a buffer it reads,
       because that buffer's last read is the operation itself.
-    - [Tuning](#optional-autotuning) reports `Skipped` for a kernel with a
-      hand-written stage.
     - The [schedule search](performance.md#schedule-search) has no move for its
       stage, and a plan that gives it another schedule is invalid.
 - **Gradients.** `cuda_op(op, inputs, output_shape, gradient)` takes the
@@ -549,9 +558,8 @@ it therefore requires.
 | `allocations` | Planned physical slot count, not an allocation-call counter or what is currently retained. |
 | `verified_access` | Whether the access check passed. |
 
-All fields exclude inputs, output and dynamic shared memory. Without sharing or
-tuning, nothing is verified and slots stay distinct. Tuning can verify access
-without enabling sharing. A verified empty program may report true with zero
+All fields exclude inputs, output and dynamic shared memory. Without sharing,
+nothing is verified and slots stay distinct. A verified empty program may report true with zero
 bytes and slots.
 
 ## CUDA graph replay
@@ -593,9 +601,8 @@ flowchart TD
   outputs recapture on most runs: still correct, but little benefit.
 - **Counters.** `kernel.graphs()` reports `captures` (including the first),
   `updates` (captures applied in place) and `replays`. All stay zero with graphs off.
-- **Interactions.** Tuning trials always launch directly; the tuned or cached
-  selection is what gets captured. A failed capture leaves no graph, so the next
-  run tries again. `timings().execution_ms` measures only the replay.
+- **Failures and timing.** A failed capture leaves no graph, so the next run
+  tries again. `timings().execution_ms` measures only the replay.
 
 Graphs remove per-launch CPU overhead, not the stages themselves or the host
 transfers of `run`/`run_into`. They help most for small multi-stage programs on
@@ -626,265 +633,10 @@ kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
   [examples/benchmarks/kernel_analysis.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/benchmarks/kernel_analysis.cpp)
   does.
 - Stage timing needs direct launches: `Kernel::compile` rejects it together with
-  `graphs`. Tuning trials record no stage times, and runs without launches leave
-  `stage_ms` empty.
+  `graphs`. Runs without launches leave `stage_ms` empty.
 - A timed Program's stages appear as `stage` rows in
   [`intellect profile`](cli.md#profiling-normal-execution), each the sum of its
   launches' entries. A standalone kernel's launch times stay in `stage_ms`.
-
-## Optional autotuning
-
-Off by default. Set `CudaJitOptions::tune.enabled = true` to compare the strict
-scalar and tiled schedules for eligible matmul stages on the first run (tile16,
-or the [blocks](performance.md#blocks-and-shared-tiles) the requested plan
-gives a stage). The
-requested plan is the fallback. Tuning is not a `GenerateOptions` setting and does
-not change fusion, stage partitioning, fixed reduction schedules, shape
-specialization, numerical policy, or `Baseline` and `Default` behavior.
-[Schedule search](performance.md#schedule-search) is the general tool: it runs
-before compilation, searches the loop transformations of matmuls and
-reductions a move at a time, tiles of 1 to 8 lanes among them, as well as
-scatters and row groups, and keeps its selections on disk.
-
-`kernel.tuning()` returns `CudaTuneInfo`. Its state is decided at compile time
-and, while `Pending`, by the first admitted run:
-
-```mermaid
-stateDiagram-v2
-    direction LR
-    [*] --> Disabled: tuning off
-    [*] --> Skipped: ineligible or over an admission bound
-    [*] --> CacheHit: compatible cached decision
-    [*] --> Pending: cache miss
-    [*] --> Fallback: cached selection failed
-    Pending --> Measured: both candidates validated and timed
-    Pending --> Fallback: could not finish safely
-```
-
-| State | Meaning |
-|---|---|
-| `Disabled` | Tuning was not enabled. No cache lookup or trials. |
-| `Pending` | Cache miss; the requested fallback is compiled. The first admitted run may compare candidates. Rejected arguments leave it pending. |
-| `Skipped` | Not eligible, or over an optional admission bound. Ordinary execution works. |
-| `Measured` | Both candidates passed validation and were measured within budget. Either may win. |
-| `CacheHit` | A compatible cached decision selected the module, with no new trials. |
-| `Fallback` | The attempt could not finish safely, for example budget exhaustion, a busy device, a recoverable candidate failure or a validation mismatch. The requested schedule stays. |
-
-A finished attempt is final for that kernel; later calls do not retry.
-
-### Budget and commit
-
-`CudaTuneOptions::budget` defaults to 250 ms and accepts 0 to 5000.
-
-- It covers optional first-run work only: not idle time after compile, mandatory
-  input admission and upload, or the final requested execution.
-- It is cooperative, not a hard timeout. A synchronous compile, allocation or GPU
-  operation can finish late; the runtime then stops optional work, cleans up and
-  uses the fallback.
-- A zero budget allows a valid cache hit but no new comparison.
-
-The commit point is a no-throw swap to the selected executable. Before it, trial
-buffers and the losing module are released and the budget and context health are
-checked; expiring before the swap keeps the fallback. After it, retiring the old
-module is mandatory cleanup outside the budget. `elapsed_ms` stops at the commit
-point. A decision is cached only after retirement and health checks succeed.
-
-### Measurement and selection
-
-The tiled candidate keeps the [blocks](performance.md#blocks-and-shared-tiles)
-a stage of the requested plan has, whatever their size, and uses tile16,
-`shared_tile(stage, 1)`, for every other eligible stage. Eligibility follows
-explicit tile legality, not the automatic thresholds: rank >= 2 operands,
-positive K and a nonempty output of at least 2 rows and 2 columns, small,
-batched and broadcast matmuls included. Vector, zero-K, empty, one-row and
-one-column matmuls stay as requested. A requested plan that already mixes
-both candidates stays an unmeasured fallback.
-
-Both candidates must pass the bitwise checks under
-[tuning guarantees](#tuning-guarantees) before timing. One untimed warmup
-runs scalar, then the tiled candidate. Three timed rounds alternate tiled and
-scalar, scalar and tiled, then tiled and scalar. GPU events cover all selected
-stages as one resident execution, excluding allocation, copies and comparisons.
-The tiled candidate wins only if its median is at least 1% below scalar's; ties and smaller
-gains, and a zero scalar median, select scalar.
-
-`CudaTuneInfo` reports the state, the sample medians and counts, extra
-candidate compiles, validation runs, active elapsed time, the over-budget flag
-and the reason. A failed or incomplete attempt discards its measurements and
-caches nothing. `CudaTimings::nvrtc_ms` and `module_load_ms` describe the
-first ordinary compile and load, and the per-run timings describe only the
-final requested execution. A wall timer around the first call also counts
-tuning, so it can far exceed the sum of those timings.
-
-### Decision cache
-
-The cache is process-local and contains decisions, not graphs, input owners,
-values, source, PTX, modules, contexts or device buffers. It retains at most 64
-decisions within 1 MiB of accounted storage, with LRU eviction. In-flight key
-reservations also count toward the storage bound and are limited to 64. A full
-canonical key is at most 64 KiB. Hashes only choose a bucket; complete byte
-comparison decides identity, including under hash collisions.
-
-Identity includes ordered graph operations and edges, shapes/dtypes, each
-buffer's storage type, exact constant bits, normalized reductions, distinct input identities and multiplicity,
-logical buffers, stage partition/fusion, fixed schedules and complete original
-fallback schedules. It also includes the compute target, device limits and
-UUID, and the exact NVRTC options. The build, NVRTC library and driver cannot
-change while the process runs, so they are not part of it. `reuse_scratch` is part of the key because it changes the measured
-allocation configuration. Verification with tuning enabled does not itself enable
-scratch sharing when that flag is false.
-
-Input values, Tensor/IOp pointers, source text, kernel/entry names and host/device
-addresses are not keys. Budget, `reuse_device_buffers`, replacement ownership and
-context handles are not keys either. A fresh equivalent graph with other values,
-a different kernel name and a new context on the same compatible device can use
-a retained decision. Changing constants embedded in the graph is different from
-changing ARRAY values and does change identity.
-
-Cache lookup occurs at compile time. A hit regenerates and checks the selected
-plan and launches, then performs the ordinary selected-module NVRTC compile/load.
-It avoids extra candidate compiles, validation, warmups and samples. Its
-`measurements` vector is empty because that object did not measure candidates.
-A cache hit is not a compiled-module cache or a free compile.
-
-A miss acquires no lease until the first admitted execution. At most one tuning
-session per device UUID may hold a nonblocking lease, even across different
-context owners. A busy device, duplicate in-flight key or newly published decision
-causes that already-Pending object to use fallback without waiting or retrying.
-A future compile can hit the new decision. Failed, incomplete, mismatching or
-over-budget comparisons never publish. Retention is bounded, so even a measured
-result does not promise a later hit.
-
-### Bounds
-
-| Resource | Maximum |
-|---|---:|
-| Measured candidates | 2 |
-| Extra candidate NVRTC compiles | 2 |
-| Live modules, including fallback | 3 |
-| Warmups plus timed runs | 1 + 3 per candidate, 8 total |
-| Validation executions | 4 |
-| Total trial executions, excluding final requested call | 12 |
-| Launches per candidate | 64 |
-| Candidate source, bounded while emitting | 2 MiB |
-| Canonical semantic key | 64 KiB |
-| Tune-only device workspace, including guards/private inputs/outputs/scratch | 64 MiB |
-| Tune-only host staging | 64 MiB |
-| Cache decisions / accounted storage | 64 / 1 MiB |
-| Cooperative active-work budget | 0 through 5000 ms, default 250 ms |
-
-Ordinary compilation and execution can still handle a valid kernel that exceeds
-optional admission bounds. A valid manual source modification or missing plan
-remains on the supported ordinary path; it does not authorize candidate tuning.
-Malformed metadata remains an error. No trial workspace is retained after an
-attempt. Successful selection replaces executable metadata and scratch planning
-together.
-
-### Example
-
-This standalone program tunes one irregular matmul plus bias and checks it against
-a strict host reference. Compile it with `/fp:strict` on MSVC or
-`-fno-fast-math -ffp-contract=off` on GCC/Clang:
-
-```cpp
-#include "intellect.hpp"
-#include <bit>
-#include <chrono>
-#include <cmath>
-#include <cstdint>
-#include <iostream>
-#include <memory>
-#include <stdexcept>
-#include <vector>
-
-int main() {
-    auto available = CudaJitKernel::availability();
-    if (!available.available) {
-        std::cout << available.reason << '\n';
-        return 77;
-    }
-    constexpr int m = 33, k = 65, n = 49;
-    std::vector<float> av(m * k), bv(k * n), bias(n);
-    for (size_t i = 0; i < av.size(); ++i) av[i] = (int(i % 17) - 8) / 16.0f;
-    for (size_t i = 0; i < bv.size(); ++i) bv[i] = (int(i % 13) - 6) / 8.0f;
-    for (int i = 0; i < n; ++i) bias[i] = (i % 7 - 3) / 4.0f;
-    auto a = std::make_shared<Tensor>(std::vector<int>{m, k}, av);
-    auto b = std::make_shared<Tensor>(std::vector<int>{k, n}, bv);
-    auto offset = std::make_shared<Tensor>(std::vector<int>{n}, bias);
-    GenerateOptions generation{Backend::CUDA};
-    generation.schedule = ScheduleMode::Default;
-    CudaJitOptions options;
-    options.tune.enabled = true;
-    options.tune.budget = std::chrono::milliseconds{5000};
-    auto kernel = CudaJitKernel::compile(matmul(a, b) + offset, generation, options);
-    auto result = kernel.run();
-    for (int row = 0; row < m; ++row)
-        for (int col = 0; col < n; ++col) {
-            float acc = 0.0f;
-            for (int inner = 0; inner < k; ++inner) {
-                float product = av[row * k + inner] * bv[inner * n + col];
-                acc = acc + product;
-            }
-            float expected = acc + bias[col];
-            float actual = result.at(row * n + col);
-            if (!(std::isnan(actual) && std::isnan(expected)) &&
-                std::bit_cast<uint32_t>(actual) != std::bit_cast<uint32_t>(expected))
-                throw std::runtime_error("strict reference mismatch");
-        }
-    const auto &selected = kernel.generated(); // Fetch after the first run.
-    const auto &scratch = kernel.scratch_info();
-    const auto &info = kernel.tuning();
-    std::cout << pretty_print_plan(selected.plan)
-              << "scratch bytes=" << scratch.physical_bytes
-              << " extra compiles=" << info.extra_compiles
-              << " validation runs=" << info.validation_runs
-              << " optional ms to commit=" << info.elapsed_ms << '\n';
-}
-```
-
-The budget of 5000 ms gives a first comparison time to finish; it does not change
-the API default.
-
-The fuller
-[cuda_tuning example](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/cuda_tuning.cpp)
-prints the state and reason before and after execution, the selected plan,
-compile and validation counts, sample medians, time to commit and whether the
-budget overran, plus ordinary compile and whole-call timings. It checks a 65x129
-by 129x81 matmul plus bias (including NaNs) against an ascending-K float32
-reference, changes borrowed inputs between calls, then compiles an equivalent
-graph to show `CacheHit` when the first decision was kept. It reports fallback
-honestly and requires neither a winner nor a cache hit.
-
-```sh
-intellect examples/basics/cuda_tuning.cpp --require
-```
-
-The only option is `--require`. It exits after four checked calls and returns 77 when
-CUDA is unavailable (1 with `--require`) and 2 for invalid arguments. CTest runs it
-with the same required-or-skip policy as the other CUDA examples, and with the
-GPU to itself because tuning measures kernel time. It is a diagnostic, not a
-benchmark or latency guarantee.
-
-### Tuning guarantees
-
-- **Fetch metadata after the first run.** It can replace the executable,
-  invalidating references from `generated()` and `scratch_info()`, including
-  strings, plans and launches. Later graph mutation cannot change the selection.
-  Without tuning, metadata behaves as before.
-- **Trials are isolated.** They use private guarded input copies and separate
-  reference and candidate outputs and scratch, never the caller's output. Sharing,
-  when requested, is validated separately if it changes the allocation mapping.
-- **Validation is bitwise.** Outputs must have identical non-NaN bits; any NaN
-  matches any NaN. Inputs must be preserved down to NaN payload bits. Only
-  validated configurations are timed.
-- **The final call is ordinary.** It uploads current host inputs, or uses the
-  resident buffers supplied. Tuning caches no input values and does not reset
-  host replacements.
-- **Failures.** Recoverable failures fall back only after cleanup and a healthy
-  context check. If cleanup fails, the call reports the error and later tuning on
-  that context falls back until the resources are released. Fatal errors
-  propagate and poison every owner of the context. Trials do not invalidate a
-  ready resident output.
 
 ## Stages and numerical behavior
 
@@ -949,7 +701,11 @@ terms, with u = 2^-24. That is
 small against the terms' magnitudes but can be many ulps of the result when
 terms cancel or n is large; see the
 [mode contract](performance.md#graph-optimization-versus-schedules). Use
-`Baseline` where the sequential order's bits matter.
+`Baseline` where the sequential order's bits matter. To find a faster plan
+than a mode's on the GPU at hand, run the
+[schedule search](performance.md#schedule-search): `search_schedule` for one
+kernel, or [`BEAM=N`](performance.md#searching-every-compile) to search every
+compile.
 
 ### Explicit reduction plans
 
@@ -1005,9 +761,7 @@ A run uploads the input's bytes. Such a tensor is immutable and its
 storage type, not a float span, and `run_device` refuses the kernel. In a
 program, such as a `jit()` function's, the input's value takes its bytes, 2 an
 element for f16 and bf16; a float32 download of it is refused, and a function that returns it
-gets a copy stage that widens it. The [tuning](#optional-autotuning) key
-records each buffer's storage type, so a decision for float32 inputs never
-answers a kernel of narrow ones. The
+gets a copy stage that widens it. The
 [schedule search](performance.md#schedule-search) runs such a kernel's plans on
 its host inputs.
 

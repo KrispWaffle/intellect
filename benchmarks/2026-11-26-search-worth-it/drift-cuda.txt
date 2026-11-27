@@ -1,0 +1,24 @@
+cuda default: step 1 loss 3.15086, host reference 3.15086, relative error 4.5961e-08
+cuda default: step 10 loss 2.55492
+cuda default: step 100 loss 1.38358
+cuda default: step 500 loss 0.967231
+cuda default: step 1000 loss 0.761892
+cuda default: step 2000 loss 0.330922
+cuda default: mean loss over the windows 0.420673
+cuda baseline: step 1 loss 3.15086, host reference 3.15086, relative error 1.21629e-07
+cuda baseline: step 10 loss 2.55492
+cuda baseline: step 100 loss 1.38358
+cuda baseline: step 500 loss 0.967231
+cuda baseline: step 1000 loss 0.76449
+cuda baseline: step 2000 loss 0.348955
+cuda baseline: mean loss over the windows 0.423504
+cuda search: step 1 loss 3.15086, host reference 3.15086, relative error 4.5961e-08
+cuda search: step 10 loss 2.55492
+cuda search: step 100 loss 1.38358
+cuda search: step 500 loss 0.967231
+cuda search: step 1000 loss 0.766589
+cuda search: step 2000 loss 0.307425
+cuda search: mean loss over the windows 0.374193
+cuda-default against cuda-search: 934 of 27284 parameters differ after the first step, the largest by 4.16314e-05 of the largest parameter (698.459 float32 ulps of it)
+cuda-default against cuda-baseline: 1285 of 27284 parameters differ after the first step, the largest by 7.50497e-05 of the largest parameter (1259.12 float32 ulps of it)
+cuda-baseline against cuda-search: 1304 of 27284 parameters differ after the first step, the largest by 4.17972e-05 of the largest parameter (701.24 float32 ulps of it)

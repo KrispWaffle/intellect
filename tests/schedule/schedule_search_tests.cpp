@@ -1,4 +1,5 @@
 #include "support/check.hpp"
+#include "support/slow_nvrtc_kernel.hpp"
 #include "support/cuda_ops.hpp"
 #include "support/cuda_poison.hpp"
 #include "support/schedule_cases.hpp"
@@ -8,6 +9,7 @@
 #include "compiler/moves.hpp"
 #include "runtime/module_cache.hpp"
 #include "runtime/schedule_search_internal.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -772,10 +774,6 @@ void rejected_options() {
   graph.graph = GraphCompileOptions{};
   rejects_exactly<std::invalid_argument>([&] { search_schedule(kernel, graph, search); }, "graph options",
                                          "schedule search: options.graph");
-  CompileOptions tune;
-  tune.cuda.tune.enabled = true;
-  rejects_exactly<std::invalid_argument>([&] { search_schedule(kernel, tune, search); }, "CUDA tuning",
-                                         "schedule search: options.cuda.tune.enabled");
   const auto none = search_schedule(kernel, {}, search);
   check(!none.complete && !none.cache_hit && none.measured == 0 && none.kernel.source == kernel.source,
         "a zero budget returns the requested kernel");
@@ -1672,6 +1670,38 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   set_cpu_threads(0);
 }
 
+void cuda_compile_timeout() {
+  HostRandom rng(20261126);
+  const auto kernel = generate(matmul(random(rng, {64, 64}), random(rng, {64, 64})),
+                               options(Backend::CUDA, ScheduleMode::Baseline));
+  const size_t stage = stage_of(kernel.plan, Op::MATMUL);
+  KernelPlan candidate = kernel.plan;
+  candidate.stages[stage].schedule = schedule_moves(kernel.plan, stage, Backend::CUDA).at(0);
+  Bench bench(kernel, {}, [] { return false; }, std::chrono::milliseconds(200));
+  std::cout << "CUDA compile_timeout: "
+            << (cuda_detail::nvrtc_stops_compiles()
+                    ? "NVRTC can stop a compile; checking that a slow trial is rejected for it"
+                    : "NVRTC cannot stop a compile; checking that the search sets no timeout")
+            << '\n';
+  if (!cuda_detail::nvrtc_stops_compiles()) {
+    const auto times = bench.measure({kernel.plan, candidate});
+    check(times.size() == 2 && times[0] && times[1] && bench.rejected() == 0,
+          "CUDA: without NVRTC's flow callback the search sets no compile timeout");
+    return;
+  }
+  const auto render = bench.render;
+  bench.render = [&, render](KernelPlan plan) {
+    auto rendered = render(std::move(plan));
+    rendered.source += kernel_nvrtc_compiles_for_minutes();
+    return rendered;
+  };
+  const auto times = bench.measure({kernel.plan, candidate});
+  const auto &rejected = bench.trial(candidate).rejected;
+  check(times.size() == 2 && times[0] && !times[1] && bench.measured() == 1 && bench.rejected() == 1 &&
+            rejected.find("compile_timeout") != std::string::npos,
+        "CUDA: a trial NVRTC stops at the search's compile_timeout is rejected for it: " + rejected);
+}
+
 template <class Run>
 void cuda_sum_search(const fs::path &cache, Run run) {
   HostRandom rng(20261115);
@@ -1769,6 +1799,7 @@ int cuda(bool required, const fs::path &work_root) {
   reordering_bench(Backend::CUDA, {}, "CUDA", run);
   cuda_sum_search(work_root / "sum-order-cache", run);
   cuda_op_search(work_root / "cuda-op-cache", run);
+  cuda_compile_timeout();
   return 0;
 }
 }

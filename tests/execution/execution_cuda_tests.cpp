@@ -88,7 +88,6 @@ static void defaults(bool reuse) {
     check(k.device() == Device::cuda(0) && k.backend() == Backend::CUDA, "CUDA expression selection");
     same_generated(k.generated(), expected, "CUDA default generation");
     check(&k.generated() == &k.cuda().generated(), "generated() forwards to the executor");
-    check(k.cuda().tuning().state == CudaTuneState::Disabled, "tuning disabled by default");
     check(k.cuda().context().device() == 0, "executor context ordinal");
     equal_bits(k.run(), {3, 4, 5}, "CUDA default run");
   }
@@ -215,14 +214,10 @@ static void artifacts(bool reuse) {
   auto at = altered.source.find("__fadd_rn");
   check(at != std::string::npos, "altered source anchor");
   altered.source.replace(at, std::string("__fadd_rn").size(), "__fsub_rn");
-  for (bool tune : {false, true}) {
-    auto o = on_gpu(reuse); o.cuda.tune.enabled = tune;
-    auto k = Kernel::compile(altered, o);
+  {
+    auto k = Kernel::compile(altered, on_gpu(reuse));
     check(k.generated().source == altered.source, "altered source preserved");
-    check(k.cuda().tuning().state == (tune ? CudaTuneState::Skipped : CudaTuneState::Disabled),
-          "altered source tuning state");
     equal_bits(k.run(), {-1, 0, 1}, "altered source result");
-    check(k.generated().source == altered.source, "altered source still selected after run");
   }
   auto bad = g; bad.source = "invalid CUDA source !!!";
   auto message = rejects_exactly<std::runtime_error>([&] { Kernel::compile(bad, on_gpu(reuse)); }, "malformed CUDA source", "cuda jit:");
@@ -277,11 +272,6 @@ static void invalid() {
     CompileOptions o{Device::cuda(0)}; o.cuda.context = context; mutate(o);
     config([&] { Kernel::compile(graph, o); }, std::string("CUDA with native.") + field);
     config([&] { Kernel::compile(g, o); }, std::string("CUDA artifact with native.") + field);
-  }
-  for (auto budget : {-1ms, 5001ms}) for (bool enabled : {false, true}) {
-    CompileOptions o{Device::cuda(0)}; o.cuda.tune.enabled = enabled; o.cuda.tune.budget = budget;
-    rejects_exactly<std::invalid_argument>([&] { Kernel::compile(g, o); }, "tuning budget validation", "cuda jit:");
-    no_runtime_work(probe, "tuning budget validation"); caller.preserved("tuning budget validation");
   }
   rejects_exactly<std::invalid_argument>([&] { Kernel::compile(graph, Device::cuda(count)); }, "unavailable ordinal", "cuda jit:");
   rejects_exactly<std::invalid_argument>([&] { Kernel::compile(g, Device::cuda(count)); }, "unavailable artifact ordinal", "cuda jit:");
@@ -395,36 +385,6 @@ static void resident() {
   caller.preserved("advanced controls");
 }
 
-static void tuning() {
-  HostRandom rng(20261020);
-  auto lhs = host_random(rng, {3, 17}), rhs = host_random(rng, {17, 5});
-  auto l = std::make_shared<Tensor>(lhs.shape, lhs.values), r = std::make_shared<Tensor>(rhs.shape, rhs.values);
-  auto graph = matmul(l, r) + tensor(0.375f);
-  auto expected = host_binary('+', host_matmul(lhs, rhs), host_scalar(0.375f)).values;
-  auto artifact = generate(graph, cuda_options(false, ScheduleMode::Default));
-  {
-    auto off = Kernel::compile(artifact, Device::cuda(0));
-    check(off.cuda().tuning().state == CudaTuneState::Disabled, "tuning off");
-    equal_bits(off.run(), expected, "tuning off values");
-    check(off.generated().source == artifact.source, "tuning off keeps the artifact");
-  }
-  CompileOptions o{Device::cuda(0)};
-  auto &g = o.graph.emplace(); g.optimize = false; g.schedule = ScheduleMode::Default;
-  o.cuda.tune.enabled = true; o.cuda.tune.budget = 5000ms;
-  auto k = Kernel::compile(graph, o);
-  check(k.cuda().tuning().state == CudaTuneState::Pending, "eligible tuning pending: " + k.cuda().tuning().reason);
-  equal_bits(k.run(), expected, "tuned first run");
-  check(k.cuda().tuning().state == CudaTuneState::Measured, "tuning measured: " + k.cuda().tuning().reason);
-  check(&k.generated() == &k.cuda().generated(), "selected metadata refreshed through generated()");
-  equal_bits(k.run(), expected, "tuned repeat");
-  CompileOptions hit_options{Device::cuda(0)}; hit_options.cuda.tune = o.cuda.tune;
-  auto hit = Kernel::compile(artifact, hit_options);
-  check(hit.cuda().tuning().state == CudaTuneState::CacheHit, "cache hit through the wrapper: " + hit.cuda().tuning().reason);
-  check(&hit.generated() == &hit.cuda().generated() && hit.generated().launches.size() == k.generated().launches.size(),
-        "cache hit selected metadata");
-  equal_bits(hit.run(), expected, "cache hit values");
-}
-
 static std::shared_ptr<Tensor> ramp(std::vector<int> shape, float scale) {
   std::vector<float> v(static_cast<size_t>(checked_numel(shape)));
   for (size_t i = 0; i < v.size(); ++i) v[i] = scale * static_cast<float>(static_cast<int>(i % 7) - 3);
@@ -498,14 +458,12 @@ static void graphs() {
   CompileOptions t{Device::cuda(0)};
   auto &tg = t.graph.emplace(); tg.optimize = false; tg.schedule = ScheduleMode::Default;
   auto plain = Kernel::compile(mm, t).run();
-  t.cuda.tune.enabled = true; t.cuda.tune.budget = 5000ms; t.cuda.graphs = true;
-  auto tuned = Kernel::compile(mm, t);
-  equal_bits(tuned.run(), plain, "tuned graph first run");
-  equal_bits(tuned.run(), plain, "tuned graph replay");
-  auto state = tuned.cuda().tuning().state;
-  check(state == CudaTuneState::Measured || state == CudaTuneState::CacheHit, "tuning still selects: " +
-        tuned.cuda().tuning().reason);
-  check(tuned.cuda().graphs().captures == 1 && tuned.cuda().graphs().replays == 2, "selected program replays");
+  t.cuda.graphs = true;
+  auto scheduled = Kernel::compile(mm, t);
+  equal_bits(scheduled.run(), plain, "scheduled graph first run");
+  equal_bits(scheduled.run(), plain, "scheduled graph replay");
+  check(scheduled.cuda().graphs().captures == 1 && scheduled.cuda().graphs().replays == 2,
+        "a scheduled matmul replays its graph");
 }
 
 static void stage_timing() {
@@ -860,7 +818,6 @@ int main(int argc, char **argv) {
       artifacts(reuse);
     }
     resident();
-    tuning();
     graphs();
     stage_timing();
     function_graphs();

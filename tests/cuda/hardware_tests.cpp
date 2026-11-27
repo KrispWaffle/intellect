@@ -1,12 +1,15 @@
 #include "support/check.hpp"
+#include "support/slow_nvrtc_kernel.hpp"
 #include "support/equal_bits.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/cuda_division_cases.hpp"
 #include "backends/cuda/jit.hpp"
+#include "runtime/execution.hpp"
 #include "support/schedule_cases.hpp"
 #include "support/strict_sums.hpp"
 #include "support/cuda_contexts.hpp"
 #include "backends/cuda/runtime_test.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <bit>
@@ -1920,6 +1923,32 @@ static void tiled_metadata() {
     rejects([&] { CudaJitKernel::compile(bad, shared_options(true)); }, name);
   }
 }
+static void compile_timeout() {
+  const auto generated=generate(tensor({3},{1,2,3})+tensor(2.0f),{genType::CUDA});
+  std::cout<<"compile_timeout: "<<(cuda_detail::nvrtc_stops_compiles()
+      ? "NVRTC can stop a compile; checking that it stops a slow one"
+      : "NVRTC cannot stop a compile; checking that a timeout is refused")<<'\n';
+  if(!cuda_detail::nvrtc_stops_compiles()) {
+    CudaJitOptions options; options.compile_timeout=std::chrono::seconds(60);
+    rejects<std::invalid_argument>([&]{CudaJitKernel::compile(generated,options);},
+                                   "a compile_timeout NVRTC cannot keep");
+    return;
+  }
+  auto heavy=generated; heavy.source+=kernel_nvrtc_compiles_for_minutes();
+  CudaJitOptions options; options.compile_timeout=std::chrono::milliseconds(200);
+  const auto start=std::chrono::steady_clock::now();
+  const auto message=rejects<std::runtime_error>([&]{CudaJitKernel::compile(heavy,options);},"a compile past its timeout");
+  const double seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
+  check(message.find("compile_timeout")!=std::string::npos,"the error names compile_timeout: "+message);
+  check(seconds<60,"NVRTC stops near the timeout, not at the end of the compile: "+std::to_string(seconds)+" s");
+  options.compile_timeout=std::chrono::seconds(60);
+  equal_bits(CudaJitKernel::compile(generated,options).run(),{3,4,5},"a compile within its timeout");
+  options.compile_timeout=std::chrono::milliseconds(0);
+  rejects<std::invalid_argument>([&]{CudaJitKernel::compile(generated,options);},"a zero compile_timeout");
+  CompileOptions cpu{Device::cpu()}; cpu.cuda.compile_timeout=std::chrono::seconds(1);
+  rejects<std::invalid_argument>([&]{Kernel::compile(tensor({3},{1,2,3})+tensor(2.0f),cpu);},
+                                 "a CUDA compile_timeout on the CPU");
+}
 int main(int argc,char **argv) {
   static_assert(!std::is_copy_constructible_v<CudaJitKernel>);
   static_assert(std::is_nothrow_move_constructible_v<CudaJitKernel>);
@@ -1951,6 +1980,7 @@ int main(int argc,char **argv) {
     check(probed.available,"a driver older than NVRTC that loads its PTX stays available: "+probed.reason);
     cuda_detail::test::poison_device_memory(true);
     if (!schedule_only) for(bool reuse:{false,true}) contexts(reuse);
+    if (!schedule_only) compile_timeout();
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
     ConstantDivisionHardwareTests::run();
     size_t runs=0, reductions=0, trees=0, failures=0; auto cases=numeric_cases(); auto schedules=schedule_cases();

@@ -1219,6 +1219,28 @@ private:
   NativeModule module;
 };
 
+static ModuleSources join_stage_ir_per_cpu(const ModuleSources &stages) {
+  size_t total = 0;
+  for (const auto &stage : stages)
+    total += stage.text.size();
+  const size_t parts = std::min<size_t>(cpu_detail::available_cpus(), stages.size());
+  ModuleSources files;
+  std::unordered_set<std::string> declared;
+  size_t done = 0;
+  for (const auto &stage : stages) {
+    if (files.empty() || (files.size() < parts && done * parts >= total * files.size())) {
+      files.push_back({"program-" + std::to_string(files.size()) + ".ll", {}});
+      declared.clear();
+    }
+    std::istringstream lines(stage.text);
+    for (std::string line; std::getline(lines, line);)
+      if (!line.starts_with("declare ") || declared.insert(line).second)
+        files.back().text += line + '\n';
+    done += stage.text.size();
+  }
+  return files;
+}
+
 struct jit_detail::ProgramModule::Impl {
   std::optional<CompiledModule> module;
   std::vector<std::vector<LoadedStage>> stages;
@@ -1235,13 +1257,44 @@ jit_detail::ProgramModule::ProgramModule(
     reject("compile_memory_limit must be positive");
   if (kernels.empty())
     return;
+  const genType backend = kernels[0] ? kernels[0]->backend : genType::C;
   std::unordered_set<std::string> symbols;
   std::vector<std::vector<StageCall>> calls;
   for (const auto *kernel : kernels) {
-    if (!kernel || kernel->backend != genType::C || kernel->source.empty())
-      reject("program stages require nonempty C source");
+    if (!kernel || (kernel->backend != genType::C && kernel->backend != genType::LLVM) ||
+        kernel->backend != backend || kernel->source.empty())
+      reject("program stages require nonempty C source, or nonempty LLVM IR in every stage");
     insert_symbols(*kernel, symbols);
     calls.push_back(stage_calls(*kernel));
+  }
+  if (backend == genType::LLVM) {
+    ModuleSources sources;
+    std::string entries_text;
+    std::vector<std::string> entries;
+    StageNames stages;
+    for (size_t k = 0; k < kernels.size(); k++) {
+      const auto &kernel = *kernels[k];
+      const auto base = "intellect_program_" + std::to_string(k);
+      calls[k][0].callee = unique_symbol(base + "_kernel", symbols);
+      entries.push_back(unique_symbol(base + "_entry_0", symbols));
+      stages.emplace_back(calls[k][0].callee,
+                          "kernel " + std::to_string(k) + " ('" + kernel.kernel_name + "') in the LLVM program");
+      sources.push_back({base + ".ll", module_source(kernel, calls[k][0].callee)});
+      entries_text += entry_source(kernel, calls[k], {entries.back()});
+    }
+    const SourceFile entries_file{"entries.c", entries_text};
+    const Files files = [&, stage_ir = sources] {
+      auto grouped = join_stage_ir_per_cpu(stage_ir);
+      grouped.push_back(entries_file);
+      return grouped;
+    };
+    sources.push_back(entries_file);
+    impl->module.emplace(genType::LLVM, sources, files, options, "the LLVM program", stages);
+    for (size_t k = 0; k < kernels.size(); k++)
+      impl->stages.push_back({{impl->module->symbol(entries[k]), calls[k][0].iterations, calls[k][0].work}});
+    for (const auto *kernel : kernels)
+      impl->capture_ids.push_back(source_capture::compiled(*kernel));
+    return;
   }
   SplitC program;
   std::vector<std::vector<std::string>> entries;

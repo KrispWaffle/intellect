@@ -18,6 +18,15 @@ collapsed. -->
 
     ### Breaking changes
 
+    - The CUDA first-run matmul tuner is gone: `CudaTuneOptions`,
+      `CudaJitOptions::tune`, `CudaExecutionOptions::tune`,
+      `CudaJitKernel::tuning()` and the `CudaTune*` types are removed. On six
+      matmul+bias kernels under `Default` on an RTX 5070 its selection ran
+      within 0.7% of the `Default` kernel's time on five and 1.8% slower on the
+      sixth, because its tiled candidate is the tile `Default` already plans,
+      and its first call took 29 to 65 ms. Programs refuse it. Use the [schedule search](performance.md#schedule-search) instead:
+      `search_schedule` for one kernel, or `BEAM=N` or `set_compile_search`
+      to search every compile.
     - `CudaOpGradient` is now `CustomGradient`, the rule type that
       `custom_gradient()` takes. ([#318](https://github.com/KrispWaffle/intellect/pull/318))
     - `storage_bytes(type)` is gone, since a u4 element is half a byte:
@@ -87,6 +96,11 @@ collapsed. -->
 
     ### Added
 
+    - `CudaJitOptions::compile_timeout` and `CompileOptions::cuda.compile_timeout`
+      stop an NVRTC compile that runs longer, and the schedule search gives each
+      CUDA trial its `compile_timeout`, 10 s by default, as it does C and LLVM
+      trials. Both need NVRTC 12.8 or later. NVRTC stops at its next check of the time, which can come seconds
+      late; the driver's compile of the PTX at module load stays unbounded.
     - **Inkling-2-Mini example:** `examples/inkling/inkling_chat.cpp` chats
       with Thinking Machines' 26B-parameter mixture of experts in the terminal,
       and `examples/inkling/chat/server.py` serves a chat page around it. The
@@ -268,6 +282,16 @@ collapsed. -->
       scatter can reach the walk. ([#280](https://github.com/KrispWaffle/intellect/pull/280))
 
     ### Performance
+
+    - With LLVM, a `jit()` function, an `Optimizer::compile` step and
+      `nn::compile_resident` run as one program, as they do with C, instead of a
+      kernel per output that recomputes what the outputs share. The example
+      transformer's Adam step compiles in 0.32 s instead of 21 s and runs in
+      0.165 ms instead of 1.87 ms on a Ryzen 7 7800X3D, and a first compile with
+      the search on takes 15 s instead of 91 s; the MNIST step compiles in
+      0.08 s instead of 0.5 s and runs in 1.8 ms instead of 4.7 ms. `kernels()` of
+      an LLVM function now throws `std::logic_error`, as it does for C, and LLVM
+      takes `resident` functions, resident training and in-place states.
 
     - Below its size threshold, a batched CUDA matmul with 32 or more output rows and
       columns whose right operand is a view, such as attention's per-head QK^T and PV

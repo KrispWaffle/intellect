@@ -195,17 +195,6 @@ static void training() {
   check(std::isfinite(moved[0]) && moved[0] != a0.values[0], "the steps moved the parameters and kept them finite");
 }
 
-static void tuning() {
-  HostRandom rng(13);
-  auto a = small(rng, {64, 64}), b = small(rng, {64, 64});
-  auto options = on_cuda();
-  options.cuda.tune.enabled = true;
-  const auto kernel = Kernel::compile(matmul(twice(a), b), options);
-  const auto want = run_poisoned(Kernel::compile(matmul(a * tensor(2.0f), b), on_cuda()), "untuned ordinary matmul");
-  equal_bits(run_poisoned(kernel, "tuning beside an operation"), want, "tuning beside an operation");
-  check(kernel.cuda().tuning().state == CudaTuneState::Skipped, "a kernel with a hand-written stage is not tuned");
-}
-
 static void compile_cache() {
   auto x = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8});
   const CudaOp doubled = elementwise("f", {"x"}, "__fmul_rn(x[i], 2.0f)", 8);
@@ -249,7 +238,6 @@ int main(int argc, char **argv) {
     program();
     gradient_values();
     training();
-    tuning();
     compile_cache();
     std::cout << "CUDA operations: " << checks << " checks passed\n";
     return 0;

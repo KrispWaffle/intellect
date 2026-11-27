@@ -55,7 +55,7 @@ developer's explicit instructions and preferences take precedence over them.
   the moves a schedule search may take from a schedule (`moves`),
   linearization, and source generation (`kernel`).
 - `src/render/`: C, LLVM IR, and assembly renderers; `src/backends/cuda/`:
-  CUDA rendering, runtime, device memory, and tuning; `src/backends/nerve/`:
+  CUDA rendering, runtime and device memory; `src/backends/nerve/`:
   the same CUDA source run through NVIDIA's kernel module without calling the
   CUDA driver library (`abi.hpp` is the module's interface); `src/backends/webgpu/`:
   WGSL rendering, the Dawn runtime, and browser export.

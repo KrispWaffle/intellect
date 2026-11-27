@@ -9,6 +9,7 @@
 #include "support/reference.hpp"
 #include "support/state_scatter_cases.hpp"
 #include <algorithm>
+#include <thread>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -40,9 +41,10 @@ struct Config {
   std::string cc;
 } config;
 
-FunctionOptions cpu() {
+FunctionOptions cpu(Backend backend = Backend::C) {
   FunctionOptions o;
   o.compile = Device::cpu();
+  o.compile.backend = backend;
   o.compile.native.compiler = config.cc;
   o.compile.native.work_root = config.root;
   return o;
@@ -298,9 +300,6 @@ void rejected() {
 
 void cuda_construction() {
   auto identity = [](const TensorList &in) { return in; };
-  FunctionOptions tuned{Device::cuda(0)};
-  tuned.compile.cuda.tune.enabled = true;
-  invalid([&] { jit(identity, tuned); }, "CUDA function tuning");
   FunctionOptions copies{Device::cuda(0)};
   copies.compile.cuda.reuse_device_buffers = false;
   invalid([&] { jit(identity, copies); }, "CUDA function without persistent buffers");
@@ -346,19 +345,19 @@ void equal_outputs(const TensorList &actual, const std::vector<std::vector<float
 
 HostTensor host(const std::shared_ptr<Tensor> &t) { return {t->shape, values(t)}; }
 
-void shared_subexpression() {
+void shared_subexpression(Backend backend) {
   auto w = tensor({3, 4}, {0.5f, -1, 2, 0.25f, 1.5f, 3, -0.5f, 1, -2, 0.75f, 1, -1.25f});
   auto b = tensor({4}, {0.1f, -0.2f, 0.3f, 1});
   Compiled compiled;
   auto f = jit([&](const TensorList &in) -> TensorList {
     auto y = matmul(in.at(0), w) + b;
     return {y, sum(y, {1}), y * y, y, in.at(0), w};
-  }, cpu());
+  }, cpu(backend));
   auto x = tensor({2, 3}, {1, 2, -3, 0.5f, -4, 6});
   TensorList outputs{zeros({2, 4}), zeros({2}), zeros({2, 4}), zeros({2, 4}), zeros({2, 3}), zeros({3, 4})};
   const auto x_owners = x.use_count();
   for (int call = 0; call < 3; ++call) {
-    const std::string name = "shared subexpression call " + std::to_string(call);
+    const std::string name = std::string(backend == Backend::C ? "C" : "LLVM") + " shared subexpression call " + std::to_string(call);
     x->values()[0] = static_cast<float>(call) - 1.5f;
     w->values()[1] = 0.5f * static_cast<float>(call);
     for (const auto &out : outputs)
@@ -378,6 +377,26 @@ void shared_subexpression() {
     readers += reads(kernel, b);
   check(readers == 1, "one stage reads b, so y runs once per call");
   check(x.use_count() == x_owners, "the plan does not retain its input");
+  rejects<std::logic_error>([&] { f.kernels({{2, 3}}); }, "a program has no per-output kernels");
+}
+
+void llvm_program_declares_tanhf_once_per_file() {
+  const int stages = 2 * int(std::max(1u, std::thread::hardware_concurrency())) + 1;
+  auto options = cpu(Backend::LLVM);
+  options.compile.native.compile_cache_directory.clear();
+  auto x = tensor({4}, {0.5f, -1.25f, 2, 0.125f});
+  auto build = [](const std::shared_ptr<Tensor> &in, int i) { return tanh(in * tensor(0.01f * float(i + 1))); };
+  auto f = jit([&](const TensorList &in) {
+    TensorList all;
+    for (int i = 0; i < stages; ++i) all.push_back(build(in.at(0), i));
+    return all;
+  }, options);
+  const auto results = f({x});
+  check(results.size() == size_t(stages), "LLVM program of two stages a CPU: every output");
+  const CompileOptions reference = cpu(Backend::LLVM).compile;
+  for (int i = 0; i < stages; ++i)
+    equal_bits(values(results[i]), Kernel::compile(build(x, i), reference).run(),
+               "LLVM program of two stages a CPU: output " + std::to_string(i) + " has its own kernel's bits");
 }
 
 void per_output_kernels() {
@@ -565,13 +584,13 @@ void write_back_rejected() {
   equal_bits(values(w), {1, 2}, "rejections keep w");
   equal_bits(values(other), {3, 4}, "rejections keep other");
   options.resident = true;
-  options.compile.backend = Backend::LLVM;
+  options.compile.backend = Backend::ASM;
   invalid([&] { jit(identity, options); }, "resident needs a program");
 }
 
-void resident_function() {
+void resident_function(Backend backend) {
   auto w = tensor({3}, {1, 2, 3}), x = tensor({3}, {2, -1, 0.5f});
-  auto options = cpu();
+  auto options = cpu(backend);
   options.write_back = {w};
   options.resident = true;
   auto step = jit([&](const TensorList &in) -> TensorList {
@@ -785,16 +804,20 @@ int main(int argc, char **argv) {
     into();
     rejected();
     cuda_construction();
-    shared_subexpression();
+    shared_subexpression(Backend::C);
+    shared_subexpression(Backend::LLVM);
+    llvm_program_declares_tanhf_once_per_file();
     per_output_kernels();
     program_failures();
     documented_write_back();
     write_back();
     write_back_values();
     write_back_rejected();
-    resident_function();
+    resident_function(Backend::C);
+    resident_function(Backend::LLVM);
     resident_captured();
     state_scatter::run_all(cpu(), true);
+    state_scatter::run_all(cpu(Backend::LLVM), true);
     auto copying = cpu();
     copying.in_place_states = false;
     state_scatter::run_all(copying, false);

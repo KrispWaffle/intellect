@@ -376,7 +376,6 @@ CompileOptions trial_options(CompileOptions &options, Backend backend) {
     options.cuda.context = CudaContext::create(options.device.value_or(Device::cuda(0)).ordinal());
   CompileOptions trial = options;
   trial.graph.reset();
-  trial.cuda.tune.enabled = false;
   return trial;
 }
 
@@ -616,7 +615,11 @@ struct Bench::Impl {
     Built built;
     try {
       CompileOptions capped = options;
-      if (!cuda && requested.backend != Backend::WGSL) {
+      if (cuda) {
+        if (cuda_detail::nvrtc_stops_compiles())
+          capped.cuda.compile_timeout =
+              std::min(capped.cuda.compile_timeout.value_or(compile_timeout), compile_timeout);
+      } else if (requested.backend != Backend::WGSL) {
         capped.native.compile_timeout = std::min(capped.native.compile_timeout, compile_timeout);
         capped.native.compile_memory_limit = memory_limit;
       }
@@ -845,8 +848,6 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
   validate(search);
   if (given.graph)
     reject("options.graph applies only when compiling an expression");
-  if (given.cuda.tune.enabled)
-    reject("options.cuda.tune.enabled would tune every plan again; leave it off");
   CompileOptions options = given;
   const Backend backend = requested.backend;
   const Device device = options.device.value_or(

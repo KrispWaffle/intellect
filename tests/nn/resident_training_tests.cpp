@@ -427,7 +427,7 @@ void unsupported() {
   rejects([&] { nn::compile_resident(derived, sum(p), options); }, "custom optimizer session");
   if (!cuda) {
     bad = options;
-    bad.backend = Backend::LLVM;
+    bad.backend = Backend::ASM;
     rejects([&] { nn::compile_resident(optimizer, sum(p), bad); }, "unsupported backend");
   }
 }

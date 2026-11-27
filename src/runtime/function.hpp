@@ -15,8 +15,8 @@ using TensorList = std::vector<std::shared_ptr<Tensor>>;
 struct FunctionOptions {
   // Compiles one program for all outputs with C on the CPU, on CUDA or Nerve,
   // or on WebGPU when resident, and a kernel per output otherwise. On CUDA, set
-  // compile.cuda.graphs to replay each program as a CUDA graph; tuning and
-  // reuse_device_buffers = false are rejected at construction.
+  // compile.cuda.graphs to replay each program as a CUDA graph;
+  // reuse_device_buffers = false is rejected at construction.
   CompileOptions compile;
   // Plans kept per function, one per input-shape signature. A new signature
   // past the limit evicts the least recently called plan. Must be nonzero.
@@ -107,7 +107,7 @@ public:
   size_t specializations() const;
   // Inspect the cached plan for float32 inputs of these shapes, or nullptr
   // when they have none. Inspection does not count as a call for eviction. kernels() lists an
-  // LLVM, ASM or WebGPU plan's kernels in output order, then one per write_back
+  // ASM or WebGPU plan's kernels in output order, then one per write_back
   // tensor, and throws std::logic_error for a program; the CUDA and Nerve
   // accessors throw std::logic_error for functions on another device. A returned pointer stays
   // valid while its plan is cached: calls that add plans keep it, and eviction

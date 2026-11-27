@@ -19,7 +19,9 @@ stopped.
 
 All of it was measured before #185 retuned `default_recipe`, so the
 `Default` plans these searches start from are those of 3ca1ea6; `Baseline`
-plans did not change.
+plans did not change. It also predates #272, #280, #291 and the clang-only
+JIT (#303); `benchmarks/2026-11-26-search-worth-it` measures the search on
+today's main.
 
 Ryzen 7 7800X3D, RTX 5070, Linux, Release builds with GCC 15.2.0 compiling
 the library and C kernels and clang compiling LLVM kernels. CPU rows run on

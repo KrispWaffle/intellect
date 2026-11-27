@@ -17,7 +17,8 @@ namespace {
 }
 
 bool program_backend(genType backend) {
-  return backend == genType::C || backend == genType::CUDA || backend == genType::WGSL;
+  return backend == genType::C || backend == genType::LLVM || backend == genType::CUDA ||
+         backend == genType::WGSL;
 }
 
 bool leaf(const IOp &node) {
@@ -129,7 +130,7 @@ std::string stage_summary(const StagePlan &stage) {
 ProgramPlan plan_program(const std::vector<std::shared_ptr<Tensor>> &outputs,
                          const GenerateOptions &options) {
   if (!program_backend(options.backend))
-    invalid("only C, CUDA and WGSL backends are supported");
+    invalid("only C, LLVM, CUDA and WGSL backends are supported");
   if (options.schedule != ScheduleMode::Baseline &&
       options.schedule != ScheduleMode::Default)
     invalid("unsupported schedule");
@@ -369,7 +370,7 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
   if (source >= plan.values.size())
     invalid("copy source is absent");
   if (!program_backend(options.backend))
-    invalid("copy requires a C, CUDA or WGSL backend");
+    invalid("copy requires a C, LLVM, CUDA or WGSL backend");
   if (options.schedule != ScheduleMode::Baseline &&
       options.schedule != ScheduleMode::Default)
     invalid("unsupported schedule");

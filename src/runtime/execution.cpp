@@ -91,16 +91,14 @@ static void check_options(Device device, const CompileOptions &options) {
       reject("options.cuda.reuse_device_buffers requires a CUDA device");
     if (cuda.reuse_scratch != defaults.reuse_scratch)
       reject("options.cuda.reuse_scratch requires a CUDA device");
-    if (cuda.tune.enabled != defaults.tune.enabled)
-      reject("options.cuda.tune.enabled requires a CUDA device");
-    if (cuda.tune.budget != defaults.tune.budget)
-      reject("options.cuda.tune.budget requires a CUDA device");
     if (cuda.graphs != defaults.graphs)
       reject("options.cuda.graphs requires a CUDA device");
     if (cuda.stage_timing != defaults.stage_timing)
       reject("options.cuda.stage_timing requires a CUDA device");
     if (cuda.compile_cache_directory != defaults.compile_cache_directory)
       reject("options.cuda.compile_cache_directory requires a CUDA device");
+    if (cuda.compile_timeout)
+      reject("options.cuda.compile_timeout requires a CUDA device");
   }
   if (device.kind() != Device::Kind::Nerve &&
       !options.nerve.compile_cache_directory.empty())
@@ -191,10 +189,10 @@ struct Kernel::Impl {
       cuda.context = options.cuda.context;
       cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
       cuda.reuse_scratch = options.cuda.reuse_scratch;
-      cuda.tune = options.cuda.tune;
       cuda.graphs = options.cuda.graphs;
       cuda.stage_timing = options.cuda.stage_timing;
       cuda.compile_cache_directory = options.cuda.compile_cache_directory;
+      cuda.compile_timeout = options.cuda.compile_timeout;
       impl = std::make_unique<Impl>(
           device, CudaJitKernel::compile(std::move(kernel), cuda));
     }
