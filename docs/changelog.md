@@ -269,6 +269,16 @@ collapsed. -->
 
     ### Performance
 
+    - WebGPU fuses masked attention: `softmax(matmul(q, k) * c + mask)` or `/ c`,
+      with a mask that broadcasts into the scores, runs as one stage that
+      stores no scores, and so does an attention over projections with a bias,
+      as GPT-2's and CLIP's are. On an RTX 5070, GPT-2's attention over 256
+      positions takes 47 µs instead of 93, CLIP's 22 instead of 43 and
+      SmolLM2-360M's over 512 recomputed positions 159 instead of 281; on an
+      RTX 3060 Ti 292 instead of 435, 104 instead of 154 and 740 instead of
+      1,393. A cached decode step's attention stays stored. SmolLM2's `--no-cache` graph masks
+      with a copy of the causal rows per grouped query so it fuses too. See
+      [attention](webgpu.md#attention).
     - A reduction reads the rows a gather picks straight from the table when it
       is the gather's only reader, as in `sum(gather(table, ids) * x, {2})`,
       instead of a stage storing the rows as float32 first. A mixture of

@@ -2732,10 +2732,56 @@ static void wgsl_attention_plans() {
   const auto scaled_q = plan(matmul(nn::softmax(matmul(q * tensor(2.0f), kt) * tensor(0.25f)), v), genType::WGSL);
   check(fused(scaled_q) == 1 && scaled_q.stages.size() == 2 && !stores(scaled_q, small),
         "a q that is no view is stored and the attention fuses");
+  {
+    const auto masked = plan(matmul(nn::softmax(scores + t({128, 128})), v), genType::WGSL);
+    const auto a = attentions(masked).at(0);
+    check(fused(masked) == 1 && !stores(masked, small) && a && a->mask && a->mask->shape == std::vector<int>{128, 128} &&
+              a->scale == 0.25f && !a->divides &&
+              masked.stages[0].reason == "masked attention with an online softmax over 128 keys",
+          "a masked attention fuses and reads its mask in place");
+    const auto divided = plan(matmul(nn::softmax(t({1, 2, 1, 128}) + matmul(q, kt) / tensor(8.0f)), v), genType::WGSL);
+    const auto d = attentions(divided).at(0);
+    check(fused(divided) == 1 && d && d->divides && d->scale == 8.0f && d->mask->shape == std::vector<int>{1, 2, 1, 128},
+          "a mask on the left of a product divided by a constant fuses");
+    auto computed = where(less(reshape(arange(128), {128, 1}), arange(128)), tensor(-1e9f), tensor(0.0f));
+    const auto stored_mask = plan(matmul(nn::softmax(scores + computed), v), genType::WGSL);
+    check(fused(stored_mask) == 1 && stored_mask.stages.size() == 2 && !stores(stored_mask, small) &&
+              stores(stored_mask, {128, 128}),
+          "a computed mask is stored and the attention fuses");
+    check(fused(plan(matmul(nn::softmax(scores + t({2, 1, 2, 128, 128})), v), genType::WGSL)) == 0,
+          "a mask that widens the scores keeps them stored");
+    auto x = t({1, 128, 32});
+    auto project = [&] { return split_heads(matmul(x, t({32, 32})) + t({32}), 2); };
+    const auto biased = plan(matmul(nn::softmax(matmul(project(), permute(project(), {0, 1, 3, 2})) * tensor(0.25f) +
+                                                t({128, 128})),
+                                    project()),
+                             genType::WGSL);
+    check(fused(biased) == 1 && biased.stages.size() == 4 && !stores(biased, small),
+          "an attention over projections with a bias reads them in place");
+    validate_plan(biased, genType::WGSL);
+    auto u = [](std::vector<int> shape) { return nn::uniform(std::move(shape), -1, 1); };
+    auto y = u({1, 128, 32});
+    auto p = matmul(y, u({32, 32}));
+    for (size_t i = 0; i + 1 < wgsl_max_stage_reads; ++i) p = p + u({32});
+    auto unbiased = [&] { return split_heads(matmul(y, u({32, 32})), 2); };
+    const auto capped =
+        plan(matmul(nn::softmax(matmul(split_heads(p, 2), permute(unbiased(), {0, 1, 3, 2})) * tensor(0.25f)),
+                    unbiased()) +
+                 reshape(split_heads(matmul(p, u({32, 32})), 2), {1, 2, 128, 16}),
+             genType::WGSL);
+    validate_plan(capped, genType::WGSL);
+    check(fused(capped) == 0, "an attention over a projection the read cap split keeps its scores");
+    const auto full = plan(matmul(nn::softmax(scores + t({1, 2, 128, 128}) * tensor(2.0f)), v), genType::WGSL);
+    check(fused(full) == 0 && stores(full, small), "a computed mask as large as the scores keeps them stored");
+  }
   const std::pair<std::string, TensorPtr> misses[] = {
       {"returned probabilities", out + sum(probs, {3}, true)},
       {"scores read elsewhere", out + sum(scores, {3}, true)},
-      {"a masked softmax", matmul(nn::softmax(scores + t({128, 128})), v)},
+      {"two products added", matmul(nn::softmax(scores + matmul(q, kt)), v)},
+      {"a constant divided by the product", matmul(nn::softmax(tensor(8.0f) / matmul(q, kt)), v)},
+      {"a vector dot divided by a constant", matmul(nn::softmax(matmul(t({128}), t({128})) /
+                                                       expand(tensor(8.0f), {1, 2, 128, 128})), v)},
+      {"a masked product scaled after the mask", matmul(nn::softmax((matmul(q, kt) + t({128, 128})) * tensor(0.25f)), v)},
       {"a softmax over queries", matmul(nn::softmax(scores, 2), v)},
       {"a log softmax", matmul(nn::log_softmax(scores), v)},
       {"a scale that is an input", matmul(nn::softmax(matmul(q, kt) * t({1})), v)},

@@ -757,12 +757,17 @@ struct AttentionOperand {
   std::string at(const std::string &index) const { return read_element(buffer, storage, index); }
 };
 
+size_t buffer_of(const KernelPlan &plan, const IOpPtr &source) {
+  size_t global = 0;
+  while (plan.buffer_specs.at(global).source != source)
+    global++;
+  return global;
+}
+
 AttentionOperand attention_operand(const KernelPlan &plan, const KernelInfo &info, const IOp &matmul, int side,
                                    const std::unordered_map<size_t, std::string> &names) {
   auto view = matmul_operand(plan.buffer_specs, matmul.src[side]);
-  size_t global = 0;
-  while (plan.buffer_specs.at(global).source != view.source)
-    global++;
+  const size_t global = buffer_of(plan, view.source);
   const std::int64_t matrix = static_cast<std::int64_t>(matmul.shape.end()[-2]) * matmul.shape.back();
   std::string offset;
   for (const MatmulTerm &t : matmul_terms(matmul, side, view.strides)) {
@@ -780,6 +785,34 @@ AttentionOperand attention_operand(const KernelPlan &plan, const KernelInfo &inf
   return {names.at(global), offset.empty() ? "0u" : offset, info.storage[global], std::move(view.strides)};
 }
 
+AttentionOperand mask_operand(const KernelPlan &plan, const KernelInfo &info, const Attention &a,
+                              const std::unordered_map<size_t, std::string> &names) {
+  auto view = matmul_operand(plan.buffer_specs, a.mask);
+  const size_t global = buffer_of(plan, view.source);
+  const auto &shape = a.product->shape;
+  std::vector<std::int64_t> strides(shape.size(), 0);
+  const size_t skipped = shape.size() - a.mask->shape.size();
+  for (size_t i = skipped; i < shape.size(); i++)
+    if (a.mask->shape[i - skipped] != 1)
+      strides[i] = view.strides[i - skipped];
+  std::string offset;
+  std::int64_t below = 1;
+  for (size_t i = shape.size() - 2; i-- > 0;) {
+    if (strides[i] && shape[i] != 1) {
+      std::string term = "lead";
+      if (below > 1)
+        term += " / " + std::to_string(below) + "u";
+      if (i > 0)
+        term += " % " + std::to_string(shape[i]) + "u";
+      if (strides[i] != 1)
+        term += " * " + std::to_string(strides[i]) + "u";
+      offset += (offset.empty() ? "" : " + ") + term;
+    }
+    below *= shape[i];
+  }
+  return {names.at(global), offset.empty() ? "0u" : offset, info.storage[global], strides};
+}
+
 void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Attention &a,
                      const KernelLaunch &launch, size_t index, std::ostringstream &out,
                      bool (&used)[HelperCount]) {
@@ -791,6 +824,7 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
   const auto q = attention_operand(plan, info, *a.product, 0, names),
              k = attention_operand(plan, info, *a.product, 1, names),
              v = attention_operand(plan, info, *a.value, 1, names);
+  const auto mask = a.mask ? std::optional(mask_operand(plan, info, a, names)) : std::nullopt;
   const int head = a.head(), width = a.value_head(), queries = a.queries(), count = a.keys();
   const int d4 = (head + 3) / 4, w4 = (width + 3) / 4;
   const std::uint32_t tile = attention_tile(a), tail = static_cast<std::uint32_t>(count) % tile;
@@ -799,6 +833,7 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
   auto times = [&](const std::string &x, std::int64_t n) { return n == 1 ? x : x + " * " + u(n); };
   auto f32 = [](float x) { return "f32_bits(" + hex(float_bits(x)) + ")"; };
   auto line = [&](int indent, const std::string &text) { out << std::string(2 * indent, ' ') << text << "\n"; };
+  auto last_key = [&](const std::string &key) { return "min(" + key + ", " + u(count - 1) + ")"; };
   out << "var<workgroup> " << keys << ": array<vec4<f32>, " << tile * d4 << ">;\n";
   out << "var<workgroup> " << values << ": array<vec4<f32>, " << tile * w4 << ">;\n";
   out << "@compute @workgroup_size(" << launch.block_x << ")\n"
@@ -822,6 +857,12 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
   }
   line(1, "let ka = " + k.offset + ";");
   line(1, "let va = " + v.offset + ";");
+  if (mask) {
+    std::string ma = mask->offset == "0u" ? "" : mask->offset;
+    if (mask->stride(2))
+      ma += (ma.empty() ? "" : " + ") + times("row", mask->stride(2));
+    line(1, "let ma = " + (ma.empty() ? std::string("0u") : ma) + ";");
+  }
   line(1, "let neg_inf = " + f32(-std::numeric_limits<float>::infinity()) + ";");
   line(1, "var m = neg_inf;");
   line(1, "var l = 0.0;");
@@ -836,8 +877,7 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
     const int indent = vec4s < widest ? 4 : 3;
     if (vec4s < widest)
       line(3, "if (e < " + u(tile * vec4s) + ") {");
-    line(indent, "let j = " + (tail ? "min(j0 + e / " + u(vec4s) + ", " + u(count - 1) + ")"
-                                     : "j0 + e / " + u(vec4s)) + ";");
+    line(indent, "let j = " + (tail ? last_key("j0 + e / " + u(vec4s)) : "j0 + e / " + u(vec4s)) + ";");
     line(indent, "let h = e % " + u(vec4s) + " * 4u;");
     line(indent, "let x = " + start + " + " + times("j", key_stride) + ";");
     std::string lanes;
@@ -866,8 +906,18 @@ void attention_stage(const KernelPlan &plan, const KernelInfo &info, const Atten
     std::string dots;
     for (int i = 0; i < d4; i++)
       dots += (i ? " + " : "") + std::string("dot(q") + std::to_string(i) + ", " + keys + "[" + u(t * d4 + i) + "])";
-    line(2, "let x" + std::to_string(t) + " = " +
-                 (a.scale == 1.0f ? dots : "(" + dots + ") * " + f32(a.scale)) + ";");
+    std::string score = a.scale == 1.0f && !a.divides ? dots
+                        : "(" + dots + (a.divides ? ") / " : ") * ") + f32(a.scale);
+    if (mask) {
+      const std::string key = tail && t >= tail ? last_key("j0 + " + u(t))
+                              : t               ? "j0 + " + u(t)
+                                                : "j0";
+      const std::int64_t stride = mask->stride(1);
+      score += " + " + mask->at(stride == 0   ? "ma"
+                                : stride == 1 ? "ma + " + key
+                                              : "ma + (" + key + ") * " + u(stride));
+    }
+    line(2, "let x" + std::to_string(t) + " = " + score + ";");
   }
   line(2, "var top = m;");
   for (std::uint32_t t = 0; t < tile; t++)

@@ -398,6 +398,19 @@ static void attention_sources() {
     check((source.find("if (j0 + ") != std::string::npos) == (c.keys % c.tile != 0),
           name + " guards the keys past the end only when the tile does not divide them");
   }
+  {
+    auto q = filled({12, 256, 64}), k = filled({12, 256, 64}), v = filled({12, 256, 64});
+    const auto mask = filled({256, 256});
+    const auto g = generate(matmul(nn::softmax(matmul(q, transpose(k)) / tensor(8.0f) + mask), v), {genType::WGSL});
+    check(g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::WgslAttention &&
+              g.launches[0].read_buffers.size() == 4,
+          "a masked attention is one stage that reads q, k, the mask and v");
+    check_bindings(g, "masked attention");
+    const std::string &source = g.launches[0].source;
+    check(count(source, "let ma = row * 256u;") == 1 && count(source, "[ma + j0 + 31u]") == 1 &&
+              count(source, ") / f32_bits(0x41000000u) + s0_") == 32,
+          "each score divides by 8 and adds the mask row's entry for its key");
+  }
 }
 
 static void constants() {
