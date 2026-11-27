@@ -1,4 +1,5 @@
 #include "support/check.hpp"
+#include "support/slow_nvrtc_kernel.hpp"
 #include "support/cuda_ops.hpp"
 #include "support/cuda_poison.hpp"
 #include "support/schedule_cases.hpp"
@@ -1669,11 +1670,6 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   set_cpu_threads(0);
 }
 
-// The search gives each CUDA trial's NVRTC compile its compile_timeout, as
-// hanging_compiles shows for C: a candidate whose source NVRTC needs minutes
-// for is rejected with NVRTC's timeout error, and the requested kernel,
-// compiled with the caller's options, is measured. Without NVRTC 12.8 the
-// search sets no timeout, and an ordinary candidate is measured.
 void cuda_compile_timeout() {
   HostRandom rng(20261126);
   const auto kernel = generate(matmul(random(rng, {64, 64}), random(rng, {64, 64})),
@@ -1688,15 +1684,10 @@ void cuda_compile_timeout() {
           "CUDA: without NVRTC's flow callback the search sets no compile timeout");
     return;
   }
-  std::string slow = "extern \"C\" __global__ void intellect_slow(float *out, const float *in) {\n  float a = in[threadIdx.x];\n";
-  for (int i = 0; i < 2000; ++i)
-    slow += "  a = a * " + std::to_string(1.0001 + i * 1e-7) + "f + in[(threadIdx.x + " + std::to_string(i) +
-            ") & 255] * sinf(a);\n";
-  slow += "  out[threadIdx.x] = a;\n}\n";
   const auto render = bench.render;
   bench.render = [&, render](KernelPlan plan) {
     auto rendered = render(std::move(plan));
-    rendered.source += slow;
+    rendered.source += kernel_nvrtc_compiles_for_minutes();
     return rendered;
   };
   const auto times = bench.measure({kernel.plan, candidate});

@@ -1,4 +1,5 @@
 #include "support/check.hpp"
+#include "support/slow_nvrtc_kernel.hpp"
 #include "support/equal_bits.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/cuda_division_cases.hpp"
@@ -1922,9 +1923,6 @@ static void tiled_metadata() {
     rejects([&] { CudaJitKernel::compile(bad, shared_options(true)); }, name);
   }
 }
-// NVRTC stops a compile past compile_timeout at its next check. The slow
-// source took more than 2 minutes to compile without a timeout with NVRTC
-// 12.8 on a Ryzen 7 7800X3D, and came back in 1.5 s with a 200 ms one.
 static void compile_timeout() {
   const auto generated=generate(tensor({3},{1,2,3})+tensor(2.0f),{genType::CUDA});
   if(!cuda_detail::nvrtc_stops_compiles()) {
@@ -1933,11 +1931,7 @@ static void compile_timeout() {
                                    "a compile_timeout NVRTC cannot keep");
     return;
   }
-  std::string slow="extern \"C\" __global__ void intellect_slow(float *out, const float *in) {\n  float a = in[threadIdx.x];\n";
-  for(int i=0;i<2000;++i)
-    slow+="  a = a * "+std::to_string(1.0001+i*1e-7)+"f + in[(threadIdx.x + "+std::to_string(i)+") & 255] * sinf(a);\n";
-  slow+="  out[threadIdx.x] = a;\n}\n";
-  auto heavy=generated; heavy.source+=slow;
+  auto heavy=generated; heavy.source+=kernel_nvrtc_compiles_for_minutes();
   CudaJitOptions options; options.compile_timeout=std::chrono::milliseconds(200);
   const auto start=std::chrono::steady_clock::now();
   const auto message=rejects<std::runtime_error>([&]{CudaJitKernel::compile(heavy,options);},"a compile past its timeout");
