@@ -3134,9 +3134,11 @@ for a first compile of 3 to 28 s instead of under 1 s, and decoding no faster.
 On an RTX 5070 it gains 0.3 to 2.2%, for a first compile of 19 s to 5 minutes
 instead of 0.4 to 9 s. A later run on the same machine takes every selection from the
 cache and adds 1 ms to 0.6 s to the compile on C (below). So turn it on for a
-CPU training program that will run for a long time or be started many times on
-one machine with the same shapes, such as a long training job or a sweep over
-its hyperparameters, and leave it off on CUDA and for anything you run a few
+CPU training program whose steps, over all its runs on one machine with the same
+shapes, save more than the first search costs and every later run's lookup
+adds: the C transformer step below saves about 0.06 ms a step, so it pays back
+its 26 s search after about half a million steps, and each later run's 42 to
+50 ms after about 750 more. Leave it off on CUDA and for anything you run a few
 times.
 
 Measured on the four models of [the benchmark suite](benchmarks.md#benchmark-suite)
@@ -3169,16 +3171,18 @@ SmolLM2's resident decode did not run on LLVM. The README has those rows.
 
 `BEAM=2 intellect examples/training/transformer.cpp`, the documented command,
 takes 44.5 to 45 s instead of 2.0 s on the CPU and 215 to 218 s instead of 5.5
-to 5.7 s on CUDA, and later runs take as long as with the switch off: 1.08 to
-1.15 s against 1.03 to 1.09 s, and 4.10 to 4.20 s against 4.05 to 4.18 s. Its
-steps are too few to win back any of that.
+to 5.7 s on CUDA, and later runs come close but were slower with the switch on
+in every pair: 1.08 to 1.15 s against 1.03 to 1.09 s, 48 to 59 ms more, and
+4.10 to 4.20 s against 4.05 to 4.18 s, 24 to 51 ms more. Its steps are too few
+to win back any of that.
 
-A first search on CUDA also waits for the driver, which compiles each trial's
-PTX to the GPU's code when the trial's module loads. Every trial is new code,
-so the driver's cache (`CUDA_CACHE_PATH`, `~/.nv/ComputeCache` by default) helps
-only trials it has compiled before. In a first search of the MNIST step, 314
-module loads took 3.7 s with that cache empty, and NVRTC 9.3 s, of a 19 s search;
-in a second search with the cache filled, 297 loads took 0.3 s. Run again with the driver's cache already
+A first search on CUDA also waits for the driver, which compiles a trial's PTX
+to the GPU's code when the trial's module loads and its cache
+(`CUDA_CACHE_PATH`, `~/.nv/ComputeCache` by default) does not hold that PTX. In
+a first search of the MNIST step, 314 module loads took 3.7 s with that cache
+empty, and NVRTC 9.3 s, of a 19 s search; a second search, with the cache filled
+by the first, made 297 loads, which took 0.3 s. The two searches need not load
+the same set of trials. Run again with the driver's cache already
 holding a first search's trials, a first search took 7 to 24% less time on the
 RTX 5070: 118 s instead of 139 to 152 s for the transformer step, 175 to 177 s
 instead of 217 to 230 s for GPT-2, 267 s instead of 313 s for SmolLM2. On the
@@ -3205,17 +3209,17 @@ and 0.56 to 0.58 s to GPT-2's 402 stages. For GPT-2, rendering the stages as
 kernels of their own takes about 120 ms and rendering the whole kernel about
 110 ms, timed apart (`later_run.cpp`).
 
-A searched program can end a training run at another loss, because the
-selections add sums in another order, as `Default` and `Baseline` do, and two
-searches can select differently among plans that each beat the requested one.
+A searched program can end a training run at another loss. The selections can
+add sums in another order, as `Default` and `Baseline` do, and two searches can
+select differently among plans that each beat the requested one.
 The documented example ends at a mean loss of 0.443 with the search off on the
 CPU, and at 0.445 and 0.411 in two searched passes; on CUDA 0.421 off, and
 0.432 and 0.448 searched. Trained the same way, the first step's loss matched a
 double-precision reference to a relative error of 5e-8 on the CPU and 1.3e-7 on CUDA under
 `Default`, under `Baseline` and searched. After it, the searched parameters
-differed from `Default`'s by at most 4.4e-5 of the largest parameter on the CPU
-and 4.2e-5 on CUDA, less than `Default`'s and `Baseline`'s differ from each
-other (6.8e-5 and 7.5e-5). The losses at step 500 are within 0.11% of each
+differed from `Default`'s by at most 4.43e-5 of the largest parameter on the
+CPU and 4.16e-5 on CUDA, less than `Default`'s and `Baseline`'s differ from each
+other (6.76e-5 and 7.50e-5). The losses at step 500 are within 0.11% of each
 other, and the runs then drift apart, consistent with rounding carried through
 training: the mean loss ends at 0.443 under `Default`, 0.412 under `Baseline`
 and 0.395 searched on the CPU, and 0.421, 0.424 and 0.374 on CUDA (`drift.cpp`

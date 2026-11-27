@@ -4,7 +4,7 @@ Card #109. `BEAM=N` or `set_compile_search` searches every kernel's schedule
 when it compiles (#97). Every number on the card predated the `Default`
 retunes (#185), the store rule (#272), the `CudaWalk` move (#280), parallel
 trial compiles (#291) and the clang-only JIT (#303). This measures the search
-on today's main against the switch off, on the four models of
+at the revisions listed below against the switch off, on the four models of
 `benchmarks/suite`, and the other costs the card named.
 
 The answer, with the numbers, is in `docs/performance.md`, "Is it worth
@@ -15,7 +15,7 @@ first compile of 3 to 28 s, and decoding no faster; on the RTX 5070 steps gain
 | File | Holds |
 |---|---|
 | `worth_it.cpp` | one row per process: a workload at the suite's shapes (the example transformer's Adam step, the MNIST step at batch 128, GPT-2 124M decode at context 64, SmolLM2-360M decode at context 512, random weights), on C, LLVM or CUDA, with the switch off or on (beam 2) |
-| `run_passes.sh` | each workload and backend in exclusive holds of the quiet lock (and the GPU lock on CUDA), two on the CPU and three on CUDA: the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Caches are per row, through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv` is never read. `LIMIT` (570 s) stops one process; the middle hold runs five, so a hold can last longer (the middle holds here took at most 2 minutes, the `seconds` column). `GAP` (30 s) is the pause after each hold, in which other agents' builds take the lock |
+| `run_passes.sh` | each workload and backend in exclusive holds of the quiet lock (and the GPU lock on CUDA), two on the CPU and three on CUDA: the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Each row's caches are set through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv/ComputeCache` is never read: off-cold and on-first start from empty ones, off-warm reuses off-cold's, on-later on-first's, and on-driver only on-first's driver cache. `LIMIT` (570 s) stops one process; the middle hold runs five, so a hold can last longer (the middle holds here took at most 2 minutes, the `seconds` column). `GAP` (30 s) is the pause after each hold, in which other agents' builds take the lock |
 | `results.csv`, `results-smollm.csv` | anja, two passes (see below for the commits) |
 | `user1pc/results-run1.csv`, `user1pc/results-run2.csv` | user1pc, two runs of part of a pass (the example and MNIST, then MNIST and the transformer) |
 | `tune_vs_search.cpp`, `tune-vs-search.txt` | the CUDA first-run tuner (`CudaTuneOptions`) against the search on six matmul kernels; it builds only on a main that still has the tuner, such as `e4c7480a` |
@@ -48,8 +48,8 @@ three workloads ran at main `e4c7480a` (`results.csv`); SmolLM2 ran at
 `51b1d5af`, this card's stack on main `3d6d8fa0` (`results-smollm.csv`). The
 `Default` stage schedules of the MNIST, transformer and GPT-2 CUDA programs are
 the same in builds of `e4c7480a` and `51b1d5af`, all 34, 302 and 191 of them
-(`cuda_plans.py`, `cuda-plans.txt`), so #146's matmul rules, which came between,
-do not change the plans these rows start from.
+(`cuda_plans.py`, `cuda-plans.txt`): the plans these rows start from matched
+between those builds.
 
 | Workload, backend | Off: first compile | On: first compile | On-driver | Off: step | On: step |
 |---|---:|---:|---:|---:|---:|
@@ -102,7 +102,7 @@ kind of record.
 `tune_vs_search.cpp M K N`: matmul(a[M,K], b[K,N]) + bias under `Default`, the
 GPU time of 21 launches of the `Default` kernel, the tuner's selection and the
 search's, timed in rotation in one process. The tuner reached `Measured` on all
-six. Its selection ran within 0.7% of the `Default` kernel's time on five, and
+six. On five its selection's time was within 0.72% of the `Default` kernel's, and
 1.8% slower on 16x32x128 (3.58 against 3.52 us), where the search's selection
 also ran 3.58. Its tiled candidate keeps the tile a `Default` stage has, so it
 can gain only where `Default` plans none. The tuner's first call took 29 to
@@ -120,8 +120,8 @@ CUDA. `drift.cpp` trains the example's model the example's way under `Default`,
 `Baseline` and the search on the CPU. The first step's loss matches a
 double-precision host reference to a relative error of 5e-8 under all three, and after it 979
 of 27,284 parameters differ between the searched and the `Default` step, by at
-most 4.4e-5 of the largest parameter, against 6.8e-5 between `Default` and
-`Baseline`, which add every sum in a different order. At step 500 the losses
+most 4.43e-5 of the largest parameter, against 6.76e-5 between `Default` and
+`Baseline`, which add reduced sums in different orders. At step 500 the losses
 are within 0.11% of each other (0.967231 under `Default` and searched,
 0.968281 under `Baseline`), and then they drift: the mean loss ends at 0.443
 under `Default`, 0.412 under `Baseline` and 0.395 searched. That is consistent
@@ -130,7 +130,7 @@ with rounding carried through 2,000 Adam steps: two valid sum orders end
 
 On CUDA (`drift-cuda.txt`) the first step's loss matches the reference to a
 relative error of 1.3e-7 under all three, and the searched parameters differ from `Default`'s by
-at most 4.2e-5 of the largest after it, against 7.5e-5 between `Default` and
+at most 4.16e-5 of the largest after it, against 7.50e-5 between `Default` and
 `Baseline`. All three losses are 0.967231 at step 500 and then drift: the mean
 loss ends at 0.421 under `Default`, 0.424 under `Baseline` and 0.374 searched.
 
@@ -155,5 +155,6 @@ cache filled.
 97.5 ms without the callback and 97.3 ms with it (median of 21, alternated), a
 200-line one in 2,369 and 2,360 ms (7). A 2,000-line kernel stopped 1.46 s
 after the start with a 200 ms limit and 10.3 s with a 5 s one; with no limit it
-was still compiling when `timeout` stopped it at 590 s (`flow-uncapped.txt`,
-run by `timeout 590 flow_cost 2000 0 1000000` in an exclusive hold).
+was still compiling when `timeout 590` stopped it, 591.5 s after the start, its
+callback's deadline set at 10^6 s, so in effect none (`flow-uncapped.txt`, run
+by `timeout 590 flow_cost 2000 0 1000000` in an exclusive hold).

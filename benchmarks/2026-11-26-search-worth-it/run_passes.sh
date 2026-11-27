@@ -134,7 +134,8 @@ row() {
   else
     IFS=, read -r got_workload got_backend got_switch compile step check searched hits measured < "$WORK/out"
     if [ "$got_workload,$got_backend,$got_switch" != "$workload,$backend,$switch" ] ||
-       ! echo "$compile,$step,$check,$searched,$hits,$measured" | grep -Eq '^[0-9.e+-]+(,[0-9.e+-]+){5}$'; then
+       ! echo "$compile,$step,$check,$searched,$hits,$measured" |
+         grep -Eq '^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?,([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?,-?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][-+]?[0-9]+)?(,[0-9]+){3}$'; then
       echo "pass $pass $workload $backend $run: no result row" >&2
       echo "$pass,$workload,$backend,$run,$seconds,failed,,,,,,$load,$gpu" >> "$OUT"
       return 1
