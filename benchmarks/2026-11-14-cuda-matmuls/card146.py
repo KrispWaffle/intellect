@@ -4,7 +4,7 @@ what a candidate rule would change.
     python3 card146.py rtx3060ti        # reads rtx3060ti-146-*-pass{1,2}-*.csv
     python3 card146.py rtx3060ti below1 below2 below3   # only those parts
     python3 card146.py --check-plans plans.csv rules    # a --plans dump against a rule
-    python3 card146.py --confirm rtx3060ti              # Default with the rules against main's
+    python3 card146.py --confirm rtx3060ti [rules4]     # Default with the rules against main's
 
 A shape's time for a variant is the mean of its two passes, and its spread
 is the larger relative difference between the passes of the two variants
@@ -400,7 +400,7 @@ def check_plans(path, rule_name):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--confirm":
-        confirm(sys.argv[2])
+        confirm(*sys.argv[2:4])
         sys.exit(0)
     if sys.argv[1] == "--check-plans":
         check_plans(sys.argv[2], sys.argv[3])

@@ -43,7 +43,7 @@ if [ "$part" = inventory ]; then
     sed '$d' card146-inventory.part | sed "s/^/$p /"
   done > card146-inventory.new || exit 1
   rm -f card146-inventory.part
-  mv card146-inventory.new card146-inventory.txt
+  mv card146-inventory.new card146-inventory.txt || exit 1
   wc -l < card146-inventory.txt
   exit 0
 fi
