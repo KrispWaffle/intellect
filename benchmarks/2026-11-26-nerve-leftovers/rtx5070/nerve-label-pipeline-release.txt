@@ -1,0 +1,62 @@
+Test project /home/anja/.t3/worktrees/intellect/handback-145/build/debug
+    Start  17: codegen.fuzz.nerve
+1/7 Test  #17: codegen.fuzz.nerve ...............   Passed   75.37 sec
+    Start  46: nn.resident_training.nerve
+2/7 Test  #46: nn.resident_training.nerve .......   Passed    2.52 sec
+    Start 109: nerve.unit
+3/7 Test #109: nerve.unit .......................   Passed   29.91 sec
+    Start 110: nerve.hardware
+4/7 Test #110: nerve.hardware ...................***Failed   50.77 sec
+nerve numeric corpus: 1046 kernels, 1454 launches, 4 with reordered sums
+nerve stage times of 1x, 3x and 1x 2000000 cycles: 0.70368, 2.10845, 0.70336 ms in a run of 3.522 ms
+nerve timed runs: 100000 runs, 325000 stage times in 0.891122 s
+nerve fault on a write: nerve: the GPU reported error 31 while running fault: a kernel read or wrote an address nothing is mapped at; stage kernel_stage_1 faulted writing the page at 0x7f0000000000; the context is now unusable
+nerve fault on a read: nerve: the GPU reported error 31 while running fault: a kernel read or wrote an address nothing is mapped at; stage kernel_stage_0 faulted reading the page at 0x7f0000001000; the context is now unusable
+nerve fault among queued runs: nerve: the GPU reported error 31 while running fault: a kernel read or wrote an address nothing is mapped at; stage kernel_stage_1 faulted writing the page at 0x7f0000000000; the context is now unusable
+nerve fault in a program: nerve: the GPU reported error 31 while running a program of 6 stages: a kernel read or wrote an address nothing is mapped at; stage kernel_stage_4_reduce_mean_1x64_stage_0 faulted writing the page at 0x7f0000000000; the context is now unusable
+nerve a fault in launch 0 of a kernel after a successful run: nerve: the GPU reported error 31 while running fault: a kernel read or wrote an address nothing is mapped at; stage kernel_s0_l0 faulted writing the page at 0x7f0000000000; the context is now unusable
+nerve a fault in launch 0 of a kernel after a successful queued run: nerve: the GPU reported error 31 while running fault: a kernel read or wrote an address nothing is mapped at; stage kernel_s0_l0 faulted writing the page at 0x7f0000000000; the context is now unusable
+nerve a fault in launch 2 of a kernel after a successful run: nerve: the GPU reported error 31 while running fault: a kernel read or wrote an address nothing is mapped at; stage kernel_s0_l3 faulted writing the page at 0x7f0000002000; the context is now unusable
+nerve a fault in launch 2 of a kernel after a successful queued run: nerve: the GPU reported error 31 while running fault: a kernel read or wrote an address nothing is mapped at; stage kernel_s0_l3 faulted writing the page at 0x7f0000002000; the context is now unusable
+nerve a fault in launch 0 of a program after a successful run: nerve: the GPU reported error 31 while running a program of 6 stages: a kernel read or wrote an address nothing is mapped at; stage program_s0_l0 faulted writing the page at 0x7f0000000000; the context is now unusable
+nerve a fault in launch 2 of a program after a successful run: nerve: the GPU reported error 31 while running a program of 6 stages: a kernel read or wrote an address nothing is mapped at; stage program_s1_l2 faulted writing the page at 0x7f0000002000; the context is now unusable
+nerve a fault in launch 4 of a program after a successful run: nerve: the GPU reported error 31 while running a program of 6 stages: a kernel read or wrote an address nothing is mapped at; stage program_s3_l0 faulted writing the page at 0x7f0000004000; the context is now unusable
+nerve a fault in launch 7 of a program after a successful run: nerve: the GPU reported error 31 while running a program of 6 stages: a kernel read or wrote an address nothing is mapped at; stage program_s5_l1 faulted writing the page at 0x7f0000007000; the context is now unusable
+nerve a trap in the last launch of a kernel after a successful run: the run reported no error; its output is 0.000000; the SMs' error state holds the GPU stopped on an illegal instruction encoding (warp error 0x9) at 0x100000a240, on 1 SM; 200 ms later a good kernel on the context threw: nerve: the GPU reported error 13 while computing: a kernel raised a graphics engine exception; the GPU stopped on an illegal instruction encoding (warp error 0x9) at 0x100000a240, on 1 SM; the context is now unusable
+FAIL a trap in the last launch of a kernel after a successful run: a trap in the last launch of a kernel after a successful run reported no error
+nerve a trap before a store in the last launch of a kernel after a successful run: the run reported no error; its output is 3.000000; the SMs' error state holds the GPU stopped on an illegal instruction encoding (warp error 0x9) at 0x100000a270, on 1 SM; 200 ms later a good kernel on the context threw: nerve: the GPU reported error 13 while computing: a kernel raised a graphics engine exception; the GPU stopped on an illegal instruction encoding (warp error 0x9) at 0x100000a270, on 1 SM; the context is now unusable
+FAIL a trap before a store in the last launch of a kernel after a successful run: a trap before a store in the last launch of a kernel after a successful run reported no error
+nerve a misaligned write in the last launch of a kernel after a successful run: the run reported no error; its output is 1.000000; the SMs' error state holds the GPU stopped on a misaligned address (warp error 0xf) accessing 0x1008204002 at 0x100000a260, on 1 SM; 200 ms later a good kernel on the context threw: nerve: the GPU reported error 13 while computing: a kernel raised a graphics engine exception; the GPU stopped on a misaligned address (warp error 0xf) accessing 0x1008204002 at 0x100000a260, on 1 SM; the context is now unusable
+FAIL a misaligned write in the last launch of a kernel after a successful run: a misaligned write in the last launch of a kernel after a successful run reported no error
+nerve a misaligned write to an unmapped page in the last launch of a kernel after a successful run, reported in 26.4242 ms: nerve: the GPU reported error 31 while running fault: a kernel read or wrote an address nothing is mapped at; stage kernel_s0_l3 faulted writing the page at 0x7f0000000000; the context is now unusable
+nerve a shared write out of range in the last launch of a kernel after a successful run: the run reported no error; its output is 0.000000; the SMs' error state holds the GPU stopped on an out-of-range address (warp error 0xe) accessing 0x3d0d00 at 0x100000a280, on 1 SM; 200 ms later a good kernel on the context threw: nerve: the GPU reported error 13 while computing: a kernel raised a graphics engine exception; the GPU stopped on an out-of-range address (warp error 0xe) accessing 0x3d0d00 at 0x100000a280, on 1 SM; the context is now unusable
+FAIL a shared write out of range in the last launch of a kernel after a successful run: a shared write out of range in the last launch of a kernel after a successful run reported no error
+nerve a trap in the launch after a program's empty stage, after a successful run, reported in 21.5025 ms: nerve: the GPU reported error 13 while running a program of 6 stages: a kernel raised a graphics engine exception; stage program_s3_l0 stopped on an illegal instruction encoding (warp error 0x9) at offset 0x140 of its code, on 1 SM; the context is now unusable
+FAIL: 4 warp fault cases failed
+
+    Start 111: nerve.storage
+5/7 Test #111: nerve.storage ....................   Passed   56.26 sec
+    Start 112: nerve.placement
+6/7 Test #112: nerve.placement ..................   Passed   16.09 sec
+    Start 153: example.bench_suite.nerve
+7/7 Test #153: example.bench_suite.nerve ........   Passed  125.94 sec
+
+86% tests passed, 1 tests failed out of 7
+
+Label Time Summary:
+cli          = 125.94 sec*proc (1 test)
+codegen      =  75.37 sec*proc (1 test)
+cuda         = 356.85 sec*proc (7 tests)
+examples     = 125.94 sec*proc (1 test)
+fuzz         =  75.37 sec*proc (1 test)
+hardware     = 326.94 sec*proc (6 tests)
+nerve        = 356.85 sec*proc (7 tests)
+nn           =   2.52 sec*proc (1 test)
+residency    =   2.52 sec*proc (1 test)
+unit         =  29.91 sec*proc (1 test)
+
+Total Test time (real) = 357.06 sec
+
+The following tests FAILED:
+	110 - nerve.hardware (Failed)                           cuda hardware nerve
+Errors while running CTest

@@ -160,20 +160,32 @@ with a wrong output, and the error reached the next run 17 to 24 ms later
 
 libcuda reports the error at its synchronize on both GPUs
 (`cuda_trap.cpp`: `CUDA_ERROR_LAUNCH_FAILED` for a trap,
-`CUDA_ERROR_MISALIGNED_ADDRESS` for the misaligned write). Its context setup
-installs a trap handler and sends nothing Nerve's lacks for exceptions
-(`rtx3060ti/libcuda-setup-methods.txt`), and its run ends with a release from
-the compute pipeline, `SET_REPORT_SEMAPHORE_A` to `_D` after the launch
-(`rtx3060ti/libcuda-cuda-trap-methods.txt`); on the RTX 3060 Ti a good run
-took 0.2 to 3.3 ms and a faulting one 84 to 114 ms, the time the channel's
-reset takes (`rtx3060ti/cuda-trap.txt`). Nerve ended a run only with the host channel's
-wait-for-idle release, which the faulted launch does not hold back on
-Blackwell. Each compute submission now also has the compute pipeline release
-its sequence number to a second word, and a run is complete only when both
-landed. On the RTX 3060 Ti that costs a waited-for launch 0.09 µs (4.58 to
-4.67 µs) and nothing measurable elsewhere (`rtx3060ti/summary.txt` against
-`rtx3060ti/before-completion-fix/summary.txt`); the stale-read stress finds 0
-in 8.39e10 checks (`rtx3060ti/stress.txt`). On Ampere the pipeline's release
-lands after an MMU fault while the wait-for-idle release does not, so the
-fault record of the oldest submission missing either release names what
-faulted.
+`CUDA_ERROR_MISALIGNED_ADDRESS` for the misaligned write). On the RTX 5070 a
+good run took 0.12 ms and a faulting one 112 ms for the trap and 35 ms for
+the misaligned write (`rtx5070/cuda-trap.txt`): its synchronize waits out the
+fault. Its trace (`rtx5070/libcuda-trap-methods.txt`, `rtx5070/libcuda-trap-descriptors.txt`)
+shows how. Before the launch an inline DMA writes 5 to a word; the kernel's
+own launch descriptor releases 6 to that word when its grid completes
+(`RELEASE_SEMAPHORE0`); after the launch the host channel acquires the word
+at 6 or more (`SEM_EXECUTE` 3, `ACQ_CIRC_GEQ`), and only then come the
+releases its event waits on. A launch that raised a warp error makes neither
+its descriptor's release nor its dependent launch, so libcuda's channel
+stops at the acquire until the channel is reset.
+
+Nerve's run ended with the host channel's wait-for-idle release alone, which
+the faulted launch does not hold back. Nerve now does what libcuda does with
+the word it already had: every launch descriptor, the last one included,
+releases its count into the finished-stages word, and each launch submission
+has the channel acquire the word up to its number of launches before the
+wait-for-idle release. An acquire one higher than the count makes every run
+hang (a mutation run, stopped by its timeout), so the acquire is what a run
+waits on.
+
+A first attempt copied the compute pipeline release that ends libcuda's run
+on the RTX 3060 Ti (`SET_REPORT_SEMAPHORE`, `rtx3060ti/libcuda-cuda-trap-methods.txt`)
+into each submission and waited for it too. It cost a waited-for launch 0.09
+µs on the RTX 3060 Ti (`rtx3060ti/pipeline-release/`), and on the RTX 5070 it
+passed the faulted launch as the wait-for-idle release does
+(`rtx5070/warp-faults-pipeline-release.txt`), so it was dropped. On Ampere a
+faulted launch stops the channel before either release, which is why every
+design reported faults there.
