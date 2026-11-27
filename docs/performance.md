@@ -55,8 +55,8 @@ workgroup sums.
 
 Other rewrites were counted and left out. `x * 0`, `x - x`, `x + 0`,
 `(x * c1) * c2` and `exp(a - log(b))`, the form of `exp(log_softmax(x))`,
-occur in no graph of the examples, the benchmark suite, or GPT-2 and SmolLM2
-decoding
+occur in none of the 68 graphs that the training and basics examples, the
+benchmark suite programs, and GPT-2 and SmolLM2 decoding optimize
 ([census](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 The first two would also turn a NaN or an infinity into 0 and hide a
 diverging loss, and `cumsum` adds `+0` on purpose, to turn a `-0` sum into

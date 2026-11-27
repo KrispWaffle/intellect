@@ -9,6 +9,7 @@
 # and keeps their result lines, on DEVICE (default cuda). The caller holds the
 # locks.
 set -u
+failed=0
 mode=$1; out=$2; pass=${3:-1}
 mkdir -p "$out"
 I=build/release/intellect
@@ -38,6 +39,9 @@ for entry in "${programs[@]}"; do
       INTELLECT_EXPERIMENT=$e INTELLECT_FORCE_STAGE_TIMING=1 $I --format csv profile $args \
         > "$out/$name.$v.pass$pass.csv" 2> "$out/$name.$v.pass$pass.err"
     fi
-    echo "$name $v pass $pass: exit $? $(( $(date +%s) - start )) s load $(cut -d' ' -f1-3 /proc/loadavg)"
+    status=$?
+    [ $status -eq 0 ] || failed=1
+    echo "$name $v pass $pass: exit $status $(( $(date +%s) - start )) s load $(cut -d' ' -f1-3 /proc/loadavg)"
   done
 done
+exit $failed

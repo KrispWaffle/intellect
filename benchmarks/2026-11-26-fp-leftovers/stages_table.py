@@ -4,8 +4,9 @@ Usage: python3 stages_table.py STAGES_DIR AFFECTED_TXT [MIN_SHARE]
 Reads <program>.<variant>.pass<n>.csv (profile with forced stage timing).
 A stage class is a stage's operation and shape, such as mul_1x960: the
 SmolLM2 decode step runs one per norm. For each program, variant and pass it
-prints the time of all stages, the change of the stages the variant changes as
-a share of all, and each changed class taking at least MIN_SHARE (default 1%)
+prints the time of all stages and its ratio (which also carries the noise of
+the stages the variant leaves alone), the change of the stages the variant
+changes as a share of all, and each changed class taking at least MIN_SHARE (default 1%)
 of all stage time, with its variant / main ratio.
 """
 import collections, csv, pathlib, re, sys
@@ -28,8 +29,8 @@ def stages(path):
 def stage_class(name):
     return re.sub(r"^kernel_stage_\d+_", "", name)
 
-print("| program | variant | pass | all stages ms | changed stages main -> variant ms | change / all | class (share of all): variant / main |")
-print("|---|---|---:|---:|---:|---:|---|")
+print("| program | variant | pass | all stages ms (main) | all stages variant / main | changed stages main -> variant ms | changed stages' change / all stages | class (share of all): variant / main |")
+print("|---|---|---:|---:|---:|---:|---:|---|")
 programs = sorted({p.name.split(".")[0] for p in d.glob("*.main.pass*.csv")})
 for program in programs:
     variants = sorted({v for p, v in affected if p == program})
@@ -52,5 +53,5 @@ for program in programs:
             shown = [f"{name} ({a / total:.1%}): {b / a:.3f}"
                      for name, (a, b) in sorted(classes.items(), key=lambda kv: -kv[1][0])
                      if a >= min_share * total]
-            print(f"| {program} | {variant} | {pass_} | {total:.2f} | {am:.2f} -> {av:.2f} | "
+            print(f"| {program} | {variant} | {pass_} | {total:.2f} | {sum(v.values()) / total:.4f} | {am:.2f} -> {av:.2f} | "
                   f"{(av - am) / total:+.2%} | {'; '.join(shown) or '-'} |")

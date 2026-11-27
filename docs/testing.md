@@ -660,11 +660,14 @@ properties.
   [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against
   a reference that adds in the same order, and the split kernels are counted.
   They are the only test that compiles every numeric case's `Default` plan:
-  535 of their 1,935 C kernels, 534 of 1,934 LLVM and 150 of 1,236 assembly
+  534 of their 1,934 C kernels, 534 of 1,934 LLVM and 150 of 1,236 assembly
   kernels differ from the Baseline groups' (split sums, lanes, fused stages),
   and the rest are byte-identical to them. On the RTX 5070 machine the four
-  take 87 s of test time FULLSUITE; skipping the identical kernels would save
-  about 25 s of it, too little for the code to skip them
+  that run there take 87 to 91 s of test time, 4% of the full suite's 2,232 s,
+  which ran in 16 minutes at `--parallel 4`. Each backend group
+  compiles its kernels as one file, so by the identical kernels' share of
+  them, skipping those would save roughly 27 s, too little for the code to
+  skip them
   ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 - `schedule.prologue.plan`, `schedule.prologue.native`,
   `schedule.prologue.cuda`: which permutes, broadcasts and random draws a

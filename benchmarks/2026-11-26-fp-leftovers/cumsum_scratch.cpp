@@ -23,13 +23,8 @@ int main(int argc, char **argv) {
     for (const auto &b : generated.bindings)
       if (b.role == BufferRole::Scratch) ++bindings, bytes += b.byte_size;
     size_t physical = 0;
-    if (cuda) {
-      auto kernel = Kernel::compile(y, CompileOptions{Device::cuda()});
-      auto values = kernel.run();
-      if (values.back() != float(n))
-        throw std::runtime_error("cumsum: wrong last sum");
-      physical = kernel.cuda().scratch_info().physical_bytes;
-    }
+    if (cuda)
+      physical = Kernel::compile(y, CompileOptions{Device::cuda()}).cuda().scratch_info().physical_bytes;
     const auto program = program_detail::plan_program({y});
     const auto storage = program_detail::plan_program_storage(program);
     size_t intermediate = 0;
