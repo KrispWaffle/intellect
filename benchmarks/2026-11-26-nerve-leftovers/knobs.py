@@ -4,9 +4,11 @@ usage: knobs.py ROOT OUT KNOB
 
   no-finished-stages  drop the finished-stages word: the reset each submission
                       starts with, the release each launch descriptor makes,
-                      and the channel's acquire of it after the launches
-  no-acquire          keep the word but not the acquire Blackwell's runs end
-                      with: what the acquire costs there
+                      and the channel's acquire of it after the launches,
+                      ending a run with a wait-for-idle release instead
+  no-acquire          end a run with a wait-for-idle release instead of the
+                      channel's acquire of the word, as before #145: correct
+                      only on Ampere, and the reference for what it costs
   program-queued      an untimed program call returns once its launches are
                       queued, and the download of its results waits for them
   download-no-drain   a download waits for nothing queued before it: wrong in
@@ -17,13 +19,16 @@ import shutil
 import sys
 from pathlib import Path
 
-ACQUIRE = ("    c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,\n"
-           "          {low(stages_word), high(stages_word), static_cast<std::uint32_t>(work->stages.size()), 0, NVC56F_SEM_EXECUTE_ACQ_CIRC_GEQ});\n")
+ACQUIRE = ("  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,\n"
+           "        {low(stages_word), high(stages_word), static_cast<std::uint32_t>(work->stages.size()), 0, NVC56F_SEM_EXECUTE_ACQ_CIRC_GEQ});\n")
+IDLE = ("         work->stages.empty() ? NVC56F_SEM_EXECUTE_RELEASE_WFI : NVC56F_SEM_EXECUTE_RELEASE});\n",
+        "         NVC56F_SEM_EXECUTE_RELEASE_WFI});\n")
 RESET = "  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(stages_word), high(stages_word), 0, 0, NVC56F_SEM_EXECUTE_RELEASE});\n"
 KNOBS = {
-    "no-acquire": [("device.cpp", ACQUIRE, "")],
+    "no-acquire": [("device.cpp", ACQUIRE, ""), ("device.cpp",) + IDLE],
     "no-finished-stages": [
         ("device.cpp", RESET, ""),
+        ("device.cpp",) + IDLE,
         ("jit.cpp",
          "      write_when_finished(q.data(), format.release0, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1),\n"
          "                          qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);\n",
