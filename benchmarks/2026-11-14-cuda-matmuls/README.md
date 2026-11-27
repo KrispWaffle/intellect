@@ -22,6 +22,7 @@ two passes agree within 5.7% on every one of 2,090 plain times.
 | `tile_rule.py`, `tile-rule.txt` | tile rules scored against today's on this sweep and the RTX 5070's two |
 | `transposed.py`, `transposed.txt` | the tile over a view in place against copying the view |
 | `left-copy-pass{1,2}-*`, `left-copy-transposed.txt` | the transposed set after card #107 |
+| `card146.sh`, `card146.py`, `programs.cpp`, `programs.csv`, `<gpu>-146-*` | card #146's sweep and its analysis (the last section) |
 
 ```sh
 INTELLECT=../../build/release/intellect ./run_passes.sh pass1 pass2
@@ -176,3 +177,153 @@ The same run on the RTX 5070, to be recorded beside these:
 INTELLECT=../../build/release/intellect SWEEP_ARGS='--set transposed' ./run_passes.sh rtx5070-left-copy-pass1 rtx5070-left-copy-pass2
 python3 transposed.py rtx5070-left-copy-pass1-transposed.csv rtx5070-left-copy-pass2-transposed.csv > rtx5070-left-copy-transposed.txt
 ```
+
+The RTX 5070 rerun of 2026-11-17 was not recorded then; card #146 reran the
+same set on both GPUs (`<gpu>-146-transposed-pass{1,2}-*`,
+`<gpu>-146-transposed.txt`), as the next section describes.
+
+## Card #146: views and tiles under and beyond the size threshold
+
+Card #107 left three things untimed: a tile for the left views under the size
+threshold, whose copy the threshold leaves scalar; left views with M > 64,
+N > 1,024 or K > 16,384, batched left views and matmuls with both operands
+transposed; and the 32x32 tile at 17 to 31 of its blocks. Card #146 adds five
+sets to `matmuls.cpp`, times them on both GPUs, and scores rules for
+`cuda_matmul` against main's `Default` with `card146.py`.
+
+| Set | Rows | Holds |
+|---|---:|---|
+| `below` | 660 | stored matmuls under the size threshold (2D and batched, powers of two and ragged), and 2D left and right views |
+| `beyond` | 146 | 2D left views past #107's extents, batched left views (attention's backward shapes), both operands transposed |
+| `wide` | 251 | stored matmuls where `Default` takes the 32x32 tile: 17 to 96 of its blocks |
+| `wideviews` | 152 | 2D and batched right views and attention's QK^T and PV over head views, where the 32x32 tile would read them in place |
+| `aligned` | 24 | skinny stored matmuls under the size threshold, M or N of 512 or more |
+
+A view row times whole programs: `copy_scalar` (Baseline: copy the views,
+scalar matmul), `copyR` (that plan on the R x R tile), `inplaceR` (the copies
+dropped, the views tiled in place), `lcopyR` (both operands views: only the
+left copied), and `default`. A plain row times the scalar stage and each tile.
+Every checked call must match the host's matmul bit for bit, with the device
+output poisoned by the runtime's test hook and two input sets alternating, and
+`--self-test` shows a variant bound to the wrong input set and one with a
+doubled output both fail (`<gpu>-146-selftest.log`). `--plans` prints each
+row's `Default` schedule without running it, and `card146.py --check-plans`
+shows that its mirror of `cuda_matmul` gives exactly that plan on all 1,233
+rows, for main and for each rule, so a rule's score is the time of the plan the
+rule's build compiles.
+
+```sh
+export INTELLECT=../../build/release/intellect
+./card146.sh rtx3060ti selftest
+for pass in pass1 pass2; do
+  for part in below1 below2 below3 beyond wide1 wide2 wideviews aligned transposed; do
+    ./card146.sh rtx3060ti $part $pass      # each part runs alone, 1 to 7 minutes
+  done
+done
+python3 card146.py rtx3060ti > rtx3060ti-146.txt
+```
+
+RTX 3060 Ti (driver 575.57.08, CUDA 12.9), Intel Core i7-12700, a Release
+build with GCC 13.3, and RTX 5070 (driver 595.99.02), Ryzen 7 7800X3D, at
+`bf565a6c` (`wideviews` and `aligned` at `e15045f2`, the same library), two
+passes each, fixed beforehand; each row timed under the program's exclusive
+quiet and GPU locks. Over the 7,834 times of each GPU, the two passes differ by
+a median of 0.04% (RTX 5070: 0.22%), and `card146.py` counts a rule's change a
+win only where it beats main by more than its shape's spread. Other processes
+kept a median of 1.03 CPUs busy during a row on the RTX 3060 Ti machine (0.04
+on the RTX 5070's).
+
+### Which programs read these views
+
+`programs.cpp` plans the loss and every gradient of the example models on CUDA
+and lists their matmul stages (`programs.csv`). mnist and the transformer
+example copy every transpose before its matmul: mnist's flatten is shared with
+the forward pass, so `x^T` in `dW1 = x^T dY` is no view, and the transformer's
+transposes are of fused producers (layernorm, relu, softmax), which the copy
+computes. An MLP whose input is a 2D array does read `dW1 = x^T dY` in place:
+M = 784, K = the batch, N = 128, on the 64x64 tile. No example reads a batched
+left view or two transposed operands in place.
+
+### Rules
+
+Each rule's ratio is the rule's `Default` over main's on the shapes it changes,
+the mean of two passes (`<gpu>-146.txt`, "rule rule1" and so on):
+
+| Rule | Shapes changed | RTX 3060 Ti | RTX 5070 |
+|---|---:|---|---|
+| 1. A stored 2D matmul under the size threshold tiles where 16 divides M, N and K, K is 128 or more and M x N is 16,384 or more | 38 | 0.39 to 0.87, median 0.66 | 0.62 to 0.90, median 0.77 |
+| 2. A 2D left view is copied and the copy tiled where the copy tiles (from the size threshold, or under it where 16 divides M, N and K, M is 32 or more and K 1,024 or more) and M is 64 or less, or K is 1,024 or more and N is M or more | 58 | 0.49 to 0.98, median 0.87 | 0.47 to 0.98, median 0.86 |
+| 3. The 32x32 tile also reads a left view in place, after rules 1 and 2 | 32 | 0.58 to 0.90, median 0.71 | 0.71 to 0.94, median 0.79 |
+| All three | 128 | 0.39 to 0.98, median 0.81 | 0.47 to 0.98, median 0.83 |
+
+Every changed shape is faster by more than its spread on both GPUs. Rule 3
+alone would also take the 32x32 tile over the left view of 32x32768x1024,
+1.01 on the RTX 5070, which rule 2 copies first.
+
+How the rules were narrowed, on these passes:
+
+- Rule 1 without the M x N bound and over views read in place (`aligned`)
+  changes 174 shapes: 0.37 to 0.86 of main's time on the RTX 3060 Ti, but on
+  the RTX 5070 stored matmuls of fewer than 64 tile blocks run up to 1.02 times
+  main's time, and left views with M of 16 read in place up to 1.21. The scalar
+  stage is close to the 16x16 tile there on the RTX 5070. Where 16 does not
+  divide M, N or K the tile is slower than the scalar stage on 34 of the 61
+  ragged shapes of `below` on the RTX 3060 Ti (up to 1.66 at 4x33x1000x65) and
+  36 on the RTX 5070 (up to 1.30 at 17x2049x17).
+- Rule 2 with #107's extents removed and nothing else (`left_extents_any`)
+  loses up to 1.49 where M is larger than N and 64, as at 2048x4096x64 and
+  mnist-sized 784x128x128, where the tile in place wins. Under the threshold
+  with M of 16 the copy ties the scalar plan on the RTX 5070, hence M of 32.
+- Rule 3 over every view (`wide_views`, with `wideviews`) runs right views up to
+  1.33 times main's time on the RTX 5070 and 1.26 on the RTX 3060 Ti, so a right
+  view read in place alone keeps the 16x16 tile.
+
+### Classes that keep main's plan
+
+- Batched left views under the size threshold: `Default` copies them and runs
+  the matmul scalar. Reading them in place on the tile (`batched_views`, 58
+  shapes) runs 0.44 to 1.03 of main's time on the RTX 3060 Ti, slower at
+  4x64x512x64 and 4x32x1024x32, and 0.43 to 1.00 on the RTX 5070, so there is no
+  rule. Above the threshold they tile in place, and rule 3 gives them the 32x32
+  tile where it applies.
+- Both operands transposed (26 2D shapes): copying both and tiling the copy
+  takes 0.84 to 2.53 of the in-place tile's time on the RTX 3060 Ti and 0.67 to
+  1.88 on the RTX 5070; copying only the left one, which view selection cannot
+  ask for today, 0.62 to 1.60 and 0.66 to 1.30, slower on 11 and 7 shapes. Both
+  are read in place, as before, and rule 3 gives them the 32x32 tile.
+- Left views with M larger than 64 and larger than N (mnist-sized
+  784xBx128): read in place, where the tile in place is the faster plan.
+
+### The 32x32 tile from 17 blocks
+
+Where main takes the 32x32 tile over stored operands, its time over the 16x16
+tile's, by its block count (`<gpu>-146.txt`, last table):
+
+| Blocks | Shapes | RTX 3060 Ti | Slower | RTX 5070 | Slower |
+|---|---:|---|---:|---|---:|
+| 17 to 23 | 29 | 0.78 to 1.30, median 1.05 | 16 | 1.13 to 1.38, median 1.17 | 29 |
+| 24 to 31 | 49 | 0.62 to 1.28, median 0.88 | 6 | 0.83 to 1.30, median 1.13 | 30 |
+| 32 to 47 | 71 | 0.62 to 1.23, median 0.81 | 11 | 0.67 to 1.22, median 0.84 | 10 |
+| 48 to 96 | 102 | 0.53 to 1.05, median 0.73 | 3 | 0.62 to 1.18, median 0.75 | 12 |
+
+"Slower" counts shapes over 1.03. The GPUs disagree from 17 to 31 blocks: the
+RTX 5070 runs the 16x16 tile faster on every shape from 17 to 23 blocks, where
+the RTX 3060 Ti runs the 32x32 tile no slower on 13 of the 29 (128x1024x160:
+0.78). Every bound tried loses on one of them: 24 blocks (`wide_min_blocks_24`)
+wins all 29 shapes it changes on the RTX 5070 but loses 13 on the RTX 3060 Ti,
+by up to 1.28; 32 blocks loses on both (56 and 19 of 78 shapes, up to 1.62 and
+1.20); a bound on the 32x32 tile's padding (`wide_max_padding_1.1`) loses on
+both (51 and 35 of 74, up to 1.61 and 1.50). The slower shapes are mostly padded (M of 48 or 65) or have few
+blocks per SM (38 SMs on the RTX 3060 Ti, 48 on the RTX 5070), which a shape
+rule cannot weigh for both GPUs. `cuda_wide_tile_min_blocks` stays 17.
+
+### #107's transposed set, rerun
+
+| | RTX 3060 Ti | RTX 5070 |
+|---|---|---|
+| left, M and N of 32 or more, copied by `Default` (17): `Default` / tile in place | 0.44 to 0.99, median 0.76 | 0.49 to 0.90, median 0.65 |
+| left, M or N of 16 to 31, copied by `Default` (21) | 0.70 to 0.91, median 0.86 | 0.59 to 0.88, median 0.83 |
+| left, tiled in place (25): in place / copy and tile | 1.02 to 1.41, median 1.18 | 1.08 to 1.65, median 1.17 |
+| 32x32 / 16x16 over the copy, 16 or fewer blocks (36) | 1.05 to 1.48, median 1.37 | 1.28 to 1.48, median 1.43 |
+| 32x32 / 16x16 over the copy, 32 or more blocks (14) | 0.61 to 0.87, median 0.72 | 0.68 to 1.21, median 0.81 |
+

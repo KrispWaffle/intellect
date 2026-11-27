@@ -1218,9 +1218,12 @@ size threshold, with M of 64 or less (`cuda_left_copy_timed_max_m`), N of
 1,024 or less and K of 16,384 or less, is not tiled in place, so view
 selection copies the view and the size threshold tiles the copy. Those bounds are the extents
 the sweep below timed; with them, the size threshold needs K of 256 or more.
-A larger matmul, a batched one, and one that reads both operands through
-transposed views still tile the view in place, as no sweep has timed their
-copies. Below the size threshold, a 2D left view with M and N of 32 or more
+A batched matmul and one that reads both operands through transposed views
+still tile the views in place: card #146 timed their copies on both GPUs, and
+no copy was faster on every shape (the `beyond` set of
+[benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls),
+"Classes that keep main's plan"). A larger 2D matmul also tiles its left view
+in place. Below the size threshold, a 2D left view with M and N of 32 or more
 is still tiled in place, because its copy would leave the matmul scalar:
 against the copy and a scalar matmul, the tile in place took 0.73 to 0.76 of
 the time on the RTX 3060 Ti and 1.05 to 1.19 on the RTX 5070, on the eight
@@ -1334,7 +1337,13 @@ each, score a rule by the shapes where its pick is not the fastest:
   the 32x32 tile. Over a copied transposed operand on the RTX 3060 Ti, the
   32x32 tile ran 0.61 to 0.88 of the 16x16 tile's time on the 14 shapes with
   32 or more of its blocks, and 1.05 to 1.47 (median 1.38) on the 36 with 16
-  or fewer, so those keep the 16x16 tile. No sweep has timed 17 to 31 blocks.
+  or fewer, so those keep the 16x16 tile. Card #146 timed 17 to 96 blocks on
+  both GPUs: from 17 to 23 blocks the 32x32 tile was slower than the 16x16
+  tile on 16 of 29 shapes on the RTX 3060 Ti and on all 29 on the RTX 5070
+  (1.13 to 1.38), from 24 to 31 on 6 and 30 of 49, and from 32 on 14 and 22 of
+  173. The GPUs disagree from 17 to 31 blocks, and every other minimum or
+  padding bound tried was slower on some shape on one of them, so the minimum
+  stays 17 (the benchmark's README, "The 32x32 tile from 17 blocks").
 
 The last three sweeps are in
 [benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
