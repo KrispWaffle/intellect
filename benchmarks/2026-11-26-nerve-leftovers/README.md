@@ -147,9 +147,10 @@ error reached the host. The RTX 5070 reports the same codes
 (`rtx5070/warp-faults-before-fix.txt`).
 
 An MMU fault names the 4 KiB page, not the address: a write to
-`0x7f0000000124` reports `0x7f0000000000` on both GPUs. On the RTX 3060 Ti a
-misaligned write to an unmapped page raises the MMU fault and warp error 0xf;
-the RTX 5070 raises the MMU fault alone.
+`0x7f0000000124` reports `0x7f0000000000` on both GPUs. A misaligned write
+to an unmapped page raises the MMU fault and, on the RTX 3060 Ti in most runs,
+warp error 0xf too (one full-suite run reported the MMU fault alone); the RTX
+5070 has raised the MMU fault alone.
 
 ## A warp error on Blackwell, and how a run waits for it
 
