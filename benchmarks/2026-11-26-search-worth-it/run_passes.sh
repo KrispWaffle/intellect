@@ -23,7 +23,9 @@
 # itself.
 #   INTELLECT=build/release/intellect benchmarks/2026-11-26-search-worth-it/run_passes.sh
 # PASSES, WORKLOADS, BACKENDS and OUT choose a part, so a pass can be split
-# across sittings.
+# across sittings. A group whose first row OUT already holds is skipped, so a
+# part that was stopped runs again from the group it was in; keep WORK, since
+# the later groups read the caches the earlier ones filled.
 set -u
 INTELLECT=${INTELLECT:?set INTELLECT to a release intellect}
 INTELLECT=$(cd "$(dirname "$INTELLECT")" && pwd)/$(basename "$INTELLECT")
@@ -126,20 +128,27 @@ row() {
   fi
 }
 
+# Whether OUT holds the row that starts a group.
+recorded() { grep -q "^$1,$2,$3,$4," "$OUT"; }
+
 failed=0
 for pass in $PASSES; do
   for workload in $WORKLOADS; do
     for backend in $BACKENDS; do
       [ "$workload" = example ] && [ "$backend" = llvm ] && continue
-      acquire "$backend"
-      row "$pass" "$workload" "$backend" on-first || failed=1
-      release
-      acquire "$backend"
-      for run in off-cold off-warm on-later off-warm on-later; do
-        row "$pass" "$workload" "$backend" "$run" || failed=1
-      done
-      release
-      if [ "$backend" = cuda ]; then
+      if ! recorded "$pass" "$workload" "$backend" on-first; then
+        acquire "$backend"
+        row "$pass" "$workload" "$backend" on-first || failed=1
+        release
+      fi
+      if ! recorded "$pass" "$workload" "$backend" off-cold; then
+        acquire "$backend"
+        for run in off-cold off-warm on-later off-warm on-later; do
+          row "$pass" "$workload" "$backend" "$run" || failed=1
+        done
+        release
+      fi
+      if [ "$backend" = cuda ] && ! recorded "$pass" "$workload" "$backend" on-driver; then
         acquire "$backend"
         row "$pass" "$workload" "$backend" on-driver || failed=1
         release
