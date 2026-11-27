@@ -8,8 +8,8 @@
 // compile_s runs from building the step or kernel to its first result, which
 // includes the search. step_ms is the median of 15 samples after 3 warm-ups;
 // a sample is 10 training steps, or one decoded token. check is the first
-// result (a loss, or the sum of a token's logits), which run_passes.sh
-// compares across rows. A timed call whose output stays poisoned, or a
+// result (a loss, or a weighted checksum of a token's output), which the
+// README compares across rows, offline. A timed call whose output stays poisoned, or a
 // training run whose parameters do not change, fails the row.
 #include "../suite/training.hpp"
 #include "../../examples/training/mnist.hpp"
@@ -197,6 +197,15 @@ Row smollm_decode(const CompileOptions &options) {
     require_written(logits, "smollm token");
     previous = logits;
   }, [] {});
+  if (options.device && options.device->kind() == Device::Kind::CUDA) {
+    cuda_detail::test::PoisonedDeviceMemory poisoned;
+    ids.push_back(int(ids.size() * 7919 % vocab));
+    logits = cached.next(ids);
+    for (float v : logits)
+      if (std::bit_cast<std::uint32_t>(v) == 0xdedededeu)
+        throw std::runtime_error("smollm token with its device output poisoned: a logit was not written");
+    require_written(logits, "smollm token with its device output poisoned");
+  }
   return row;
 }
 } // namespace

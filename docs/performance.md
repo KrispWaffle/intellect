@@ -3211,7 +3211,7 @@ searches can select differently among plans that each beat the requested one.
 The documented example ends at a mean loss of 0.443 with the search off on the
 CPU, and at 0.445 and 0.411 in two searched passes; on CUDA 0.421 off, and
 0.432 and 0.448 searched. Trained the same way, the first step's loss matched a
-double-precision reference within 5e-8 on the CPU and 1.3e-7 on CUDA under
+double-precision reference to a relative error of 5e-8 on the CPU and 1.3e-7 on CUDA under
 `Default`, under `Baseline` and searched. After it, the searched parameters
 differed from `Default`'s by at most 4.4e-5 of the largest parameter on the CPU
 and 4.2e-5 on CUDA, less than `Default`'s and `Baseline`'s differ from each

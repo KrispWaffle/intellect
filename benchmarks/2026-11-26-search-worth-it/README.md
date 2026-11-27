@@ -15,7 +15,7 @@ first compile of 3 to 28 s, and decoding no faster; on the RTX 5070 steps gain
 | File | Holds |
 |---|---|
 | `worth_it.cpp` | one row per process: a workload at the suite's shapes (the example transformer's Adam step, the MNIST step at batch 128, GPT-2 124M decode at context 64, SmolLM2-360M decode at context 512, random weights), on C, LLVM or CUDA, with the switch off or on (beam 2) |
-| `run_passes.sh` | each workload and backend in three exclusive holds of the quiet lock (and the GPU lock on CUDA): the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Caches are per row, through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv` is never read. `LIMIT` (570 s) stops one process; the middle hold runs five, so a hold can last longer (the middle holds here took at most 2 minutes, the `seconds` column). A CPU workload takes two holds and a CUDA one three. `GAP` (30 s) is the pause after each hold, in which other agents' builds take the lock |
+| `run_passes.sh` | each workload and backend in exclusive holds of the quiet lock (and the GPU lock on CUDA), two on the CPU and three on CUDA: the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Caches are per row, through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv` is never read. `LIMIT` (570 s) stops one process; the middle hold runs five, so a hold can last longer (the middle holds here took at most 2 minutes, the `seconds` column). `GAP` (30 s) is the pause after each hold, in which other agents' builds take the lock |
 | `results.csv`, `results-smollm.csv` | anja, two passes (see below for the commits) |
 | `user1pc/results-run1.csv`, `user1pc/results-run2.csv` | user1pc, two runs of part of a pass (the example and MNIST, then MNIST and the transformer) |
 | `tune_vs_search.cpp`, `tune-vs-search.txt` | the CUDA first-run tuner (`CudaTuneOptions`) against the search on six matmul kernels; it builds only on a main that still has the tuner, such as `e4c7480a` |
@@ -118,7 +118,7 @@ The example ends at a mean loss of 0.445 with the search on against 0.443 off
 on anja's CPU, 0.461 against 0.443 on user1pc's, and 0.432 against 0.421 on
 CUDA. `drift.cpp` trains the example's model the example's way under `Default`,
 `Baseline` and the search on the CPU. The first step's loss matches a
-double-precision host reference within 5e-8 under all three, and after it 979
+double-precision host reference to a relative error of 5e-8 under all three, and after it 979
 of 27,284 parameters differ between the searched and the `Default` step, by at
 most 4.4e-5 of the largest parameter, against 6.8e-5 between `Default` and
 `Baseline`, which add every sum in a different order. At step 500 the losses
@@ -128,8 +128,8 @@ under `Default`, 0.412 under `Baseline` and 0.395 searched. That is consistent
 with rounding carried through 2,000 Adam steps: two valid sum orders end
 0.031 apart, the search 0.048 from `Default`.
 
-On CUDA (`drift-cuda.txt`) the first step's loss matches the reference within
-1.3e-7 under all three, and the searched parameters differ from `Default`'s by
+On CUDA (`drift-cuda.txt`) the first step's loss matches the reference to a
+relative error of 1.3e-7 under all three, and the searched parameters differ from `Default`'s by
 at most 4.2e-5 of the largest after it, against 7.5e-5 between `Default` and
 `Baseline`. All three losses are 0.967231 at step 500 and then drift: the mean
 loss ends at 0.421 under `Default`, 0.424 under `Baseline` and 0.374 searched.

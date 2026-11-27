@@ -49,7 +49,7 @@ if [ -f "$WORK/intellect.txt" ] && [ "$(cat "$WORK/intellect.txt")" != "$INTELLE
   exit 1
 fi
 if [ ! -x "$WORK/worth_it" ] || [ ! -x "$WORK/example_program" ] || [ ! -f "$WORK/intellect.txt" ]; then
-  rm -f "$WORK/worth_it" "$WORK/example_program" "$WORK/intellect.txt"
+  rm -rf "$WORK/worth_it" "$WORK/example_program" "$WORK/intellect.txt" "$WORK/program" "$WORK/example"
   flock -s /tmp/intellect-quiet.lock "$INTELLECT" --cache-dir "$WORK/program" worth_it.cpp > "$WORK/compile.log" 2>&1
   [ $? -eq 2 ] || { cat "$WORK/compile.log"; echo "worth_it.cpp did not build" >&2; exit 1; }
   cp "$WORK/program"/*/program "$WORK/worth_it" || exit 1
@@ -132,8 +132,9 @@ row() {
     [ -n "$loss" ] || { echo "pass $pass example $backend $run: no loss" >&2; return 1; }
     echo "$pass,$workload,$backend,$run,$seconds,,,$loss,,,,$load,$gpu" >> "$OUT"
   else
-    IFS=, read -r _ _ _ compile step check searched hits measured < "$WORK/out"
-    if [ -z "$measured" ]; then
+    IFS=, read -r got_workload got_backend got_switch compile step check searched hits measured < "$WORK/out"
+    if [ "$got_workload,$got_backend,$got_switch" != "$workload,$backend,$switch" ] ||
+       ! echo "$compile,$step,$check,$searched,$hits,$measured" | grep -Eq '^[0-9.e+-]+(,[0-9.e+-]+){5}$'; then
       echo "pass $pass $workload $backend $run: no result row" >&2
       echo "$pass,$workload,$backend,$run,$seconds,failed,,,,,,$load,$gpu" >> "$OUT"
       return 1
@@ -150,7 +151,8 @@ recorded() {
 }
 forget() {
   awk -F, -v p="$1" -v w="$2" -v b="$3" -v want=" $4 " \
-    '!($1 == p && $2 == w && $3 == b && index(want, " " $4 " "))' "$OUT" > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
+    '!($1 == p && $2 == w && $3 == b && index(want, " " $4 " "))' "$OUT" > "$OUT.tmp" && mv "$OUT.tmp" "$OUT" ||
+    { echo "cannot drop rows from $OUT" >&2; exit 1; }
 }
 group() {
   pass=$1 workload=$2 backend=$3 runs=$4
