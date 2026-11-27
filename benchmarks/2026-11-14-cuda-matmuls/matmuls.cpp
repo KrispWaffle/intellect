@@ -63,7 +63,7 @@
 // --set is all, plain, transposed, below, beyond, wide, wideviews, aligned, smoke or none; --part
 // P/N runs rows P, P + N, P + 2N, ... of the set (1-based), so a set splits
 // into N parts that each run alone; --samples (7), --target-ms (3).
-// all is plain and transposed, the sets of cards #95 and #107; below, beyond
+// all is plain and transposed, the sets of cards #95 and #107; below, beyond,
 // wide, wideviews and aligned are card #146's (README.md, "Card #146").
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
@@ -141,11 +141,6 @@ private:
 };
 
 enum class View { None, Right, Left, Both };
-// views: a row of the views CSV (card #146), else of the plain or transposed CSV.
-// heads: attention's products over head views of [T, H * D] inputs, b = H:
-// family qk is heads(q) @ transpose(heads(k)) (M = N = T, K = D) and pv is
-// P @ heads(v) (M = K = T, N = D), heads(x) = permute(reshape(x, {T, H, D}),
-// {1, 0, 2}), as nn::MultiheadAttention builds them.
 struct Shape {
   std::string family;
   int b, m, k, n;
@@ -237,17 +232,12 @@ std::vector<Shape> transposed_shapes() {
   return r;
 }
 
-// Default's size threshold before card #146 (recipe.cpp's cuda_matmul): M and
-// N of 16 or more, and 2^24 products or 24 blocks of the 64x64 tile.
 bool sized(std::int64_t b, std::int64_t m, std::int64_t k, std::int64_t n) {
   return m >= 16 && n >= 16 && (b * m * n * k >= std::int64_t(1) << 24 || b * ((m + 63) / 64) * ((n + 63) / 64) >= 24);
 }
 
-// Card #146's sets. The host reference bounds M*N*K at 2^31.
 constexpr std::int64_t max_products = std::int64_t(1) << 31;
 
-// Item 1: matmuls under the size threshold: stored (plain), on powers of two
-// and ragged, and 2D left and right views.
 std::vector<Shape> below_shapes() {
   std::vector<Shape> r;
   auto plain = [&](int b, int m, int k, int n) {
@@ -270,9 +260,6 @@ std::vector<Shape> below_shapes() {
   return r;
 }
 
-// Item 2: 2D left views the size threshold tiles beyond the extents card
-// #107 timed (M > 64, N > 1,024 or K > 16,384), batched left views, and
-// matmuls whose operands are both views.
 std::vector<Shape> beyond_shapes() {
   std::vector<Shape> r;
   auto add = [&](const char *family, int b, int m, int k, int n, View view) {
@@ -290,8 +277,6 @@ std::vector<Shape> beyond_shapes() {
     for (int n : {2048, 4096})
       for (int k : {256, 1024, 4096})
         if (sized(1, m, k, n)) add("left-2d", 1, m, k, n, View::Left);
-  // Attention's backward shapes: P^T dO and dS^T Q are T x T by T x d; a
-  // head's x^T dY is d x T by T x d.
   for (int b : {4, 8})
     for (int t : {128, 256, 512, 1024})
       for (int d : {32, 64}) {
@@ -306,8 +291,6 @@ std::vector<Shape> beyond_shapes() {
   return r;
 }
 
-// Item 3: stored matmuls where Default takes the 32x32 tile: 17 or more of
-// its blocks, fewer than 24 of the 64x64 tile's, up to 96 of its own.
 std::vector<Shape> wide_shapes() {
   std::vector<Shape> r;
   for (int b : {1, 2, 4})
@@ -323,11 +306,6 @@ std::vector<Shape> wide_shapes() {
   return r;
 }
 
-// Rule 3 of card #146 (the 32x32 tile over views read in place) applies
-// where no other set reads views in place on that tile's blocks: 2D and
-// batched right views, and attention's head views. Shapes where cuda_matmul
-// would take the 32x32 tile over them: 17 to 96 of its blocks, fewer than 24
-// of the 64x64 tile's.
 std::vector<Shape> wideviews_shapes() {
   std::vector<Shape> r;
   auto wide = [](std::int64_t b, std::int64_t m, std::int64_t n) {
@@ -349,9 +327,6 @@ std::vector<Shape> wideviews_shapes() {
   return r;
 }
 
-// Rule 1 of card #146 (a stored 2D matmul under the size threshold tiles
-// where 16 divides M, N and K, K is 128 or more and M * N is 16,384 or more)
-// reaches skinny shapes the below set does not time: M or N of 512 or more.
 std::vector<Shape> aligned_shapes() {
   std::vector<Shape> r;
   for (int m : {16, 32, 64, 128, 256, 512, 1024})
@@ -462,14 +437,11 @@ void bind(CudaJitKernel &kernel, const Operands &x, int set) {
 struct Candidate {
   const char *name;
   CudaJitKernel kernel;
-  // --self-test only: bind the other input set, or double the output.
   bool wrong_set = false, doubled = false;
 };
 
-// --self-test: a mismatch is counted instead of ending the program, and
-// every checked call is counted, per candidate.
 bool self_test = false;
-std::map<std::string, std::pair<size_t, size_t>> self_test_counts; // name: {calls, mismatches}
+std::map<std::string, std::pair<size_t, size_t>> self_test_counts;
 
 // CPU seconds every process has used since boot, from /proc/stat; 0 where
 // that file is missing.
@@ -498,18 +470,12 @@ struct Timed {
 struct Settings {
   int samples = 7;
   double target_ms = 3.0;
-  // --plans: print each plain and view row's Default schedule, compile and
-  // time nothing.
   bool plans = false;
 };
 
-// The host's matmul of input set `set` for shape s: per output, ascending K
-// from +0, each product rounded before it is added, the order every variant
-// keeps. A transposed operand is stored as its transpose.
 std::vector<float> host_matmul(const Operands &x, int set, const Shape &s) {
   const auto a = x.sets[set][0]->values(), b = x.sets[set][1]->values();
   if (s.heads) {
-    // qk: a and b are q and k, [T, H * D]; pv: a is P [H, T, T], b is v.
     const size_t h = size_t(s.b), m = size_t(s.m), k = size_t(s.k), n = size_t(s.n);
     const bool qk = s.family == "qk";
     const size_t d = qk ? k : n, width = h * d;
@@ -548,7 +514,6 @@ std::vector<float> host_matmul(const Operands &x, int set, const Shape &s) {
 
 Timed time_row(std::vector<Candidate> &candidates, const Operands &x, size_t count, const Shape &s,
                const Settings &settings) {
-  // The reference is computed before the row takes the machine exclusively.
   const std::vector<float> reference[2] = {host_matmul(x, 0, s), host_matmul(x, 1, s)};
   if (reference[0].size() != count)
     throw std::runtime_error("the host reference of " + name(s) + " has the wrong size");
@@ -556,9 +521,6 @@ Timed time_row(std::vector<Candidate> &candidates, const Operands &x, size_t cou
     throw std::runtime_error("both input sets give the same result for " + name(s));
   MachineLock lock(true);
   std::vector<float> output(count);
-  // The runtime poisons the device output before each call (main), and each
-  // checked call reads the other input set than that kernel's call before
-  // it, so a call that writes nothing or reads the wrong set fails.
   auto run = [&](size_t c, int set, size_t reps) {
     bind(candidates[c].kernel, x, candidates[c].wrong_set ? 1 - set : set);
     std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
@@ -723,9 +685,6 @@ void transposed_row(const Shape &s, const Settings &settings, Sink &sink) {
             << " s" << std::endl;
 }
 
-// The Baseline plan g with the copies of the views on the given sides
-// dropped, so its matmul reads those views in place, and its matmul on
-// schedule(stage) (lanes 0: scalar).
 GeneratedKernel without_copies(const GeneratedKernel &g, bool left, bool right, int lanes) {
   KernelPlan plan = g.plan;
   for (;;) {
@@ -740,7 +699,6 @@ GeneratedKernel without_copies(const GeneratedKernel &g, bool left, bool right, 
     const StagePlan copied = plan.stages[copy_stage];
     const size_t copy = copied.destination_buffer;
     size_t source = plan.buffer_specs.size();
-    // A head view permutes a reshape of its input.
     for (IOpPtr node = copied.value->src[0]; node && source == plan.buffer_specs.size();
          node = node->op == Op::RESHAPE || node->op == Op::PERMUTE ? node->src[0] : nullptr)
       for (size_t b = 0; b < plan.buffer_specs.size(); ++b)
@@ -788,7 +746,6 @@ void view_row(const Shape &s, const Settings &settings, Sink &sink) {
       auto heads = [&](const std::shared_ptr<Tensor> &v) { return permute(reshape(v, {t, s.b, d}), {1, 0, 2}); };
       product = qk ? matmul(heads(x.a), transpose(heads(x.b))) : matmul(x.a, heads(x.b));
     } else {
-      // A transposed operand is stored as its transpose.
       x = operands(left ? dims(s.k, s.m) : dims(s.m, s.k), right ? dims(s.n, s.k) : dims(s.k, s.n));
       product = matmul(left ? transpose(x.a) : x.a, right ? transpose(x.b) : x.b);
     }
@@ -845,9 +802,6 @@ void view_row(const Shape &s, const Settings &settings, Sink &sink) {
             << " s" << std::endl;
 }
 
-// One view row with a good variant, one bound to the wrong input set and one
-// whose output is doubled: the good one must match on every checked call and
-// the other two must mismatch on every one.
 int run_self_test(const Settings &settings) {
   self_test = true;
   const Shape s{"left-2d", 1, 64, 256, 96, View::Left, true};
@@ -861,8 +815,6 @@ int run_self_test(const Settings &settings) {
   candidates.push_back({"wrong_set", CudaJitKernel::compile(without_copies(copy, true, false, 1)), true, false});
   candidates.push_back({"doubled", CudaJitKernel::compile(copy), false, true});
   time_row(candidates, x, size_t(s.m) * s.n, s, settings);
-  // Each candidate is checked once per sample, warm-up and single run
-  // included.
   const size_t calls = size_t(settings.samples) + 2;
   bool ok = self_test_counts.size() == candidates.size();
   for (const auto &[candidate, counts] : self_test_counts) {
@@ -880,7 +832,7 @@ int main(int argc, char **argv) {
   std::string set = "all", out;
   bool list = false, test = false;
   int part = 1, parts = 1;
-  std::vector<std::tuple<int, int, int>> only; // --only M,K,N: keep those rows
+  std::vector<std::tuple<int, int, int>> only;
   Settings settings;
   for (int i = 1; i < argc; ++i) {
     const std::string o = argv[i];

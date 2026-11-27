@@ -49,7 +49,6 @@ if [ "$part" = inventory ]; then
 fi
 wanted=/tmp/intellect-quiet.wanted
 while :; do
-  # A file older than 45 minutes is left over from a timer that died.
   [ -e "$wanted" ] && [ -n "$(find "$wanted" -mmin +45 2>/dev/null)" ] && rm -f "$wanted"
   echo $$ > "$wanted.$$" && ln "$wanted.$$" "$wanted" 2>/dev/null && { rm -f "$wanted.$$"; break; }
   rm -f "$wanted.$$"

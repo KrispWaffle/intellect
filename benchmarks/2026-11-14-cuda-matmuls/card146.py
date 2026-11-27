@@ -11,14 +11,6 @@ is the larger relative difference between the passes of the two variants
 compared. `default` in the CSVs is the Default plan of the build that ran the
 sweep; on main's recipe (commit bf565a6c and before card #146's rule) it is
 main's plan.
-
-The report has three parts:
-- per class of shape, how far main's Default is from the fastest timed
-  variant, and which variant that is;
-- each candidate rule in RULES: the shapes where it picks another plan than
-  main's Default, the ratio rule / main on them, and the shapes where the
-  rule does not win by more than the spread;
-- every row, for reference.
 """
 import csv
 import glob
@@ -26,7 +18,7 @@ import math
 import re
 import statistics
 import sys
-from collections import defaultdict
+from collections import defaultdict, namedtuple
 
 PLAIN = ("scalar", "shared16", "shared32", "shared64")
 VIEWS = ("copy_scalar", "copy16", "copy32", "copy64", "inplace16", "inplace32", "inplace64",
@@ -34,18 +26,18 @@ VIEWS = ("copy_scalar", "copy16", "copy32", "copy64", "inplace16", "inplace32", 
 PARTS = ("below1", "below2", "below3", "beyond", "wide1", "wide2", "wideviews", "aligned")
 
 
+Row = namedtuple("Row", "kind view b m k n")
+
+
 def row_key(family, b, m, k, n):
-    """A row's key from the family matmuls.cpp names it by."""
     kind, view = ("plain", "none")
     for prefix in ("left", "right", "both", "qk", "pv"):
         if family == prefix or family.startswith(prefix + "-"):
             kind, view = "views", prefix
-    return (kind, view, int(b), int(m), int(k), int(n))
+    return Row(kind, view, int(b), int(m), int(k), int(n))
 
 
 def inventory():
-    """{part: [row key]} from card146-inventory.txt, which card146.sh writes
-    from matmuls.cpp --list: the rows each part must have timed."""
     parts = defaultdict(list)
     with open("card146-inventory.txt") as f:
         for line in f:
@@ -59,9 +51,6 @@ def inventory():
 
 
 def load(gpu, parts=PARTS, built="main"):
-    """{(kind, view, b, m, k, n): {variant: [pass1, pass2]}} and reasons.
-    Every requested part must have timed exactly its inventory's rows in
-    each pass."""
     rows = defaultdict(lambda: defaultdict(list))
     reasons = {}
     seen = defaultdict(set)
@@ -81,15 +70,16 @@ def load(gpu, parts=PARTS, built="main"):
                         timed.append(row_key(r.get("family", r.get("view")) if kind == "plain"
                                              else r["view"], r["b"], r["m"], r["k"], r["n"]))
                         view = r.get("view", "none")
-                        flat = r.get("family", "2d").endswith("2d") if kind == "plain" else None
                         b = int(r["b"])
-                        key = (kind, view, b, int(r["m"]), int(r["k"]), int(r["n"]))
-                        # A shape two parts time (wideviews repeats some right
-                        # views of below) keeps the first part's rows.
+                        key = Row(kind, view, b, int(r["m"]), int(r["k"]), int(r["n"]))
                         if key in seen_here:
                             sys.exit(f"{path}: {key} twice")
                         seen_here.add(key)
                         if key in seen[p]:
+                            # wideviews times again some right views of below;
+                            # below's rows are the ones analysed.
+                            if part != "wideviews":
+                                sys.exit(f"{path}: {key} is in an earlier part too")
                             continue
                         seen[p].add(key)
                         for v in (PLAIN if kind == "plain" else VIEWS):
@@ -111,13 +101,10 @@ def load(gpu, parts=PARTS, built="main"):
 
 
 def built_rule(name):
-    """The rule plan() takes for a build: main's recipe, or a RULES entry."""
     return {} if name == "main" else RULES[name]
 
 
 def schedule_variant(text):
-    """The plain variant a matmul stage's schedule text is: its first unroll
-    is the tile's lanes per axis, 2, 4 or 8, and none is the 16x16 tile."""
     if text == "scalar":
         return "scalar"
     if "local(" not in text or "share(" not in text:
@@ -131,34 +118,22 @@ def sized(b, m, k, n):
 
 
 def aligned(b, m, k, n):
-    """A 2D matmul whose M, N and K the 16x16 tile divides, from K of 128."""
     return b == 1 and m >= 16 and n >= 16 and k >= 128 and m % 16 == 0 and n % 16 == 0 and k % 16 == 0
 
 
 def cuda_matmul(b, m, k, n, left_view, right_view, rule={}, left_copied=False):
-    """The tile, 16, 32 or 64, recipe.cpp's cuda_matmul gives a matmul, or 0
-    for scalar. left_view and right_view: that operand is read through a
-    transposed view in place; left_copied: the left operand is a stored copy
-    of a transposed view. rule names the changes of card #146 to apply; the
-    empty set is main's recipe."""
     batched = b > 1
     blocks = b * ((m + 63) // 64) * ((n + 63) // 64)
     wide_blocks = b * ((m + 31) // 32) * ((n + 31) // 32)
     register = blocks >= 24
     ok = sized(b, m, k, n)
-    if "aligned" in rule and aligned(b, m, k, n) and m * n >= rule.get("aligned_min_outputs", 0):
+    if "aligned" in rule and aligned(b, m, k, n) and m * n >= rule.get("aligned_min_outputs", 0) and \
+            not ("aligned_min_outputs" in rule and (left_view or right_view)):
         ok = True
-    # Rule 2's shapes: a 2D left view is copied, and its copy tiled, from the
-    # size threshold with M of 64 or less, or from K of 1,024 with N of M or
-    # more where 16 divides M, N and K.
     copy_shape = not batched and ((m <= 64 and sized(b, m, k, n)) or
                                   (k >= 1024 and n >= m and
                                    (sized(b, m, k, n) or (aligned(b, m, k, n) and m >= rule.get("copy_min_m", 16)))))
     if "left_copy3" in rule:
-        # The copy tiles at the size threshold, or where 16 divides M, N and K
-        # with M of 32 or more and K of 1,024 or more; it is taken where M is
-        # 64 or less (with copy_max_elements, M * K that many or fewer), or
-        # M is larger, K is 1,024 or more and N is M or more.
         tiles = sized(b, m, k, n) or (m % 16 == 0 and n % 16 == 0 and k % 16 == 0 and m >= 32 and k >= 1024)
         if "copy_max_elements" in rule:
             shape = m * k <= rule["copy_max_elements"] if m <= 64 else (k >= 1024 and n >= m)
@@ -173,8 +148,6 @@ def cuda_matmul(b, m, k, n, left_view, right_view, rule={}, left_copied=False):
         if left_only and copy_shape:
             return 0
     elif "left_copy" in rule:
-        # Copy where the copy tiles: from the size threshold with M of 64 or
-        # less, or from K of 1,024 with N of M or more.
         if left_only and ok and ((m <= 64 and sized(b, m, k, n)) or (k >= 1024 and n >= m)):
             return 0
     else:
@@ -189,24 +162,19 @@ def cuda_matmul(b, m, k, n, left_view, right_view, rule={}, left_copied=False):
         return 0
     if register:
         return 64
-    # The 32x32 tile's padded output over the 16x16 tile's.
-    padding = ((m + 31) // 32 * 32) * ((n + 31) // 32 * 32) / (((m + 15) // 16 * 16) * ((n + 15) // 16 * 16))
+    padded_area_ratio = ((m + 31) // 32 * 32) * ((n + 31) // 32 * 32) / (((m + 15) // 16 * 16) * ((n + 15) // 16 * 16))
     over_views = "wide_views" in rule or ("wide_left_views" in rule and left_view)
     if (over_views or not in_place) and m >= 32 and n >= 32 and \
-            wide_blocks >= rule.get("wide_min_blocks", 17) and padding <= rule.get("wide_max_padding", 2):
+            wide_blocks >= rule.get("wide_min_blocks", 17) and padded_area_ratio <= rule.get("wide_max_padding", 2):
         return 32
     return 16
 
 
 def plan(key, rule={}):
-    """The variant Default's plan is for a row under rule: view selection
-    asks cuda_matmul with the views unstored and copies them all when it
-    would not tile; the copied matmul then reads stored operands."""
     kind, view, b, m, k, n = key
     if kind == "plain":
         tile = cuda_matmul(b, m, k, n, False, False, rule)
         return f"shared{tile}" if tile else "scalar"
-    # Attention's qk reads both operands through head views, pv its right one.
     left, right = view in ("left", "both", "qk"), view in ("right", "both", "qk", "pv")
     tile = cuda_matmul(b, m, k, n, left, right, rule)
     if tile:
@@ -220,8 +188,6 @@ def main_plain(b, m, k, n):
 
 
 def view_variant(schedule):
-    """The view variant a view row's Default schedule text is: one stage
-    reads in place, more copy first; the matmul's tile as schedule_variant."""
     stages = schedule.split("; ")
     tile = schedule_variant(stages[-1])
     if tile == "scalar":
@@ -238,14 +204,12 @@ def spread(xs):
 
 
 def main_variant(key, t):
-    """main's plan as a variant of the row: the plain rule, or the view
-    row's default column (the build that ran the sweep was main's recipe)."""
     kind, view, b, m, k, n = key
     return main_plain(b, m, k, n) if kind == "plain" else "default"
 
 
 def fastest(key, t):
-    names = PLAIN if key[0] == "plain" else VIEWS
+    names = PLAIN if key.kind == "plain" else VIEWS
     timed = [(mean(t[v]), v) for v in names if v in t and not any(math.isnan(x) for x in t[v])]
     return min(timed)
 
@@ -268,9 +232,6 @@ def report_classes(rows):
         print(f"{c} | {len(ratios)} | {statistics.median(ratios):.2f}, {ratios[-1]:.2f} | {tops}")
 
 
-# Candidate rules: changes to cuda_matmul, as plan()'s rule argument. A
-# dict's keys name the changes; left_extents maps (m, k, n) to whether the
-# left-view copy applies.
 RULES = {
     "aligned": {"aligned": True},
     "left_extents_any": {"left_extents": lambda m, k, n: True},
@@ -288,7 +249,6 @@ RULES = {
     "aligned_16384+left_copy2": {"aligned": True, "aligned_min_outputs": 16384, "left_copy2": True},
     "left_copy2_m32": {"left_copy2": True, "copy_min_m": 32},
     "wide_left_views": {"wide_left_views": True},
-    # The rules adopted, one per pull request, and all three together.
     "rule1": {"aligned": True, "aligned_min_outputs": 16384},
     "rule2": {"left_copy3": True, "copy_max_elements": 1 << 21},
     "rule3": {"wide_left_views": True},
@@ -324,8 +284,6 @@ def report_rule(name, rule, rows):
 
 
 def report_wide(rows):
-    """Item 3: where main takes the 32x32 tile over stored operands, its time
-    over the 16x16 tile's by the 32x32 tile's block count."""
     groups = defaultdict(list)
     for key, t in rows.items():
         kind, view, b, m, k, n = key
@@ -346,16 +304,11 @@ def report_rows(rows, reasons):
         t = rows[key]
         base = main_variant(key, t)
         best_ms, best = fastest(key, t)
-        print(f"{' '.join(map(str, key[:3]))} {key[3]}x{key[4]}x{key[5]} | {base} {mean(t[base]):.5f} | "
+        print(f"{key.kind} {key.view} {key.b} {key.m}x{key.k}x{key.n} | {base} {mean(t[base]):.5f} | "
               f"{best} {best_ms:.5f} | {mean(t[base]) / best_ms:.2f} | {reasons[key]}")
 
 
 def confirm(gpu, rule="rules4"):
-    """Default with the rules (the <gpu>-rules-146-* passes, built with all
-    four rules) against main's Default (the <gpu>-146-* passes), on the shapes
-    the rules change. A view row times Default itself; a plain row times every
-    tile, so its Default is the variant its schedule names. Every row's
-    Default schedule must be RULES[rule]'s plan."""
     parts = ("below1", "below2", "below3", "beyond", "wideviews", "aligned")
     old, _ = load(gpu, parts)
     new, _ = load(gpu + "-rules", parts, rule)
@@ -366,8 +319,8 @@ def confirm(gpu, rule="rules4"):
         before, after = plan(key), plan(key, RULES[rule])
         if before == after:
             continue
-        a = new[key]["default" if key[0] == "views" else after]
-        b = old[key]["default" if key[0] == "views" else before]
+        a = new[key]["default" if key.kind == "views" else after]
+        b = old[key]["default" if key.kind == "views" else before]
         changed.append((mean(a) / mean(b), max(spread(a), spread(b)), key))
     ratios = sorted(r for r, _, _ in changed)
     print(f"{gpu}: Default with the rules / main's Default on the {len(changed)} shapes they change: "
@@ -378,15 +331,13 @@ def confirm(gpu, rule="rules4"):
 
 
 def check_plans(path, rule_name):
-    """Every row of a --plans dump must be the variant plan() gives it under
-    RULES[rule_name] ("main" for main's recipe): the mirror is the recipe."""
     rule = {} if rule_name == "main" else RULES[rule_name]
     count = 0
     dumped = []
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
             kind = "plain" if r["view"] == "plain" else "views"
-            key = (kind, "none" if kind == "plain" else r["view"], int(r["b"]), int(r["m"]), int(r["k"]), int(r["n"]))
+            key = Row(kind, "none" if kind == "plain" else r["view"], int(r["b"]), int(r["m"]), int(r["k"]), int(r["n"]))
             dumped.append(key)
             got = (schedule_variant if kind == "plain" else view_variant)(r["default_schedule"])
             if got != plan(key, rule):

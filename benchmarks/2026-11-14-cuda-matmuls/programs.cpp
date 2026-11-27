@@ -23,7 +23,6 @@ namespace {
 using program_detail::ProgramPlan;
 using program_detail::ValueId;
 
-// The op of the stage that writes value id, or nullptr for an input.
 const IOp *producer(const ProgramPlan &plan, ValueId id) {
   for (const auto &stage : plan.stages)
     for (const auto &binding : stage.kernel.bindings)
@@ -32,8 +31,6 @@ const IOp *producer(const ProgramPlan &plan, ValueId id) {
   return nullptr;
 }
 
-// view: a transposed view the stage reads in place; copy: a value an earlier
-// stage wrote by permuting another; stored: any other value.
 const char *operand_kind(const ProgramPlan &plan, const program_detail::ProgramStage &stage,
                          const IOpPtr &operand) {
   if (schedule_detail::transposed_view(operand))
@@ -74,7 +71,7 @@ void list(const std::string &program, const TensorPtr &loss, const std::vector<T
 void mnist_mlp(int batch) {
   nn::manual_seed(0);
   auto model = mnist::mlp();
-  auto x = zeros({batch, 1, 28, 28}); // an input array, as train() binds batches into
+  auto x = zeros({batch, 1, 28, 28});
   std::vector<float> labels(static_cast<size_t>(batch));
   for (int i = 0; i < batch; ++i)
     labels[size_t(i)] = float(i % 10);
@@ -82,9 +79,6 @@ void mnist_mlp(int batch) {
   list("mnist-b" + std::to_string(batch), loss, model.parameters());
 }
 
-// An MLP whose input is a 2D array, so the first layer's weight gradient
-// x^T dY reads x through a transposed view: mnist's layers without its
-// flatten, and the MLP card #107 added.
 void mlp_2d(int batch, int in, int hidden, int out) {
   nn::manual_seed(0);
   nn::Sequential model{std::make_shared<nn::Linear>(in, hidden), relu, std::make_shared<nn::Linear>(hidden, out)};
@@ -95,8 +89,6 @@ void mlp_2d(int batch, int in, int hidden, int out) {
        loss, model.parameters());
 }
 
-// examples/training/transformer.cpp's model and loss, at its defaults and
-// at larger sizes.
 void transformer_lm(int context, int width, int heads, int layers) {
   nn::manual_seed(7);
   const int vocab = 20;
