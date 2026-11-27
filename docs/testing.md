@@ -659,6 +659,13 @@ properties.
   default schedule. A C or LLVM kernel that
   [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against
   a reference that adds in the same order, and the split kernels are counted.
+  They are the only test that compiles every numeric case's `Default` plan:
+  535 of their 1,935 C kernels, 534 of 1,934 LLVM and 150 of 1,236 assembly
+  kernels differ from the Baseline groups' (split sums, lanes, fused stages),
+  and the rest are byte-identical to them. On the RTX 5070 machine the four
+  take 87 s of test time FULLSUITE; skipping the identical kernels would save
+  about 25 s of it, too little for the code to skip them
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 - `schedule.prologue.plan`, `schedule.prologue.native`,
   `schedule.prologue.cuda`: which permutes, broadcasts and random draws a
   reduction or matmul fuses as its prologue on each backend, and which it

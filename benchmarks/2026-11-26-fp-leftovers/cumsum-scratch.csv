@@ -1,0 +1,5 @@
+shape,stages,input_bytes,kernel_scratch_bindings,kernel_scratch_bytes,cuda_physical_scratch_bytes,program_intermediate_bytes
+64x256,8,65536,7,458752,131072,131072
+64x1024,10,262144,9,2359296,524288,524288
+64x4096,12,1048576,11,11534336,2097152,2097152
+1x50000,16,200000,15,3000000,400000,400000

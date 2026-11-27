@@ -200,7 +200,15 @@ about 10 per element at `n` = 1024. The steps are elementwise additions, so
 every backend and schedule computes the same bits. Each step is its own stage,
 with the +0 in the last, and every step but the last stores a buffer the size
 of the input, so `cumsum` takes `ceil(log2 n)` stages, or one when `n` is 1,
-and `ceil(log2 n) - 1` scratch buffers.
+and `ceil(log2 n) - 1` scratch buffers. Only a C, LLVM or assembly kernel from
+`Kernel::compile` allocates each of them: a CUDA kernel's scratch sharing and
+a `jit()` function's or training step's storage reuse hold two at a time,
+since a step reads only the one before it (`n` from 256 to 50,000 measured).
+On CUDA each step is a launch, so a small `cumsum` costs 1 to 9 us more than
+a single launch would on an RTX 5070
+([#213](https://github.com/KrispWaffle/intellect/pull/213)). A single-launch scan is not built: no example, suite
+program or model decoding calls `cumsum`
+([census](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 
 `argmax` and `argmin` build `arange(n)` on the host, so their kernels take the
 positions as one extra input binding.
