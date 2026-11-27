@@ -21,7 +21,7 @@ from pathlib import Path
 
 ACQUIRE = ("  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,\n"
            "        {low(stages_word), high(stages_word), static_cast<std::uint32_t>(work->stages.size()), 0, NVC56F_SEM_EXECUTE_ACQ_CIRC_GEQ});\n")
-IDLE = ("         work->stages.empty() ? NVC56F_SEM_EXECUTE_RELEASE_WFI : NVC56F_SEM_EXECUTE_RELEASE});\n",
+IDLE = ("         wait_for_idle ? NVC56F_SEM_EXECUTE_RELEASE_WFI : NVC56F_SEM_EXECUTE_RELEASE});\n",
         "         NVC56F_SEM_EXECUTE_RELEASE_WFI});\n")
 RESET = "  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(stages_word), high(stages_word), 0, 0, NVC56F_SEM_EXECUTE_RELEASE});\n"
 KNOBS = {
