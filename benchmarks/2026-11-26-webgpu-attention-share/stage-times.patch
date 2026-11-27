@@ -1,0 +1,325 @@
+diff --git a/src/backends/webgpu/dawn.hpp b/src/backends/webgpu/dawn.hpp
+index 10379a53..88b20a4a 100644
+--- a/src/backends/webgpu/dawn.hpp
++++ b/src/backends/webgpu/dawn.hpp
+@@ -24,7 +24,8 @@ namespace webgpu_detail {
+   X(CommandBufferRelease) X(QueueSubmit) X(QueueWriteBuffer) X(QueueOnSubmittedWorkDone)          \
+   X(QueueRelease) X(BufferMapAsync)                                                                \
+   X(BufferGetConstMappedRange) X(BufferUnmap) X(BufferRelease) X(ShaderModuleRelease)              \
+-  X(ComputePipelineRelease) X(BindGroupLayoutRelease) X(PipelineLayoutRelease) X(BindGroupRelease)
++  X(ComputePipelineRelease) X(BindGroupLayoutRelease) X(PipelineLayoutRelease) X(BindGroupRelease)    \
++  X(DeviceCreateQuerySet) X(CommandEncoderResolveQuerySet) X(QuerySetRelease) X(AdapterHasFeature)
+ 
+ struct Procs {
+ #define INTELLECT_WEBGPU_FIELD(name) WGPUProc##name name = nullptr;
+diff --git a/src/backends/webgpu/device.cpp b/src/backends/webgpu/device.cpp
+index a937967b..2156b51b 100644
+--- a/src/backends/webgpu/device.cpp
++++ b/src/backends/webgpu/device.cpp
+@@ -285,6 +285,16 @@ std::shared_ptr<DeviceState> device(int ordinal) {
+   state->limits.nextInChain = nullptr;
+   WGPUDeviceDescriptor descriptor = WGPU_DEVICE_DESCRIPTOR_INIT;
+   descriptor.requiredLimits = &state->limits;
++  WGPUFeatureName stage_features[] = {WGPUFeatureName_TimestampQuery};
++  const char *stage_disabled[] = {"timestamp_quantization"};
++  WGPUDawnTogglesDescriptor stage_toggles = WGPU_DAWN_TOGGLES_DESCRIPTOR_INIT;
++  if (std::getenv("INTELLECT_WEBGPU_STAGE_TIMES") && p.AdapterHasFeature(adapter.handle.get(), WGPUFeatureName_TimestampQuery)) {
++    descriptor.requiredFeatureCount = 1;
++    descriptor.requiredFeatures = stage_features;
++    stage_toggles.disabledToggleCount = 1;
++    stage_toggles.disabledToggles = stage_disabled;
++    descriptor.nextInChain = &stage_toggles.chain;
++  }
+   descriptor.deviceLostCallbackInfo.mode = WGPUCallbackMode_AllowSpontaneous;
+   descriptor.deviceLostCallbackInfo.callback = [](WGPUDevice const *, WGPUDeviceLostReason reason,
+                                                   WGPUStringView message, void *userdata, void *) {
+diff --git a/src/backends/webgpu/dispatch.cpp b/src/backends/webgpu/dispatch.cpp
+index 639a4cbd..ec830f82 100644
+--- a/src/backends/webgpu/dispatch.cpp
++++ b/src/backends/webgpu/dispatch.cpp
+@@ -1,6 +1,11 @@
+ #include "backends/webgpu/dispatch.hpp"
+ #include "backends/webgpu/render.hpp"
+ #include <algorithm>
++#include <string>
++#include <cstdlib>
++#include <cstdio>
++#include <mutex>
++#include <map>
+ #include <cstring>
+ #include <stdexcept>
+ #include <vector>
+@@ -102,6 +107,7 @@ Dispatch create_dispatch(DeviceState &state, const KernelLaunch &launch,
+   group_descriptor.entryCount = group_entries.size();
+   group_descriptor.entries = group_entries.data();
+   dispatch.bind_group = Ref<WGPUBindGroup>(p.DeviceCreateBindGroup(device, &group_descriptor), p.BindGroupRelease);
++  dispatch.label = launch.entry_name + "," + launch.source.substr(0, launch.source.find('\n'));
+   dispatch.groups_x = std::min(launch.grid_x, state.limits.maxComputeWorkgroupsPerDimension);
+   dispatch.groups_y = (launch.grid_x + dispatch.groups_x - 1) / dispatch.groups_x;
+   return dispatch;
+@@ -117,6 +123,75 @@ void encode(WGPUComputePassEncoder pass, std::span<const Dispatch> dispatches) {
+   }
+ }
+ 
++namespace {
++struct StageStats { std::uint64_t calls = 0; double total = 0, best = 1e300; std::vector<double> times; };
++struct StageTable {
++  std::mutex mutex;
++  std::map<std::string, StageStats> rows;
++  ~StageTable() {
++    const char *path = std::getenv("INTELLECT_WEBGPU_STAGE_TIMES");
++    FILE *f = path && *path && std::string(path) != "1" ? std::fopen(path, "a") : stderr;
++    if (!f) return;
++    for (auto &[label, s] : rows) {
++      std::sort(s.times.begin(), s.times.end());
++      std::fprintf(f, "%s,%llu,%.6f,%.3f,%.3f,%.3f\n", label.c_str(), (unsigned long long)s.calls, s.total / 1e6,
++                   s.total / 1e3 / double(s.calls), s.best / 1e3, s.times[s.times.size() / 2] / 1e3);
++    }
++    if (f != stderr) std::fclose(f);
++  }
++};
++StageTable &stage_table() { static StageTable t; return t; }
++}
++
++bool stage_times() {
++  static const bool on = std::getenv("INTELLECT_WEBGPU_STAGE_TIMES") != nullptr;
++  return on;
++}
++
++void encode_timed(DeviceState &state, WGPUCommandEncoder encoder, std::span<const Dispatch> dispatches,
++                  std::function<void()> submit) {
++  const Procs &p = procs();
++  std::vector<const Dispatch *> live;
++  for (const auto &d : dispatches) if (d.groups_x) live.push_back(&d);
++  const uint32_t n = static_cast<uint32_t>(live.size());
++  if (!n) { submit(); return; }
++  WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
++  qd.type = WGPUQueryType_Timestamp;
++  qd.count = 2 * n;
++  Ref<WGPUQuerySet> set(p.DeviceCreateQuerySet(state.device.get(), &qd), p.QuerySetRelease);
++  const size_t bytes = size_t(16) * n;
++  auto resolve = create_buffer(state, bytes, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
++  auto read = create_buffer(state, bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
++  for (uint32_t i = 0; i < n; i++) {
++    WGPUPassTimestampWrites tw = WGPU_PASS_TIMESTAMP_WRITES_INIT;
++    tw.querySet = set.get();
++    tw.beginningOfPassWriteIndex = 2 * i;
++    tw.endOfPassWriteIndex = 2 * i + 1;
++    WGPUComputePassDescriptor pd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
++    pd.timestampWrites = &tw;
++    Ref<WGPUComputePassEncoder> pass(p.CommandEncoderBeginComputePass(encoder, &pd), p.ComputePassEncoderRelease);
++    p.ComputePassEncoderSetPipeline(pass.get(), live[i]->pipeline.get());
++    p.ComputePassEncoderSetBindGroup(pass.get(), 0, live[i]->bind_group.get(), 0, nullptr);
++    p.ComputePassEncoderDispatchWorkgroups(pass.get(), live[i]->groups_x, live[i]->groups_y, 1);
++    p.ComputePassEncoderEnd(pass.get());
++  }
++  p.CommandEncoderResolveQuerySet(encoder, set.get(), 0, 2 * n, resolve.get(), 0);
++  p.CommandEncoderCopyBufferToBuffer(encoder, resolve.get(), 0, read.get(), 0, bytes);
++  submit();
++  std::vector<std::uint64_t> t(2 * n);
++  read_back(state, read.get(), bytes, t.data(), "stage timestamps");
++  auto &table = stage_table();
++  std::lock_guard lock(table.mutex);
++  for (uint32_t i = 0; i < n; i++) {
++    const double ns = t[2 * i + 1] > t[2 * i] ? double(t[2 * i + 1] - t[2 * i]) : 0.0;
++    auto &row = table.rows[live[i]->label];
++    row.calls++;
++    row.total += ns;
++    row.best = std::min(row.best, ns);
++    row.times.push_back(ns);
++  }
++}
++
+ void check_binding(const DeviceState &state, size_t bytes, const std::string &what) {
+   const WGPULimits &limits = state.limits;
+   if (bytes > limits.maxStorageBufferBindingSize || bytes > limits.maxBufferSize)
+diff --git a/src/backends/webgpu/dispatch.hpp b/src/backends/webgpu/dispatch.hpp
+index a9f3ffd1..5798d844 100644
+--- a/src/backends/webgpu/dispatch.hpp
++++ b/src/backends/webgpu/dispatch.hpp
+@@ -1,6 +1,7 @@
+ #ifndef WEBGPU_DISPATCH_HPP
+ #define WEBGPU_DISPATCH_HPP
+ 
++#include <functional>
+ #include "backends/webgpu/dawn.hpp"
+ #include "compiler/kernel.hpp"
+ #include <cstdint>
+@@ -23,7 +24,11 @@ struct Dispatch {
+   Ref<WGPUComputePipeline> pipeline;
+   Ref<WGPUBindGroup> bind_group;
+   std::uint32_t groups_x = 0, groups_y = 0;
++  std::string label;
+ };
++bool stage_times();
++void encode_timed(DeviceState &state, WGPUCommandEncoder encoder, std::span<const Dispatch> dispatches,
++                  std::function<void()> submit);
+ Dispatch create_dispatch(DeviceState &state, const KernelLaunch &launch,
+                          std::span<const WGPUBuffer> buffers, std::span<const size_t> bytes);
+ void encode(WGPUComputePassEncoder pass, std::span<const Dispatch> dispatches);
+diff --git a/src/backends/webgpu/jit.cpp b/src/backends/webgpu/jit.cpp
+index 8c7eca0f..e7001dad 100644
+--- a/src/backends/webgpu/jit.cpp
++++ b/src/backends/webgpu/jit.cpp
+@@ -209,6 +209,17 @@ void WebGpuKernel::run_into(std::span<float> output) const {
+       p.QueueWriteBuffer(state.queue.get(), k.binding_buffers.back(), 0, output.data(), out.byte_size);
+     Ref<WGPUCommandEncoder> encoder(p.DeviceCreateCommandEncoder(state.device.get(), nullptr),
+                                     p.CommandEncoderRelease);
++    if (stage_times()) {
++      encode_timed(state, encoder.get(), k.dispatches, [&] {
++        if (out.byte_size)
++          p.CommandEncoderCopyBufferToBuffer(encoder.get(), k.binding_buffers.back(), 0, k.readback.get(), 0,
++                                             buffer_bytes(out.byte_size));
++        Ref<WGPUCommandBuffer> commands(p.CommandEncoderFinish(encoder.get(), nullptr), p.CommandBufferRelease);
++        WGPUCommandBuffer submitted = commands.get();
++        p.QueueSubmit(state.queue.get(), 1, &submitted);
++      });
++      return;
++    }
+     {
+       Ref<WGPUComputePassEncoder> pass(p.CommandEncoderBeginComputePass(encoder.get(), nullptr),
+                                        p.ComputePassEncoderRelease);
+diff --git a/src/backends/webgpu/program.cpp b/src/backends/webgpu/program.cpp
+index e896cf48..da50ef6f 100644
+--- a/src/backends/webgpu/program.cpp
++++ b/src/backends/webgpu/program.cpp
+@@ -263,6 +263,10 @@ void ProgramExecutor::run() {
+   std::lock_guard lock(self.state->mutex);
+   scoped(lock, *self.state, "running a program", [&] {
+     auto encoder = self.encoder();
++    if (stage_times()) {
++      encode_timed(*self.state, encoder.get(), self.dispatches, [&] { self.submit(encoder.get()); });
++      return;
++    }
+     Ref<WGPUComputePassEncoder> pass(p.CommandEncoderBeginComputePass(encoder.get(), nullptr),
+                                      p.ComputePassEncoderRelease);
+     encode(pass.get(), self.dispatches);
+diff --git a/src/backends/webgpu/render.cpp b/src/backends/webgpu/render.cpp
+index 0198460f..45f7cbc9 100644
+--- a/src/backends/webgpu/render.cpp
++++ b/src/backends/webgpu/render.cpp
+@@ -11,6 +11,7 @@
+ #include <sstream>
+ #include <stdexcept>
+ #include <unordered_map>
++#include <unordered_set>
+ 
+ namespace {
+ 
+@@ -1032,6 +1033,55 @@ std::vector<size_t> wgsl_stage_bindings(const KernelLaunch &launch) {
+ 
+ constexpr std::size_t wgsl_small_tiled_stage = std::size_t(1) << 16;
+ 
++
++namespace {
++bool movement_op(Op op) { return op == Op::RESHAPE || op == Op::PERMUTE; }
++std::string shape_text(const std::vector<int> &shape) {
++  std::string t = "[";
++  for (size_t i = 0; i < shape.size(); i++) t += (i ? "x" : "") + std::to_string(shape[i]);
++  return t + "]";
++}
++std::unordered_map<const IOp *, std::string> stored_attention_labels(const KernelPlan &plan) {
++  std::unordered_map<const IOp *, std::string> labels;
++  std::unordered_set<const IOp *> seen;
++  std::vector<const IOp *> all, stack;
++  for (const auto &st : plan.stages) stack.push_back(st.value.get());
++  while (!stack.empty()) {
++    const IOp *n = stack.back(); stack.pop_back();
++    if (!seen.insert(n).second) continue;
++    all.push_back(n);
++    for (const auto &s : n->src) stack.push_back(s.get());
++  }
++  for (const IOp *m2 : all) {
++    if (m2->op != Op::MATMUL) continue;
++    const IOp *probs = m2->src[0].get();
++    while (movement_op(probs->op)) probs = probs->src[0].get();
++    if (probs->op != Op::DIV || probs->src[0]->op != Op::EXP) continue;
++    std::vector<const IOp *> region{m2}, todo{probs};
++    std::unordered_set<const IOp *> visited;
++    const IOp *scores = nullptr;
++    bool masked = false;
++    while (!todo.empty()) {
++      const IOp *n = todo.back(); todo.pop_back();
++      if (!visited.insert(n).second) continue;
++      if (n->op == Op::MATMUL) { scores = n; region.push_back(n); continue; }
++      if (n->op == Op::ARRAY || n->op == Op::CONST) {
++        size_t numel = 1; for (int d : n->shape) numel *= size_t(d);
++        if (numel > 1) masked = true;
++        continue;
++      }
++      region.push_back(n);
++      for (const auto &s : n->src) todo.push_back(s.get());
++    }
++    if (!scores) continue;
++    const std::string label = std::string(masked ? "masked" : "unmasked") + " " + shape_text(scores->shape) +
++                              " d" + std::to_string(scores->src[0]->shape.back());
++    for (const IOp *n : region) labels.emplace(n, label);
++  }
++  return labels;
++}
++}
++
+ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
+   validate_kernel_name(kernel_name);
+   Linearizer lin;
+@@ -1049,6 +1099,7 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
+     return text + (text.empty() ? "" : "\n");
+   };
+   const auto fused = attentions(plan);
++  const auto stage_labels = stored_attention_labels(plan);
+   for (size_t k = 0; k < stages.size(); k++) {
+     const StagePlan &stage = *stages[k];
+     const StageDescriptor &spec = lin.stage_specs[k];
+@@ -1089,7 +1140,13 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
+     for (int h = 0; h < HelperCount; h++)
+       used[h] = used[h] || stage_used[h];
+     body += (k ? "\n" : "") + text.str();
+-    launch.source = prelude(stage_used) + text.str();
++    {
++      std::string cls = "other";
++      if (a) cls = "fused " + shape_text(a->product->shape) + " d" + std::to_string(a->head());
++      else if (auto it = stage_labels.find(stage.value.get()); it != stage_labels.end()) cls = "stored " + it->second;
++      launch.source = "// " + cls + "," + op_to_str(stage.value->op) + " " + shape_text(stage.value->shape) + "\n" +
++                      prelude(stage_used) + text.str();
++    }
+     code.launches.push_back(std::move(launch));
+   }
+   code.source = prelude(used) + body;
+diff --git a/src/compiler/schedule.cpp b/src/compiler/schedule.cpp
+index f5815623..f2ebb814 100644
+--- a/src/compiler/schedule.cpp
++++ b/src/compiler/schedule.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "compiler/schedule.hpp"
+ #include "compiler/recipe.hpp"
+ #include "compiler/schedule_internal.hpp"
+@@ -1619,11 +1620,15 @@ std::optional<Attention> match_attention(const IOpPtr &value,
+       std::vector<int>(value->shape.begin(), value->shape.end() - 1) != rows)
+     return std::nullopt;
+   const auto count = element_count(shape);
+-  if (a.head() < 1 || a.head() > wgsl_attention_max_head || a.value_head() < 1 ||
+-      a.value_head() > wgsl_attention_max_head ||
++  static const int max_head = std::getenv("INTELLECT_WEBGPU_ATTENTION_MAX_HEAD")
++                                  ? std::atoi(std::getenv("INTELLECT_WEBGPU_ATTENTION_MAX_HEAD"))
++                                  : wgsl_attention_max_head;
++  if (a.head() < 1 || a.head() > max_head || a.value_head() < 1 ||
++      a.value_head() > max_head ||
+       a.keys() < 1 || count < 1 || count > std::numeric_limits<int>::max())
+     return std::nullopt;
+-  if (a.splits_keys() && (a.keys() > wgsl_attention_split_max_keys ||
++  // With the head limit moved, the split-keys limits are off too.
++  if (a.splits_keys() && max_head == wgsl_attention_max_head && (a.keys() > wgsl_attention_split_max_keys ||
+                           std::int64_t(a.queries()) * a.keys() > wgsl_attention_split_max_work))
+     return std::nullopt;
+   if (!strided_view(a.v()))
+@@ -1703,7 +1708,8 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
+   const auto rereadable = rereadable_values(graph);
+   auto result = partition(roots, graph.order, {}, {}, views);
+   std::vector<Attention> attentions;
+-  if (backend == genType::WGSL && sum_order(mode, backend) == SumOrder::Reordered)
++  if (backend == genType::WGSL && sum_order(mode, backend) == SumOrder::Reordered &&
++      !std::getenv("INTELLECT_WEBGPU_STORED_ATTENTION"))
+     for (const auto &node : graph.order)
+       if (auto a = match_attention(node, graph.consumers))
+         attentions.push_back(std::move(*a));

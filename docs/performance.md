@@ -227,7 +227,7 @@ why a stage has its schedule:
 | `..., in 32-thread blocks` | either of the two above as a sum or mean in [32-thread blocks](#cuda-reduction-launch-selection): `local(0,32)` |
 | `scalar reduction of a fused producer` | a CUDA sum or mean that would take 32-thread blocks but evaluates a fused producer |
 | `row group with tree sums` | a [CUDA row group](#cuda-row-groups) |
-| `attention with an online softmax over N keys` | a WebGPU [fused attention](webgpu.md#attention), N the key count |
+| `attention with an online softmax over N keys` | a WebGPU [fused attention](webgpu.md#attention), N the key count; `masked attention ...` when a mask adds to its scores |
 | `tuning candidate scalar`, `tuning candidate tile16` | a matmul stage whose schedule [opt-in tuning](cuda.md#optional-autotuning) changed |
 
 A `; fused matmul epilogue`, `; fused reduction epilogue`, or `; fused reduction prologue`

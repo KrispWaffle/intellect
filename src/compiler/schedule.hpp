@@ -165,16 +165,23 @@ std::vector<std::optional<RowGroup>> row_groups(const KernelPlan &plan);
 //   sum     = REDUCE Sum of e, last axis, keepdims
 //   e       = EXP(SUB(scores, max))
 //   max     = REDUCE Max of scores, last axis, keepdims
-//   scores  = product, or MUL of product and a scalar constant (either side)
+//   scores  = scaled, or ADD of scaled and a mask (either side)
+//   scaled  = product, MUL of product and a scalar constant (either side),
+//             or DIV of product by a scalar constant
 //   product = MATMUL(q, k)                          [lead..., queries, keys]
 // Only the region reads its nodes between value and product, value's leading
-// axes are product's, and q, k and v are inputs, stored values or in-place
-// views of those. Limits: 1 <= head, value_head <= wgsl_attention_max_head,
+// axes are product's, and q, k, v and the mask are inputs, stored values or
+// in-place views of those. The mask broadcasts into product's shape as an
+// elementwise operand does, so a [queries, keys] mask serves every lead.
+// Limits: 1 <= head, value_head <= wgsl_attention_max_head,
 // queries >= wgsl_attention_rows, keys >= 1, and product's element count
 // fits an int, since the scalar program indexes it.
 struct Attention {
   IOpPtr value, product, max, sum;
+  // scaled is product * scale, or product / scale when divides.
   float scale = 1.0f;
+  bool divides = false;
+  IOpPtr mask;
   const IOpPtr &q() const { return product->src[0]; }
   const IOpPtr &k() const { return product->src[1]; }
   const IOpPtr &v() const { return value->src[1]; }
@@ -187,6 +194,9 @@ struct Attention {
            (static_cast<std::uint64_t>(queries()) * static_cast<std::uint64_t>(keys()));
   }
 };
+// WebGPU guarantees a shader stage 8 storage buffers, and a WGSL stage binds
+// one of them for its output.
+inline constexpr size_t wgsl_max_stage_reads = 7;
 inline constexpr int wgsl_attention_rows = 64;
 inline constexpr int wgsl_attention_max_head = 80;
 // One entry per stage of plan: the attention a WgslAttention stage computes,

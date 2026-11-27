@@ -268,6 +268,9 @@ static void fused_attention() {
     HostTensor q, k, v;
     std::optional<int> heads;
     float scale;
+    std::optional<HostTensor> mask = std::nullopt;
+    bool divides = false;
+    std::optional<HostTensor> weight = std::nullopt, bias = std::nullopt;
   };
   std::vector<Case> cases{
       {"Stable Diffusion's layout", host({2, 300, 320}), host({2, 300, 320}), host({2, 300, 320}), 8,
@@ -301,6 +304,28 @@ static void fused_attention() {
     }
     specials.v.values[inf_value_key * 40 + 3] = std::numeric_limits<float>::infinity();
     cases.push_back(specials);
+    const float inf = std::numeric_limits<float>::infinity();
+    HostTensor causal{{130, 130}, std::vector<float>(130 * 130, 0.0f)};
+    for (int i = 0; i < 130; ++i)
+      for (int j = i + 1; j < 130; ++j) causal.values[i * 130 + j] = -inf;
+    cases.push_back({"GPT-2's causal mask and division", host({1, 130, 128}), host({1, 130, 128}),
+                     host({1, 130, 128}), 2, 8.0f, causal, true});
+    HostTensor exact_weight{{128, 128}, std::vector<float>(128 * 128, 0.0f)};
+    for (int i = 0; i < 128; ++i) exact_weight.values[i * 128 + (i * 37 + 5) % 128] = 2.0f;
+    cases.push_back({"projections with a bias", host({1, 130, 128}), host({1, 130, 128}), host({1, 130, 128}), 2,
+                     8.0f, causal, true, exact_weight, host({128})});
+    auto per_head = host({2, 3, 1, 77});
+    for (size_t i = 0; i < per_head.values.size(); i += 5) per_head.values[i] = -inf;
+    cases.push_back({"a mask per head over 77 keys", host({2, 70, 48}), host({2, 77, 48}), host({2, 77, 48}), 3,
+                     0.25f, per_head});
+    HostTensor rows{{100, 100}, std::vector<float>(100 * 100, 0.0f)};
+    for (int j = 0; j < 100; ++j) {
+      rows.values[3 * 100 + j] = rows.values[4 * 100 + j] = -inf;
+      rows.values[5 * 100 + j] = j < 50 ? -inf : 0.0f;
+      rows.values[6 * 100 + j] = j < 99 ? -inf : 0.5f;
+    }
+    cases.push_back({"masked rows and tiles", host({1, 100, 40}), host({1, 100, 40}), host({1, 100, 40}), 1,
+                     1.0f / std::sqrt(40.0f), rows});
   }
   for (const auto &c : cases) {
     auto heads = [&](const HostTensor &x) {
@@ -311,16 +336,25 @@ static void fused_attention() {
       if (!c.heads) return x;
       return permute(reshape(x, {x->shape[0], x->shape[1], *c.heads, x->shape[2] / *c.heads}), {0, 2, 1, 3});
     };
-    const auto hq = heads(c.q), hk = heads(c.k), hv = heads(c.v);
+    auto projected = [&](const HostTensor &x) {
+      return c.weight ? host_binary('+', host_matmul(x, *c.weight), *c.bias) : x;
+    };
+    auto project = [&](const HostTensor &x) {
+      return c.weight ? matmul(input(x), input(*c.weight)) + input(*c.bias) : input(x);
+    };
+    const auto hq = heads(projected(c.q)), hk = heads(projected(c.k)), hv = heads(projected(c.v));
     auto scores = host_matmul(hq, host_permute(hk, last_two(hk.shape.size())));
-    if (c.scale != 1.0f) scores = host_binary('*', scores, host_scalar(c.scale));
+    if (c.scale != 1.0f) scores = host_binary(c.divides ? '/' : '*', scores, host_scalar(c.scale));
+    if (c.mask) scores = host_binary('+', scores, *c.mask);
     const auto probs = host_softmax(scores, static_cast<int>(scores.shape.size()) - 1, false);
     auto magnitude = hv;
     for (float &x : magnitude.values) x = std::fabs(x);
     const auto want = host_matmul(probs, hv), bound = host_matmul(probs, magnitude);
 
-    auto product = matmul(split(input(c.q)), permute(split(input(c.k)), last_two(hk.shape.size())));
-    auto out = matmul(nn::softmax(c.scale == 1.0f ? product : product * tensor(c.scale)), split(input(c.v)));
+    auto product = matmul(split(project(c.q)), permute(split(project(c.k)), last_two(hk.shape.size())));
+    auto scores_of = c.scale == 1.0f ? product : c.divides ? product / tensor(c.scale) : product * tensor(c.scale);
+    if (c.mask) scores_of = scores_of + input(*c.mask);
+    auto out = matmul(nn::softmax(scores_of), split(project(c.v)));
     CompileOptions options{Device::webgpu()};
     options.graph = GraphCompileOptions{};
     options.graph->schedule = ScheduleMode::Default;

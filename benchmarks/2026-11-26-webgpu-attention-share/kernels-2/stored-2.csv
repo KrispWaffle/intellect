@@ -1,0 +1,131 @@
+gpt2_256_stage_0,// other,PERMUTE [1x12x256x64],3254,16.750144,5.148,4.256,5.024
+gpt2_256_stage_1,// other,PERMUTE [1x12x64x256],3254,24.842208,7.634,6.784,7.680
+gpt2_256_stage_2,// stored masked [1x12x256x256] d64,ADD [1x12x256x256],3254,63.976960,19.661,18.240,19.680
+gpt2_256_stage_3,// stored masked [1x12x256x256] d64,REDUCE [1x12x256x1],3254,26.244160,8.065,7.840,7.968
+gpt2_256_stage_4,// stored masked [1x12x256x256] d64,EXP [1x12x256x256],3254,23.184096,7.125,6.752,7.104
+gpt2_256_stage_5,// stored masked [1x12x256x256] d64,REDUCE [1x12x256x1],3254,26.064640,8.010,7.904,8.000
+gpt2_256_stage_6,// stored masked [1x12x256x256] d64,DIV [1x12x256x256],3254,21.886912,6.726,6.656,6.720
+gpt2_256_stage_7,// other,PERMUTE [1x12x256x64],3254,12.769376,3.924,3.744,3.936
+gpt2_256_stage_8,// stored masked [1x12x256x256] d64,MATMUL [1x12x256x64],3254,87.880992,27.007,26.720,27.008
+clip_77_stage_0,// other,PERMUTE [1x12x77x64],4642,16.186464,3.487,3.424,3.488
+clip_77_stage_1,// other,PERMUTE [1x12x64x77],4642,18.456096,3.976,3.776,3.840
+clip_77_stage_2,// stored masked [1x12x77x77] d64,ADD [1x12x77x77],4642,41.993696,9.046,7.872,9.216
+clip_77_stage_3,// stored masked [1x12x77x77] d64,REDUCE [1x12x77x1],4642,19.422624,4.184,4.096,4.160
+clip_77_stage_4,// stored masked [1x12x77x77] d64,EXP [1x12x77x77],4642,14.591584,3.143,3.040,3.104
+clip_77_stage_5,// stored masked [1x12x77x77] d64,REDUCE [1x12x77x1],4642,20.457696,4.407,4.064,4.128
+clip_77_stage_6,// stored masked [1x12x77x77] d64,DIV [1x12x77x77],4642,18.694528,4.027,3.040,3.968
+clip_77_stage_7,// other,PERMUTE [1x12x77x64],4642,14.992768,3.230,3.072,3.200
+clip_77_stage_8,// stored masked [1x12x77x77] d64,MATMUL [1x12x77x64],4642,36.900384,7.949,7.680,7.904
+smollm2_360m_512_stage_0,// other,PERMUTE [5x3x512x64],1728,12.387808,7.169,5.856,7.136
+smollm2_360m_512_stage_1,// other,PERMUTE [5x3x64x512],1728,44.827616,25.942,11.392,25.824
+smollm2_360m_512_stage_2,// stored masked [5x3x512x512] d64,ADD [5x3x512x512],1728,120.657728,69.825,68.512,69.696
+smollm2_360m_512_stage_3,// stored masked [5x3x512x512] d64,REDUCE [5x3x512x1],1728,27.674240,16.015,15.776,16.000
+smollm2_360m_512_stage_4,// stored masked [5x3x512x512] d64,EXP [5x3x512x512],1728,40.184864,23.255,22.176,23.232
+smollm2_360m_512_stage_5,// stored masked [5x3x512x512] d64,REDUCE [5x3x512x1],1728,21.169312,12.251,12.096,12.256
+smollm2_360m_512_stage_6,// stored masked [5x3x512x512] d64,DIV [5x3x512x512],1728,37.963456,21.970,21.792,21.952
+smollm2_360m_512_stage_7,// other,PERMUTE [5x3x512x64],1728,9.057312,5.242,5.152,5.248
+smollm2_360m_512_stage_8,// stored masked [5x3x512x512] d64,MATMUL [5x3x512x64],1728,173.597568,100.462,99.808,100.448
+smollm2_360m_decode_stage_0,// other,PERMUTE [1x5x3x64],4904,16.592288,3.383,3.328,3.360
+smollm2_360m_decode_stage_1,// other,PERMUTE [1x5x64x512],4904,36.405792,7.424,6.176,7.456
+smollm2_360m_decode_stage_2,// stored masked [1x5x3x512] d64,ADD [1x5x3x512],4904,24.307904,4.957,4.512,4.960
+smollm2_360m_decode_stage_3,// stored masked [1x5x3x512] d64,REDUCE [1x5x3x1],4904,19.816480,4.041,3.968,4.032
+smollm2_360m_decode_stage_4,// stored masked [1x5x3x512] d64,EXP [1x5x3x512],4904,14.616896,2.981,2.912,2.976
+smollm2_360m_decode_stage_5,// stored masked [1x5x3x512] d64,REDUCE [1x5x3x1],4904,18.682080,3.810,3.584,3.648
+smollm2_360m_decode_stage_6,// stored masked [1x5x3x512] d64,DIV [1x5x3x512],4904,19.571392,3.991,2.912,4.288
+smollm2_360m_decode_stage_7,// other,PERMUTE [1x5x512x64],4904,18.939520,3.862,3.616,3.808
+smollm2_360m_decode_stage_8,// stored masked [1x5x3x512] d64,MATMUL [1x5x3x64],4904,66.852864,13.632,13.312,13.568
+smollm2_1b7_decode_stage_0,// other,PERMUTE [1x32x64x512],4496,109.539040,24.364,21.600,24.384
+smollm2_1b7_decode_stage_1,// stored masked [1x32x1x512] d64,ADD [1x32x1x512],4496,24.334688,5.413,4.864,5.280
+smollm2_1b7_decode_stage_2,// stored masked [1x32x1x512] d64,REDUCE [1x32x1x1],4496,22.646592,5.037,4.000,5.248
+smollm2_1b7_decode_stage_3,// stored masked [1x32x1x512] d64,EXP [1x32x1x512],4496,14.157056,3.149,2.944,3.104
+smollm2_1b7_decode_stage_4,// stored masked [1x32x1x512] d64,REDUCE [1x32x1x1],4496,16.564192,3.684,3.584,3.648
+smollm2_1b7_decode_stage_5,// stored masked [1x32x1x512] d64,DIV [1x32x1x512],4496,13.424064,2.986,2.912,2.976
+smollm2_1b7_decode_stage_6,// other,PERMUTE [1x32x512x64],4496,38.009728,8.454,7.872,8.448
+smollm2_1b7_decode_stage_7,// stored masked [1x32x1x512] d64,MATMUL [1x32x1x64],4496,62.221824,13.839,13.568,13.824
+decode_4096_stage_0,// other,PERMUTE [1x8x64x4096],2976,164.063840,55.129,42.304,55.264
+decode_4096_stage_1,// stored masked [1x8x1x4096] d64,ADD [1x8x1x4096],2976,19.826560,6.662,6.304,6.656
+decode_4096_stage_2,// stored masked [1x8x1x4096] d64,REDUCE [1x8x1x1],2976,13.653888,4.588,4.512,4.576
+decode_4096_stage_3,// stored masked [1x8x1x4096] d64,EXP [1x8x1x4096],2976,9.101504,3.058,3.008,3.040
+decode_4096_stage_4,// stored masked [1x8x1x4096] d64,REDUCE [1x8x1x1],2976,12.385632,4.162,4.128,4.160
+decode_4096_stage_5,// stored masked [1x8x1x4096] d64,DIV [1x8x1x4096],2976,8.966144,3.013,2.944,3.008
+decode_4096_stage_6,// other,PERMUTE [1x8x4096x64],2976,41.592896,13.976,12.864,13.984
+decode_4096_stage_7,// stored masked [1x8x1x4096] d64,MATMUL [1x8x1x64],2976,264.168576,88.766,88.032,88.736
+queries_1_1024_stage_0,// other,PERMUTE [1x8x64x1024],4539,70.433280,15.517,13.344,15.616
+queries_1_1024_stage_1,// stored masked [1x8x1x1024] d64,ADD [1x8x1x1024],4539,22.757600,5.014,4.640,4.992
+queries_1_1024_stage_2,// stored masked [1x8x1x1024] d64,REDUCE [1x8x1x1],4539,19.291168,4.250,4.160,4.224
+queries_1_1024_stage_3,// stored masked [1x8x1x1024] d64,EXP [1x8x1x1024],4539,14.074464,3.101,2.912,2.976
+queries_1_1024_stage_4,// stored masked [1x8x1x1024] d64,REDUCE [1x8x1x1],4539,21.812032,4.805,3.744,5.024
+queries_1_1024_stage_5,// stored masked [1x8x1x1024] d64,DIV [1x8x1x1024],4539,14.074304,3.101,2.880,3.040
+queries_1_1024_stage_6,// other,PERMUTE [1x8x1024x64],4539,25.702208,5.663,5.344,5.600
+queries_1_1024_stage_7,// stored masked [1x8x1x1024] d64,MATMUL [1x8x1x64],4539,111.563296,24.579,24.256,24.544
+queries_1_2048_stage_0,// other,PERMUTE [1x8x64x2048],3907,96.260512,24.638,21.856,24.672
+queries_1_2048_stage_1,// stored masked [1x8x1x2048] d64,ADD [1x8x1x2048],3907,21.217504,5.431,4.960,5.280
+queries_1_2048_stage_2,// stored masked [1x8x1x2048] d64,REDUCE [1x8x1x1],3907,21.229792,5.434,4.288,5.632
+queries_1_2048_stage_3,// stored masked [1x8x1x2048] d64,EXP [1x8x1x2048],3907,12.154976,3.111,2.944,3.072
+queries_1_2048_stage_4,// stored masked [1x8x1x2048] d64,REDUCE [1x8x1x1],3907,15.580512,3.988,3.872,3.936
+queries_1_2048_stage_5,// stored masked [1x8x1x2048] d64,DIV [1x8x1x2048],3907,11.668448,2.987,2.912,2.976
+queries_1_2048_stage_6,// other,PERMUTE [1x8x2048x64],3907,33.271808,8.516,7.872,8.512
+queries_1_2048_stage_7,// stored masked [1x8x1x2048] d64,MATMUL [1x8x1x64],3907,179.675744,45.988,45.408,45.984
+queries_3_stage_0,// other,PERMUTE [1x8x3x64],4411,14.839680,3.364,3.296,3.360
+queries_3_stage_1,// other,PERMUTE [1x8x64x1024],4411,66.784032,15.140,13.184,15.200
+queries_3_stage_2,// stored masked [1x8x3x1024] d64,ADD [1x8x3x1024],4411,24.174848,5.481,4.992,5.504
+queries_3_stage_3,// stored masked [1x8x3x1024] d64,REDUCE [1x8x3x1],4411,19.250528,4.364,4.160,4.224
+queries_3_stage_4,// stored masked [1x8x3x1024] d64,EXP [1x8x3x1024],4411,17.696960,4.012,2.944,4.192
+queries_3_stage_5,// stored masked [1x8x3x1024] d64,REDUCE [1x8x3x1],4411,17.035776,3.862,3.744,3.808
+queries_3_stage_6,// stored masked [1x8x3x1024] d64,DIV [1x8x3x1024],4411,13.341600,3.025,2.944,2.976
+queries_3_stage_7,// other,PERMUTE [1x8x1024x64],4411,25.347328,5.746,5.376,5.728
+queries_3_stage_8,// stored masked [1x8x3x1024] d64,MATMUL [1x8x3x64],4411,106.367424,24.114,23.648,24.064
+queries_3_2048_stage_0,// other,PERMUTE [1x8x3x64],3812,12.811072,3.361,3.296,3.360
+queries_3_2048_stage_1,// other,PERMUTE [1x8x64x2048],3812,93.855808,24.621,22.304,24.576
+queries_3_2048_stage_2,// stored masked [1x8x3x2048] d64,ADD [1x8x3x2048],3812,30.966784,8.124,6.720,8.256
+queries_3_2048_stage_3,// stored masked [1x8x3x2048] d64,REDUCE [1x8x3x1],3812,16.672032,4.374,4.256,4.320
+queries_3_2048_stage_4,// stored masked [1x8x3x2048] d64,EXP [1x8x3x2048],3812,11.704096,3.070,2.976,3.040
+queries_3_2048_stage_5,// stored masked [1x8x3x2048] d64,REDUCE [1x8x3x1],3812,14.972928,3.928,3.840,3.936
+queries_3_2048_stage_6,// stored masked [1x8x3x2048] d64,DIV [1x8x3x2048],3812,11.606944,3.045,2.976,3.040
+queries_3_2048_stage_7,// other,PERMUTE [1x8x2048x64],3812,31.065888,8.149,7.808,8.128
+queries_3_2048_stage_8,// stored masked [1x8x3x2048] d64,MATMUL [1x8x3x64],3812,171.904704,45.096,44.224,45.056
+queries_4_stage_0,// other,PERMUTE [1x8x4x64],4350,14.557504,3.347,3.296,3.328
+queries_4_stage_1,// other,PERMUTE [1x8x64x1024],4350,65.875360,15.144,13.216,15.168
+queries_4_stage_2,// stored masked [1x8x4x1024] d64,ADD [1x8x4x1024],4350,28.720800,6.602,6.112,6.592
+queries_4_stage_3,// stored masked [1x8x4x1024] d64,REDUCE [1x8x4x1],4350,19.296640,4.436,4.192,4.256
+queries_4_stage_4,// stored masked [1x8x4x1024] d64,EXP [1x8x4x1024],4350,17.341824,3.987,2.976,3.872
+queries_4_stage_5,// stored masked [1x8x4x1024] d64,REDUCE [1x8x4x1],4350,16.653888,3.828,3.712,3.776
+queries_4_stage_6,// stored masked [1x8x4x1024] d64,DIV [1x8x4x1024],4350,13.254016,3.047,2.944,3.008
+queries_4_stage_7,// other,PERMUTE [1x8x1024x64],4350,24.930304,5.731,5.312,5.728
+queries_4_stage_8,// stored masked [1x8x4x1024] d64,MATMUL [1x8x4x64],4350,111.464640,25.624,25.472,25.600
+queries_4_512_stage_0,// other,PERMUTE [1x8x4x64],4864,16.225568,3.336,3.296,3.328
+queries_4_512_stage_1,// other,PERMUTE [1x8x64x512],4864,44.671488,9.184,7.808,9.184
+queries_4_512_stage_2,// stored masked [1x8x4x512] d64,ADD [1x8x4x512],4864,25.277088,5.197,4.736,5.184
+queries_4_512_stage_3,// stored masked [1x8x4x512] d64,REDUCE [1x8x4x1],4864,19.574944,4.024,3.968,4.000
+queries_4_512_stage_4,// stored masked [1x8x4x512] d64,EXP [1x8x4x512],4864,14.973984,3.079,2.944,3.008
+queries_4_512_stage_5,// stored masked [1x8x4x512] d64,REDUCE [1x8x4x1],4864,21.183232,4.355,3.584,4.352
+queries_4_512_stage_6,// stored masked [1x8x4x512] d64,DIV [1x8x4x512],4864,16.462400,3.385,2.912,3.424
+queries_4_512_stage_7,// other,PERMUTE [1x8x512x64],4864,21.152160,4.349,4.032,4.320
+queries_4_512_stage_8,// stored masked [1x8x4x512] d64,MATMUL [1x8x4x64],4864,70.021088,14.396,14.176,14.336
+queries_6_512_stage_0,// other,PERMUTE [1x8x6x64],4908,16.427328,3.347,3.296,3.328
+queries_6_512_stage_1,// other,PERMUTE [1x8x64x512],4908,44.879616,9.144,7.808,9.120
+queries_6_512_stage_2,// stored masked [1x8x6x512] d64,ADD [1x8x6x512],4908,26.833984,5.467,4.960,5.472
+queries_6_512_stage_3,// stored masked [1x8x6x512] d64,REDUCE [1x8x6x1],4908,19.687808,4.011,3.936,4.000
+queries_6_512_stage_4,// stored masked [1x8x6x512] d64,EXP [1x8x6x512],4908,15.313984,3.120,2.944,3.040
+queries_6_512_stage_5,// stored masked [1x8x6x512] d64,REDUCE [1x8x6x1],4908,21.677344,4.417,3.584,4.512
+queries_6_512_stage_6,// stored masked [1x8x6x512] d64,DIV [1x8x6x512],4908,16.561376,3.374,2.944,3.424
+queries_6_512_stage_7,// other,PERMUTE [1x8x512x64],4908,21.312992,4.343,4.032,4.288
+queries_6_512_stage_8,// stored masked [1x8x6x512] d64,MATMUL [1x8x6x64],4908,70.494528,14.363,14.144,14.336
+queries_8_stage_0,// other,PERMUTE [1x8x8x64],4312,14.401088,3.340,3.296,3.328
+queries_8_stage_1,// other,PERMUTE [1x8x64x1024],4312,65.302784,15.144,13.216,15.200
+queries_8_stage_2,// stored masked [1x8x8x1024] d64,ADD [1x8x8x1024],4312,29.787520,6.908,6.400,6.912
+queries_8_stage_3,// stored masked [1x8x8x1024] d64,REDUCE [1x8x8x1],4312,18.952288,4.395,4.160,4.224
+queries_8_stage_4,// stored masked [1x8x8x1024] d64,EXP [1x8x8x1024],4312,17.794016,4.127,3.040,4.512
+queries_8_stage_5,// stored masked [1x8x8x1024] d64,REDUCE [1x8x8x1],4312,16.676640,3.867,3.776,3.840
+queries_8_stage_6,// stored masked [1x8x8x1024] d64,DIV [1x8x8x1024],4312,13.487232,3.128,3.040,3.104
+queries_8_stage_7,// other,PERMUTE [1x8x1024x64],4312,24.640064,5.714,5.312,5.696
+queries_8_stage_8,// stored masked [1x8x8x1024] d64,MATMUL [1x8x8x64],4312,110.370240,25.596,25.440,25.568
+queries_16_stage_0,// other,PERMUTE [1x8x16x64],4212,14.039008,3.333,3.296,3.328
+queries_16_stage_1,// other,PERMUTE [1x8x64x1024],4212,63.873216,15.165,13.152,15.232
+queries_16_stage_2,// stored masked [1x8x16x1024] d64,ADD [1x8x16x1024],4212,46.675168,11.081,10.304,10.976
+queries_16_stage_3,// stored masked [1x8x16x1024] d64,REDUCE [1x8x16x1],4212,22.525280,5.348,4.224,5.600
+queries_16_stage_4,// stored masked [1x8x16x1024] d64,EXP [1x8x16x1024],4212,15.111936,3.588,3.424,3.552
+queries_16_stage_5,// stored masked [1x8x16x1024] d64,REDUCE [1x8x16x1],4212,16.489856,3.915,3.808,3.872
+queries_16_stage_6,// stored masked [1x8x16x1024] d64,DIV [1x8x16x1024],4212,14.618784,3.471,3.392,3.456
+queries_16_stage_7,// other,PERMUTE [1x8x1024x64],4212,23.905792,5.676,5.312,5.696
+queries_16_stage_8,// stored masked [1x8x16x1024] d64,MATMUL [1x8x16x64],4212,108.093024,25.663,25.472,25.632

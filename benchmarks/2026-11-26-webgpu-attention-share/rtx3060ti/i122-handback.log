@@ -1,0 +1,78 @@
+/home/user1/i122-out/main/src/compiler/linearize.cpp: In member function ‘void Linearizer::emit_scatter_stage(const StagePlan&, const IOpPtr&)’:
+/home/user1/i122-out/main/src/compiler/linearize.cpp:1241:76: warning: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1241 |       apply(valid, lower(add(first, times(add(own, times(slice_index, rows / groups)), apart))),
+      |                                                                       ~~~~~^~~~~~~~
+/home/user1/i122-out/main/src/compiler/linearize.cpp:1173:14: note: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ was declared here
+ 1173 |   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
+      |              ^~~~
+/home/user1/i122-out/top/src/compiler/linearize.cpp: In member function ‘void Linearizer::emit_scatter_stage(const StagePlan&, const IOpPtr&)’:
+/home/user1/i122-out/top/src/compiler/linearize.cpp:1241:76: warning: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1241 |       apply(valid, lower(add(first, times(add(own, times(slice_index, rows / groups)), apart))),
+      |                                                                       ~~~~~^~~~~~~~
+/home/user1/i122-out/top/src/compiler/linearize.cpp:1173:14: note: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ was declared here
+ 1173 |   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
+      |              ^~~~
+/home/user1/i122-out/scalar/src/compiler/linearize.cpp: In member function ‘void Linearizer::emit_scatter_stage(const StagePlan&, const IOpPtr&)’:
+/home/user1/i122-out/scalar/src/compiler/linearize.cpp:1241:76: warning: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1241 |       apply(valid, lower(add(first, times(add(own, times(slice_index, rows / groups)), apart))),
+      |                                                                       ~~~~~^~~~~~~~
+/home/user1/i122-out/scalar/src/compiler/linearize.cpp:1173:14: note: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ was declared here
+ 1173 |   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
+      |              ^~~~
+/home/user1/i122-out/vec4/src/compiler/linearize.cpp: In member function ‘void Linearizer::emit_scatter_stage(const StagePlan&, const IOpPtr&)’:
+/home/user1/i122-out/vec4/src/compiler/linearize.cpp:1241:76: warning: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1241 |       apply(valid, lower(add(first, times(add(own, times(slice_index, rows / groups)), apart))),
+      |                                                                       ~~~~~^~~~~~~~
+/home/user1/i122-out/vec4/src/compiler/linearize.cpp:1173:14: note: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ was declared here
+ 1173 |   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
+      |              ^~~~
+Thu Nov 26 10:02:12 PM UTC 2026
+ 14:02:12 up 16 days, 15:04,  3 users,  load average: 10.30, 6.06, 4.01
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 253 MiB, 0 %
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Thu Nov 26 10:04:15 PM UTC 2026
+ 14:04:15 up 16 days, 15:06,  3 users,  load average: 5.18, 5.58, 4.08
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 253 MiB, 0 %
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+attention             fused-1    fused-2   stored-1   stored-2     vec4-1     vec4-2
+clip_77                 101.2       47.2      154.6      153.5       99.9       45.7
+gpt2_256                282.0      132.4      434.1      437.3      277.0      130.5
+head_112               3537.2     2188.4     3265.8     3264.0     5364.5     2116.9
+head_128               4587.3     2938.1     3667.2     3664.4     7999.0     3115.5
+head_160              10972.2     4384.9     4292.3     4295.0     8440.0     8319.5
+head_64                1831.8     1056.0     2533.8     2535.8     1093.0     1091.5
+head_80                2233.7     1279.9     2915.1     2909.1     1280.5     1279.6
+head_96                3775.8     1503.5     3008.6     3011.8     1508.6     1502.3
+sd_16x16_cross          461.6      461.8      435.1      420.0      641.3      630.6
+sd_16x16_self          1009.8     1008.4      824.0      756.1     1558.1     1529.8
+sd_32x32_self          2623.8     2621.8     5894.4     5811.2     2462.4     2442.0
+sd_64x64_self         17053.8    17073.2   101057.7   101523.6    15546.5    15529.5
+sd_8x8_self             281.8      281.4      196.5      187.1     1009.3      355.4
+smollm2_360m_512        734.1      311.7     1393.8     1396.9      715.4      566.9
+suite_1024x8           7784.3     2813.9     3833.1     3826.9    14234.5     2581.2
+vae                  228676.0   219658.5    19431.0    19397.8   253000.9   238639.1
+==> /home/user1/i122-out/suite-main-1.txt <==
+result llm.gpt2-124m-decode tok/s 28.721 higher
+result llm.smollm2-360m-decode tok/s 68.821 higher
+
+==> /home/user1/i122-out/suite-main-2.txt <==
+result llm.gpt2-124m-decode tok/s 28.8032 higher
+result llm.smollm2-360m-decode tok/s 69.585 higher
+
+==> /home/user1/i122-out/suite-top-1.txt <==
+result llm.gpt2-124m-decode tok/s 28.3049 higher
+result llm.smollm2-360m-decode tok/s 68.64 higher
+
+==> /home/user1/i122-out/suite-top-2.txt <==
+result llm.gpt2-124m-decode tok/s 28.8006 higher
+result llm.smollm2-360m-decode tok/s 69.5116 higher

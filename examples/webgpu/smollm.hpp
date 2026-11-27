@@ -70,13 +70,18 @@ namespace smollm
       for (int i = 0; i < context; ++i)
         for (int j = i + 1; j < context; ++j)
           mask[size_t(i) * context + j] = -std::numeric_limits<float>::infinity();
-      causal = tensor({context, context}, mask);
+      causal = tensor({context, context}, std::move(mask));
       scale = tensor(1.0f / std::sqrt(float(d)));
     }
 
     T logits(const T &tokens, const T &last) const
     {
       const int d = c.head_dim, group = c.heads / c.kv_heads;
+      const auto rows = std::as_const(*causal).values();
+      std::vector<float> grouped(size_t(group) * rows.size());
+      for (int g = 0; g < group; ++g)
+        std::copy(rows.begin(), rows.end(), grouped.begin() + size_t(g) * rows.size());
+      const auto grouped_causal = tensor({group * context, context}, std::move(grouped));
       auto h = dequantized("model.embed_tokens.weight", tokens);
       for (int layer = 0; layer < c.layers; ++layer)
       {
@@ -86,8 +91,7 @@ namespace smollm
                          {c.kv_heads, group * context, d});
         auto k = rotate(linear(x, p + "self_attn.k_proj.weight"), c.kv_heads, rope_cos, rope_sin);
         auto v = heads(linear(x, p + "self_attn.v_proj.weight"), c.kv_heads);
-        auto scores = reshape(matmul(q, transpose(k)) * scale, {c.kv_heads, group, context, context}) + causal;
-        auto attention = reshape(nn::softmax(scores), {c.kv_heads, group * context, context});
+        auto attention = nn::softmax(matmul(q, transpose(k)) * scale + grouped_causal);
         auto o = reshape(permute(reshape(matmul(attention, v), {c.heads, context, d}), {1, 0, 2}),
                          {context, c.heads * d});
         h = mlp(h + linear(o, p + "self_attn.o_proj.weight"), p, &Model::linear);

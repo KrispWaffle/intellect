@@ -1,0 +1,43 @@
+ 22:29:56 up 21:27,  1 user,  load average: 1.58, 1.74, 2.02
+NVIDIA GeForce RTX 5070, 595.99.02
+Chromium 141.0.7390.37 
+== page
+{"adapter": "nvidia blackwell", "steps": [0.4442000000029802, 0.4305, 0.43040000000596046, 0.4298999999910593, 0.42990000000596046, 0.431, 0.4315, 0.43120000000298025, 0.4313999999910593, 0.432, 0.4308999999910593, 0.43120000000298025, 0.4323999999910593, 0.431, 0.43120000000298025, 0.4307999999970198, 0.4312999999970198, 0.431, 0.4321000000089407, 0.432, 0.43240000000596046, 0.4316000000089407, 0.4313999999910593, 0.43090000000596046, 0.43120000000298025, 0.4312999999970198, 0.4308999999910593, 0.431, 0.4311000000089407, 0.431, 0.4313999999910593, 0.4311000000089407, 0.43120000000298025, 0.43109999999403953, 0.44909999999403954, 0.4305, 0.43120000000298025, 0.43120000000298025, 0.43109999999403953, 0.4302999999970198], "images": [9.10479999999702, 9.0345], "load_seconds": 15.02720000000298}
+gpu memory: 18 MiB before, 3122 MiB peak
+== native
+Warning: ../src/amd/vulkan/radv_physical_device.c:2302: Could not open device /dev/dri/renderD129: Permission denied (VK_ERROR_INCOMPATIBLE_DRIVER)
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
+Stable Diffusion on WebGPU: "a photo of an astronaut riding a horse", 20 steps, guidance 7.5, seed 0
+generated text_model: 430 stages in 0.0 s
+compiled text_model in 0.8 s
+loaded the UNet in 0.0 s
+built the diffusor graph in 0.0 s
+generated diffusor: 1499 stages in 0.5 s
+compiled diffusor in 2.6 s
+step 1/20 (t = 951): 0.833 s
+step 2/20 (t = 901): 0.218 s
+step 3/20 (t = 851): 0.218 s
+step 4/20 (t = 801): 0.218 s
+step 5/20 (t = 751): 0.218 s
+step 6/20 (t = 701): 0.218 s
+step 7/20 (t = 651): 0.219 s
+step 8/20 (t = 601): 0.219 s
+step 9/20 (t = 551): 0.219 s
+step 10/20 (t = 501): 0.219 s
+step 11/20 (t = 451): 0.219 s
+step 12/20 (t = 401): 0.218 s
+step 13/20 (t = 351): 0.218 s
+step 14/20 (t = 301): 0.219 s
+step 15/20 (t = 251): 0.219 s
+step 16/20 (t = 201): 0.219 s
+step 17/20 (t = 151): 0.220 s
+step 18/20 (t = 101): 0.220 s
+step 19/20 (t = 51): 0.220 s
+step 20/20 (t = 1): 0.220 s
+generated decoder: 265 stages in 0.1 s
+compiled decoder in 0.6 s
+decoded in 0.323 s
+wrote /home/anja/.t3/worktrees/intellect/perf-webgpu-fused-atten-8ef4b0ad8e578c17/build/page-top/native.png
+gpu memory: 18 MiB before, 3144 MiB peak
+ 22:30:41 up 21:28,  1 user,  load average: 1.24, 1.65, 1.97

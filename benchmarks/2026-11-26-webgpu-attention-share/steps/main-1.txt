@@ -1,0 +1,7 @@
+result diffusion.unet-step s 0.233475 lower
+result llm.gpt2-124m-decode tok/s 125.407 higher
+result llm.smollm2-360m-decode tok/s 194.767 higher
+result kernels.matmul-1024 GFLOP/s 3515.6 higher
+result kernels.sum-8192x8192-axis1 GB/s 584.809 higher
+result kernels.attention-1024x8 ms 1.16213 lower
+(48 tokens, 11.8 tokens/s)

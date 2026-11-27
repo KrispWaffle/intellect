@@ -159,7 +159,7 @@ two follow the WebGPU rules of
   `{Group, 1, n}`. The invocations read neighboring terms and add their
   partial results in a tree, so a sum rounds differently from the sequential
   loop.
-- An attention, `matmul(nn::softmax(scores), v)`, runs as
+- An attention, `matmul(nn::softmax(scores), v)`, masked or not, runs as
   [one stage that stores no scores](#attention): an invocation per query row
   and a workgroup of 64 rows.
 
@@ -300,32 +300,45 @@ Stored, an attention writes a tensor of its scores' size three times, as
 the scaled scores, their exponentials and the probabilities: at 64x64,
 Stable Diffusion's self-attention writes [2, 8, 4096, 4096] floats, 1 GiB,
 each time. `ScheduleMode::Default` instead runs
-`matmul(nn::softmax(matmul(q, k) * scale), v)` as one stage, which a plan
-prints as `schedule=wgsl_attention`. Each invocation computes one query row.
+`matmul(nn::softmax(matmul(q, k) * scale + mask), v)` as one stage, which a
+plan prints as `schedule=wgsl_attention`. Each invocation computes one query row.
 It keeps the row of `q` and its output row in registers, and its workgroup of
 64 rows of one head copies the keys and values to workgroup memory a tile at a
-time. For each tile, the invocation scores the tile's keys, raises its running
+time. For each tile, the invocation scores the tile's keys, adds the mask's
+entries for them, raises its running
 maximum to theirs, multiplies its sum and output by `exp(old maximum - new
 maximum)`, and adds each key's `exp(score - maximum)` and its weighted value.
 It divides by the sum at the end. This is an online softmax.
 
+A plan's stage reason reads `masked attention with an online softmax over N
+keys` when a mask adds to the scores.
+
 The planner fuses an attention when all of these hold:
 
-- The scores are `matmul(q, k)`, or that product times a scalar constant, and
-  the softmax is `nn::softmax` over their last axis.
+- The scores are `matmul(q, k)`, or that product times or divided by a scalar
+  constant, plus a mask or not, and the softmax is `nn::softmax` over their
+  last axis. The mask broadcasts into the scores' shape as any elementwise
+  operand does, so GPT-2's `[256, 256]` causal mask serves its 12 heads.
 - Nothing outside the attention reads the scores, the softmax or its parts.
   An attention that also returns its weights keeps them stored.
-- `q`, `k` and `v` are inputs, stored values, or reshapes and permutes of
-  them, which the stage reads in place. A `q` or `k` computed by an
-  elementwise operation is stored first.
+- `q`, `k`, `v` and the mask are inputs, stored values (such as GPT-2's and
+  CLIP's projections, a matmul plus a bias), or reshapes and permutes of them,
+  which the stage reads in place. A `q` or `k` computed by an elementwise
+  operation is stored first. A computed mask fuses only when the plan stores
+  it anyway: the suite's `where(less(i, j), -1e9, 0)` mask, which every head
+  reads, is a `[1024, 1024]` stage before its attention, and a gathered mask
+  is a stage of its own. When the planner instead inlines a mask, as it
+  usually does one computed elementwise with the scores' full shape and read
+  once, the scores stay stored.
 - The key head and the value head are 1 to 80 wide, there are at least 64
-  queries, and the scores would hold at most `INT_MAX` elements. Heads of
-  160 ran slower fused than stored.
+  queries, and the scores would hold at most `INT_MAX` elements. A wider head
+  is not worth fusing ([below](#wider-heads)), and neither is a cached decode
+  step's attention of a few query rows ([below](#few-queries)).
 
-A mask added to the scores keeps them stored, as do `nn::log_softmax`,
-`ScheduleMode::Baseline` and every other backend. So GPT-2's, SmolLM2's and
-CLIP's causal attention, the VAE's single head of 512 and Stable Diffusion's
-attention at 16x16 and 8x8, with heads of 160, store their scores.
+`nn::log_softmax`, a mask or scale applied to the scores in another order,
+`ScheduleMode::Baseline` and every other backend keep the scores stored. So
+do the VAE's single head of 512 and Stable Diffusion's attention at 16x16 and
+8x8, with heads of 160.
 
 A tile holds the largest power of two of keys, up to 64 and up to the key
 count rounded up to a power of two, whose keys and values fit the 16 KiB of
@@ -339,7 +352,9 @@ results round differently from `Baseline`'s, which
 [`SumOrder::Strict`](performance.md#graph-optimization-versus-schedules)
 forbids. With special values it mostly gives what the stored plan gives: a
 NaN in a row of `q` makes the row NaN, a row whose scores are all `-inf`
-gives NaN, and `-inf` scores before a finite one weigh 0. Two cases differ.
+gives NaN, and `-inf` scores before a finite one weigh 0, so a causal
+mask's `-inf` entries weigh 0 and a row it masks entirely gives NaN. Two
+cases differ.
 The stage divides by the sum only at the end, so values of `v` near the
 float32 maximum can overflow to `inf` where the stored plan stays finite. And
 an infinite value in `v` makes the outputs it weighs infinite even where the
@@ -363,10 +378,66 @@ Stored, the 64x64 self-attention is six stages: the scaled scores 2.72 ms,
 their maximum 1.78 ms, the exponentials 3.60 ms, their sum 1.77 ms, the
 division 3.59 ms and the product with `v` 3.93 ms. The step stores 0.38 GB
 of scratch instead of 3.5 GB, and its peak GPU memory fell from 8.5 to
-5.5 GiB. The 16x16 and 8x8 attentions have heads of 160, which the planner
-leaves stored: in one compute pass, an attention-only kernel with 8 heads of
-160 took 0.385 ms stored and 0.495 ms fused at 256 queries and keys, and
-0.120 ms and 0.151 ms at 64.
+5.5 GiB.
+
+Timed on the GPU instead, with a timestamp before and after each stage (the
+median of the calls after a second of warm-up, in two processes that agree
+within 2%), a masked attention takes half to two thirds of its stored time
+on an RTX 5070 and an RTX 3060 Ti:
+
+| Attention | 5070 stored | 5070 fused | 3060 Ti stored | 3060 Ti fused |
+| --- | ---: | ---: | ---: | ---: |
+| GPT-2's, 12 heads of 64 over 256 positions | 93 µs | 47 µs | 435 µs | 292 µs |
+| CLIP's, 12 heads of 64 over 77 tokens | 43 µs | 22 µs | 154 µs | 104 µs |
+| SmolLM2-360M recomputing 512 positions | 281 µs | 159 µs | 1,393 µs | 740 µs |
+
+The stored times include the copies of `q` and `k` into their matmuls'
+layouts, which the fused stage reads in place. On the RTX 5070 a GPT-2 chat
+token at a context of 256 takes 13.8 ms of GPU instead of 14.4, and CLIP's
+encoder 10.2 ms instead of 10.5
+([benchmarks/2026-11-26-webgpu-attention-share](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-webgpu-attention-share)).
+
+### Few queries
+
+A cached decode step's attention has one query row per head, three for
+SmolLM2-360M's grouped heads, and is 15% to 30% of a SmolLM2 token's GPU
+time on an RTX 5070. A row per invocation would leave 63 of a workgroup's
+64 idle, so a variant that gave each row a workgroup and split its keys
+among the invocations was built and measured
+([`split-keys.patch`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-webgpu-attention-share)).
+Its kernel beat the stored stages at up to 4 rows of up to 1,024 keys on
+both GPUs (SmolLM2-1.7B's took 31 µs against 67 stored on the 5070, and 128
+against 251 on the 3060 Ti), and the suite's SmolLM2-360M decode ran 13%
+faster with it on the RTX 5070, but 3% slower on the RTX 3060 Ti, where in
+that step it took 125 µs a layer against 129 µs for the stored stages. A plan cannot tell the two GPUs
+apart, so it is not adopted, and a decode step's attention stays stored.
+
+### Wider heads
+
+An invocation keeps its row of `q` and its output row in registers, so a
+wider head spills them and holds fewer keys per tile. With the limit moved,
+8 heads over 1,024 queries and keys took, stored against fused, on the RTX
+5070: 679 against 247 µs at a head of 64, 685 against 366 µs at 80, 714
+against 454 µs at 96, 876 against 611 µs at 112, 874 against 802 µs at 128
+and 1,054 against 1,251 µs at 160; the RTX 3060 Ti agreed, with 160 a loss
+of 3%. Stable Diffusion's heads of 160 lose at its sizes on both, 185
+against 284 µs at 256 queries and 52 against 76 µs at 64 on the 5070, and
+the VAE's single head of 512 over 4,096 positions takes 5.7 ms stored and
+92 ms fused (19 and 203 ms on the 3060 Ti). No model in the examples has a
+head between 81 and 159, so the limit stays at 80.
+
+A stage that splits a head across invocations could fuse the rest, but at
+most it saves what those attentions take stored: Stable Diffusion's heads of
+160 take 1.25 ms of a 0.22 s step, and the VAE's attention 5.3 ms of a 0.27 s
+decode, once per image. So it is not built.
+
+The stage packs scalar loads of `q`, `k` and `v` into `vec4`s, from
+`array<f32>` bindings, or `array<u32>` ones that widen as they load for
+narrow inputs. Binding float32 ones as `array<vec4<f32>>`
+saved 4% at Stable Diffusion's 64x64 on the RTX 5070 and 9% on the RTX
+3060 Ti, but cost 16% at 32x32 on the 5070 and 20% at a head of 128 on the
+3060 Ti, about 0.25 ms of a 5070 step on balance, so the bindings stay
+scalar.
 
 ## Export for the browser
 
@@ -618,16 +689,21 @@ The page in
 takes a prompt, step count, guidance scale, and seed, and draws the image on a
 canvas with a download link. A Web Worker runs a port of the CLIP tokenizer and
 the same DDIM loop, so the three kernels and their 2.1 GB of float16 weights
-share one GPU device and one pool of scratch memory (`createScratch()`), so
-the page needed about 6.9 GB of GPU memory before
-[fused attention](#attention); its memory has not been measured since. With
-less free, it reports the error instead of drawing. Its noise generator differs from the C++ example's, so
+share one GPU device and one pool of scratch memory (`createScratch()`). The
+page needed about 6.9 GB of GPU memory before
+[fused attention](#attention) and 3.1 GB since: in headless Chromium 141 on
+an RTX 5070 the GPU's used memory peaked at 3,122 MiB while it loaded and
+drew two images, against 3,144 MiB for the native example's 20 steps and
+decode
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-26-webgpu-attention-share/README.md)).
+With less free, it reports the error instead of drawing. Its noise generator differs from the C++ example's, so
 one seed gives different images in the two. In headless Chromium 141 on an
 RTX 5070, the page loads its weights from a local server in 4.6 to 4.8 s,
 takes 0.43 s a step, and turns a prompt into a 20-step image's pixels in
 9.0 s
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-sd-browser/README.md)).
-Native Dawn runs the same step in 0.22 s.
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-sd-browser/README.md));
+timed again with the memory above, a step took a median 0.431 s and an image
+9.0 to 9.2 s. Native Dawn runs the same step in 0.22 s.
 
 ## Numerical behavior
 
@@ -690,9 +766,9 @@ where its invocations share it ([output blocks](#output-blocks)).
 ## Limits
 
 - An invocation adds the terms of its outputs sequentially; only a tree
-  reduction splits a sum across invocations. Only an unmasked attention with
-  heads of at most 80 [runs as one stage](#attention); a masked attention
-  stores its scores.
+  reduction splits a sum across invocations. Only an attention with heads of
+  at most 80 and at least 64 queries [runs as one stage](#attention); another,
+  such as a cached decode step's, stores its scores.
 - An output block needs lane counts that divide its axes, so a matmul or
   convolution whose blocked axes are odd keeps one invocation per output.
 - A stage binds at most 8 storage buffers, the number WebGPU guarantees, so

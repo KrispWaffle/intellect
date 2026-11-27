@@ -1,0 +1,16 @@
+sd-64x64-self 9 stages 101.640 ms
+sd-32x32-self 9 stages 7.327 ms
+sd-16x16-self 9 stages 1.676 ms
+sd-16x16-cross 9 stages 1.263 ms
+sd-8x8-self 9 stages 0.873 ms
+vae 7 stages 21.233 ms
+gpt2-256 9 stages 1.143 ms
+clip-77 9 stages 0.732 ms
+smollm2-360m-512 9 stages 2.395 ms
+suite-1024x8 10 stages 5.229 ms
+head-64 9 stages 3.743 ms
+head-80 9 stages 4.079 ms
+head-96 9 stages 4.232 ms
+head-112 9 stages 4.572 ms
+head-128 9 stages 5.051 ms
+head-160 9 stages 5.776 ms
