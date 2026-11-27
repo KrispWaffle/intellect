@@ -151,8 +151,8 @@ be shared explicitly with other kernels and device buffers.
 longer and throws `std::runtime_error` naming the timeout. It is unset by
 default, which means no limit, and needs NVRTC 12.8 or later. NVRTC checks the
 time at points through its compile, so it stops late: with NVRTC 12.8 on a
-Ryzen 7 7800X3D, a 200 ms limit stopped a 2,000-line kernel, which takes more than two
-minutes to compile, after 1.5 s, and a 5 s limit after 10.3 s. The driver's
+Ryzen 7 7800X3D, a 200 ms limit stopped a 2,000-line kernel, which was still compiling after
+590 s without one, after 1.5 s, and a 5 s limit after 10.3 s. The driver's
 compile of the PTX to the GPU's code, when the module loads, has no such
 check and no limit. The [schedule search](performance.md#search-checks-and-timing)
 gives each CUDA trial its own `compile_timeout`.
