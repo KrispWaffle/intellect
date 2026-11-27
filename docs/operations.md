@@ -200,7 +200,17 @@ about 10 per element at `n` = 1024. The steps are elementwise additions, so
 every backend and schedule computes the same bits. Each step is its own stage,
 with the +0 in the last, and every step but the last stores a buffer the size
 of the input, so `cumsum` takes `ceil(log2 n)` stages, or one when `n` is 1,
-and `ceil(log2 n) - 1` scratch buffers.
+and `ceil(log2 n) - 1` scratch buffers. A step reads only the one before it,
+so a CUDA kernel with its default scratch sharing and a C program's storage
+plan hold two of them at a time (measured for `n` from 256 to 50,000); a C,
+LLVM or assembly kernel from `Kernel::compile`, and a CUDA kernel with
+`reuse_scratch` off, allocate each. On CUDA each step is a launch: on an
+RTX 5070 the scan took 1 to 9 us more per call than the single-launch
+quadratic sum it replaced, for one row up to `n` = 1024 and 64 rows up to
+`n` = 256 ([#213](https://github.com/KrispWaffle/intellect/pull/213)). A
+single-launch scan is not built, since no example, suite program or model
+decoding calls `cumsum`
+([census](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 
 `argmax` and `argmin` build `arange(n)` on the host, so their kernels take the
 positions as one extra input binding.
@@ -420,6 +430,12 @@ at 0 and at NaN, as in PyTorch.
   the exact result and gets no gradient.
 - `rms_norm` is `x / sqrt(mean(x^2) + eps) * weight`, with `eps` nullopt meaning
   float32's epsilon, `2^-23`. A zero row stays zero.
+- Each element is divided by its row's root. Multiplying by one reciprocal per
+  row instead, as PyTorch's kernels do, made SmolLM2-360M decoding 0.9% to
+  1.0% faster on an RTX 5070 and 0.5% to 0.7% on an RTX 3060 Ti, where the
+  training steps read 1% to 3% slower and GPT-2 decoding up to 1.1% slower,
+  so the norms keep the division
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 - NaN and infinities follow PyTorch's formulas. A `layer_norm` row holding
   either is NaN, and so is an `rms_norm` row holding NaN. An `rms_norm` row
   holding an infinity is NaN there and signed zero elsewhere.

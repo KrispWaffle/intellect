@@ -1,0 +1,6 @@
+CENSUS
+CENSUS
+CENSUS
+CENSUS
+CENSUS div_broadcast_divisor=1/2048 div_const_pow2=1/2048 reduce_minmax(in-elems)=1/2048
+CENSUS div_broadcast_divisor=1/8388608 div_const_other=1/8388608 reduce_minmax(in-elems)=1/8388608

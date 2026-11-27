@@ -1,0 +1,5 @@
+NVIDIA GeForce RTX 5070, 0 %, 18 MiB
+suite_training normrecip pass 2: exit 0 0 s load 1.04 1.64 1.84
+suite_training main pass 2: exit 0 0 s load 1.04 1.64 1.84
+suite_llm normrecip pass 2: exit 0 14 s load 1.10 1.62 1.83
+suite_llm main pass 2: exit 0 13 s load 1.08 1.59 1.82

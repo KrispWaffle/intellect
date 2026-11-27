@@ -1,0 +1,7 @@
+NVIDIA GeForce RTX 3060 Ti, 100 %, 253 MiB
+transformer normrecip pass 2: exit 0 0 s load 1.91 2.62 3.22
+transformer main pass 2: exit 0 1 s load 1.91 2.62 3.22
+suite_training normrecip pass 2: exit 0 1 s load 1.91 2.62 3.22
+suite_training main pass 2: exit 0 1 s load 1.91 2.62 3.22
+suite_llm normrecip pass 2: exit 0 14 s load 1.93 2.59 3.20
+suite_llm main pass 2: exit 0 14 s load 2.24 2.63 3.20

@@ -47,10 +47,20 @@ workgroup sums.
 
 `GenerateOptions` has two independent settings:
 
-- `optimize` (default `true`) rewrites the graph before planning, for example
-  constant folding. It changes which operations exist.
+- `optimize` (default `true`) rewrites the graph before planning. Its one
+  rule folds `+`, `-`, `*` and `/` of two constants into a constant. It
+  changes which operations exist.
 - `schedule` (default `ScheduleMode::Default`) decides how the remaining
   stages execute. It never changes graph semantics.
+
+Other rewrites were counted and left out. `x * 0`, `x - x`, `x + 0`,
+`(x * c1) * c2` and `exp(a - log(b))`, the form of `exp(log_softmax(x))`,
+occur in none of the 68 graphs that the training and basics examples, the
+benchmark suite programs, and GPT-2 and SmolLM2 decoding optimize
+([census](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
+The first two would also turn a NaN or an infinity into 0 and hide a
+diverging loss, and `cumsum` adds `+0` on purpose, to turn a `-0` sum into
+`+0`.
 
 All four combinations are valid. The CUDA runtime's `reuse_device_buffers`
 setting is a third, separate axis: it changes allocation retention, and with it
