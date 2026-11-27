@@ -54,8 +54,9 @@ Over 27 programs and 68 optimized graphs:
   constant division inside `mean`, such as SmolLM2's 960-wide RMS norm
   dividing each row's sum by 960 or GPT-2's 768-wide layer norm by 768.
 - **Divisions by a broadcast value are common**: in the surveyed language
-  models softmax rows divide by their sum and norms by
-  `sqrt(variance + eps)`. Some programs have none (mnist).
+  models softmax rows divide by their sum, `layer_norm` by
+  `sqrt(variance + eps)` and `rms_norm` by `sqrt(mean(x^2) + eps)`. Some
+  programs have none (mnist).
 - **Min and max reductions** appear wherever softmax, `layer_norm` (its shift
   by the row's maximum) or cross-entropy does; some programs have none
   (linear regression).
@@ -161,11 +162,14 @@ the reciprocal of a subnormal overflows, so with `a = b = 2^-149`, `a / b` is
 divisor's range is known.
 
 **One reciprocal per norm row is not adopted either.** A norm's divisor is
-`sqrt(var + eps)`, and a finite positive one lies between the square roots of
+`sqrt(variance + eps)` for `layer_norm` and `sqrt(mean(x^2) + eps)` for
+`rms_norm`, and a finite positive one lies between the square roots of
 the smallest positive float and `FLT_MAX`, so its reciprocal is a normal
 float; PyTorch's own norms multiply by one. So this is the safe form:
-`normrecip` makes `nn::layer_norm` and `nn::rms_norm` compute `1 / sqrt(...)`
-once per row and multiply. The plans change, so `classes_table.py` compares
+`normrecip` rewrites `nn::layer_norm` and `nn::rms_norm` to divide 1 by the
+root, a value of the row's shape, and multiply each element by it. On CUDA a
+row group computes that value in each thread before its column loop, so it is
+one division per thread rather than per element, not one shared per block. The plans change, so `classes_table.py` compares
 stage classes and totals; each plan keeps its number of stages (304 in the
 transformer example's step, 678 in the suite's SmolLM2 decode call), with
 per-element divisions turned into per-row ones and multiplies.
@@ -238,8 +242,8 @@ and forced-lane variants (`_b4`, `_b8`, `_l4`, `_l8`) and 350 the `Default`
 plans users get (split sums, lanes, fused stages); no other test compiles the
 `Default` plan of every numeric case each of C, LLVM and assembly supports
 (assembly has no case that calls the math library), while the CUDA
-and WebGPU tests compile theirs. The rest are byte-identical to the Baseline groups' and check the same bits
-twice. Each backend group compiles its kernels as one file, so this is an
+and WebGPU tests compile theirs. The rest are byte-identical to the Baseline groups' and repeat the same
+numeric checks on the same kernels. Each backend group compiles its kernels as one file, so this is an
 estimate from their share of the files, not a timed skip: skipping them would
 save roughly 19 s of `schedule.c`, 7 s of `schedule.llvm` and a second of
 `schedule.asm-sysv`, against code in the generator to compare every case's
