@@ -284,6 +284,38 @@ How the rules were narrowed, on these passes:
   1.33 times main's time on the RTX 5070 and 1.26 on the RTX 3060 Ti, so a right
   view read in place alone keeps the 16x16 tile.
 
+### Default with the rules, timed
+
+The release build of the stack's top, with all three rules, reran the parts
+they change (`<gpu>-rules-146-*`, two passes), so its `default` column is the
+new `Default`; `card146.py --check-plans` on that build gives the rules' plan on
+all 1,233 rows.
+
+```sh
+for pass in pass1 pass2; do
+  for part in below1 below2 below3 beyond wideviews aligned; do
+    ./card146.sh rtx3060ti-rules $part $pass
+  done
+done
+python3 card146.py --confirm rtx3060ti
+```
+
+Of the example programs (`programs-rules.csv`, `programs.cpp` on that
+build), only the transformer at context 256 and width 64 changes: four of its
+gradient matmuls, 256x256x64 and 64x256x256 over stored operands, move from
+the scalar stage to the 16x16 tile under rule 1.
+
+On the RTX 3060 Ti, `Default` with the rules took 0.39 to 0.99 of main's
+`Default` (median 0.81) on the 128 shapes they change. One shape is within the
+spread of the two passes: 64x65536x16 at 0.987 (spread 0.020). Each of its
+samples is one 2.9 ms call, and the same copy plan ran 2.5% slower in the rules
+passes than in main's, so a ratio across the runs is that noisy. Within each of
+the four runs, where the copy and the tile in place are timed in the same row,
+the copy took 0.97 to 0.98 of the tile's time; main's plan, timed twice in a
+row of its run, differed from itself by up to 3%. On these three shapes with
+M of 64 and K of 65,536 the copy gains about 2% on the RTX 3060 Ti and 11% on
+the RTX 5070.
+
 ### Classes that keep main's plan
 
 - Batched left views alone under the size threshold: `Default` copies them and
