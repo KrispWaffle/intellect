@@ -9,6 +9,7 @@
 #include "support/reference.hpp"
 #include "support/state_scatter_cases.hpp"
 #include <algorithm>
+#include <thread>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -382,26 +383,27 @@ void shared_subexpression(Backend backend) {
 }
 
 // An LLVM program shares a file per CPU among its stages, each declaration
-// of a math function once in it, so a program of more stages than any
-// machine's CPUs, each calling tanhf (exp is an intrinsic, which clang lets a
-// file declare twice), must compile and give each output the bits of that
-// output compiled as a kernel of its own.
+// of a math function once in it, so a program of more than two stages a CPU,
+// each calling tanhf (exp is an intrinsic, which clang lets a file declare
+// twice), must compile, without the module cache, and give each output the
+// bits of that output compiled as a kernel of its own, with the cache.
 void llvm_program_files() {
-  constexpr int outputs = 129;
+  const int outputs = 2 * int(std::max(1u, std::thread::hardware_concurrency())) + 1;
+  auto options = cpu(Backend::LLVM);
+  options.compile.native.compile_cache_directory.clear();
   auto x = tensor({4}, {0.5f, -1.25f, 2, 0.125f});
   auto build = [](const std::shared_ptr<Tensor> &in, int i) { return tanh(in * tensor(0.01f * float(i + 1))); };
   auto f = jit([&](const TensorList &in) {
     TensorList all;
     for (int i = 0; i < outputs; ++i) all.push_back(build(in.at(0), i));
     return all;
-  }, cpu(Backend::LLVM));
+  }, options);
   const auto results = f({x});
-  check(results.size() == outputs, "LLVM program of 129 stages: every output");
-  for (int i = 0; i < outputs; ++i) {
-    CompileOptions one = cpu(Backend::LLVM).compile;
-    equal_bits(values(results[i]), Kernel::compile(build(x, i), one).run(),
-               "LLVM program of 129 stages: output " + std::to_string(i) + " has its own kernel's bits");
-  }
+  check(results.size() == size_t(outputs), "LLVM program of two stages a CPU: every output");
+  const CompileOptions reference = cpu(Backend::LLVM).compile;
+  for (int i = 0; i < outputs; ++i)
+    equal_bits(values(results[i]), Kernel::compile(build(x, i), reference).run(),
+               "LLVM program of two stages a CPU: output " + std::to_string(i) + " has its own kernel's bits");
 }
 
 void per_output_kernels() {
