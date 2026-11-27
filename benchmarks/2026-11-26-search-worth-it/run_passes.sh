@@ -23,24 +23,38 @@
 # itself.
 #   INTELLECT=build/release/intellect benchmarks/2026-11-26-search-worth-it/run_passes.sh
 # PASSES, WORKLOADS, BACKENDS and OUT choose a part, so a pass can be split
-# across sittings. A group whose first row OUT already holds is skipped, so a
-# part that was stopped runs again from the group it was in; keep WORK, since
-# the later groups read the caches the earlier ones filled.
+# across sittings. A group whose rows OUT holds in full, none failed or timed
+# out, is skipped, and a partial group's rows are dropped and the group run
+# again, so a part that was stopped goes on from the group it was in; keep
+# WORK, since the later groups read the caches the earlier ones filled. WORK
+# keeps the programs built from the first INTELLECT it saw, and refuses another.
+# LIMIT stops one process, not a hold: the middle hold runs five.
+#
+# The caches each row empties or reuses are the JIT's module cache and the
+# schedule cache (XDG_CACHE_HOME) and the CUDA driver's (CUDA_CACHE_PATH).
+# intellect's PTX cache is off by default, so a CUDA row compiles its PTX with
+# NVRTC again however warm the others are.
 set -u
 INTELLECT=${INTELLECT:?set INTELLECT to a release intellect}
 INTELLECT=$(cd "$(dirname "$INTELLECT")" && pwd)/$(basename "$INTELLECT")
 cd "$(dirname "$0")"
 WORK=${WORK:-$(mktemp -d)} || exit 1
-mkdir -p "$WORK"
+mkdir -p "$WORK" && WORK=$(cd "$WORK" && pwd) || exit 1
 OWN_WANTED=0
 cleanup() { [ $OWN_WANTED = 1 ] && rm -f /tmp/intellect-quiet.wanted; }
 trap cleanup EXIT
 trap 'exit 1' INT TERM
+if [ -f "$WORK/intellect.txt" ] && [ "$(cat "$WORK/intellect.txt")" != "$INTELLECT" ]; then
+  echo "WORK holds programs built by $(cat "$WORK/intellect.txt"), not $INTELLECT; use another WORK" >&2
+  exit 1
+fi
 if [ ! -x "$WORK/worth_it" ]; then
-  "$INTELLECT" --cache-dir "$WORK/program" worth_it.cpp > "$WORK/compile.log" 2>&1
+  flock -s /tmp/intellect-quiet.lock "$INTELLECT" --cache-dir "$WORK/program" worth_it.cpp > "$WORK/compile.log" 2>&1
   cp "$WORK/program"/*/program "$WORK/worth_it" || { cat "$WORK/compile.log"; exit 1; }
-  "$INTELLECT" --cache-dir "$WORK/example" ../../examples/training/transformer.cpp --help > /dev/null 2>&1
+  flock -s /tmp/intellect-quiet.lock "$INTELLECT" --cache-dir "$WORK/example" \
+    ../../examples/training/transformer.cpp --help > /dev/null 2>&1
   cp "$WORK/example"/*/program "$WORK/example_program" || exit 1
+  echo "$INTELLECT" > "$WORK/intellect.txt"
 fi
 PASSES=${PASSES:-1 2}
 WORKLOADS=${WORKLOADS:-example mnist transformer gpt2 smollm}
@@ -65,8 +79,8 @@ announce() {
 acquire() {
   announce
   exec 9>/tmp/intellect-quiet.lock
-  flock -x 9
-  if [ "$1" = cuda ]; then exec 8>/tmp/intellect-gpu.lock; flock -x 8; fi
+  flock -x 9 || exit 1
+  if [ "$1" = cuda ]; then exec 8>/tmp/intellect-gpu.lock; flock -x 8 || exit 1; fi
 }
 
 release() {
@@ -121,30 +135,35 @@ row() {
   fi
 }
 
-recorded() { grep -q "^$1,$2,$3,$4," "$OUT"; }
+recorded() {
+  awk -F, -v p="$1" -v w="$2" -v b="$3" -v want="$4" '
+    BEGIN { n = split(want, runs, " "); for (i = 1; i <= n; i++) need[runs[i]]++ }
+    $1 == p && $2 == w && $3 == b && $4 in need { if ($6 == "failed" || $6 == "timeout") bad = 1; else have[$4]++ }
+    END { if (bad) exit 1; for (r in need) if (have[r] < need[r]) exit 1 }' "$OUT"
+}
+forget() {
+  awk -F, -v p="$1" -v w="$2" -v b="$3" -v want=" $4 " \
+    '!($1 == p && $2 == w && $3 == b && index(want, " " $4 " "))' "$OUT" > "$OUT.tmp" && mv "$OUT.tmp" "$OUT"
+}
+group() {
+  pass=$1 workload=$2 backend=$3 runs=$4
+  recorded "$pass" "$workload" "$backend" "$runs" && return 0
+  forget "$pass" "$workload" "$backend" "$runs"
+  acquire "$backend"
+  for run in $runs; do
+    row "$pass" "$workload" "$backend" "$run" || failed=1
+  done
+  release
+}
 
 failed=0
 for pass in $PASSES; do
   for workload in $WORKLOADS; do
     for backend in $BACKENDS; do
       [ "$workload" = example ] && [ "$backend" = llvm ] && continue
-      if ! recorded "$pass" "$workload" "$backend" on-first; then
-        acquire "$backend"
-        row "$pass" "$workload" "$backend" on-first || failed=1
-        release
-      fi
-      if ! recorded "$pass" "$workload" "$backend" off-cold; then
-        acquire "$backend"
-        for run in off-cold off-warm on-later off-warm on-later; do
-          row "$pass" "$workload" "$backend" "$run" || failed=1
-        done
-        release
-      fi
-      if [ "$backend" = cuda ] && ! recorded "$pass" "$workload" "$backend" on-driver; then
-        acquire "$backend"
-        row "$pass" "$workload" "$backend" on-driver || failed=1
-        release
-      fi
+      group "$pass" "$workload" "$backend" on-first
+      group "$pass" "$workload" "$backend" "off-cold off-warm on-later off-warm on-later"
+      [ "$backend" = cuda ] && group "$pass" "$workload" "$backend" on-driver
     done
   done
 done

@@ -108,12 +108,12 @@ struct Row {
 };
 
 template <class Step> Row train(const bench::Parameters &parameters, Step &&compile) {
-  const auto before = bench::snapshot(parameters);
   Row row;
   const auto start = Clock::now();
   auto step = compile();
   row.check = step();
   row.compile_s = since(start);
+  const auto before = bench::snapshot(parameters);
   float loss = 0;
   row.step_ms = median_ms([&] {
                   for (int i = 0; i < 10; ++i) loss = step();

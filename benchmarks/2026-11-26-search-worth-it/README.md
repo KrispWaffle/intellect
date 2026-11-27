@@ -21,8 +21,9 @@ a first compile of 17 s to 5 minutes.
 | `tune_vs_search.cpp`, `tune-vs-search.txt` | the CUDA first-run tuner (`CudaTuneOptions`) against the search on six matmul kernels; it builds only on a main that still has the tuner, such as `e4c7480a` |
 | `drift.cpp`, `drift-cpu.txt`, `drift-cuda.txt` | why the example ends at another loss with the search on |
 | `compile_shim.c`, `compile-shim-mnist-cuda.txt` | an `LD_PRELOAD` library that times every NVRTC compile and CUDA module load, and its counts for a first CUDA search of the MNIST step |
+| `cuda_plans.py`, `cuda-plans.txt` | whether two builds plan the CUDA programs' stages alike, from viewer traces |
 | `later_run.cpp`, `later-run.txt` | where a later run's compile with the switch on spends what it adds |
-| `flow_cost.cpp`, `flow-cost.txt` | what NVRTC's flow callback, which `compile_timeout` installs, costs a compile, and how late it stops one |
+| `flow_cost.cpp`, `flow-cost.txt`, `flow-uncapped.txt` | what NVRTC's flow callback, which `compile_timeout` installs, costs a compile, and how late it stops one |
 
 anja: AMD Ryzen 7 7800X3D (16 threads), RTX 5070 (driver 595), clang 21,
 NVRTC 12.8, Release builds. user1pc: Intel Core i7-12700
@@ -45,9 +46,10 @@ samples with the switch off and two on in each, alternated in one hold.
 "On-driver" is a first search with only the driver's cache filled. The first
 three workloads ran at main `e4c7480a` (`results.csv`); SmolLM2 ran at
 `51b1d5af`, this card's stack on main `3d6d8fa0` (`results-smollm.csv`). The
-stage schedules of the MNIST, transformer and GPT-2 CUDA programs are the same
-at `e4c7480a` and `3d6d8fa0`, all 34, 302 and 191 of them, so #146's matmul
-rules, which came between, do not change these rows.
+`Default` stage schedules of the MNIST, transformer and GPT-2 CUDA programs are
+the same in builds of `e4c7480a` and `51b1d5af`, all 34, 302 and 191 of them
+(`cuda_plans.py`, `cuda-plans.txt`), so #146's matmul rules, which came between,
+do not change the plans these rows start from.
 
 | Workload, backend | Off: first compile | On: first compile | On-driver | Off: step | On: step |
 |---|---:|---:|---:|---:|---:|
@@ -72,35 +74,42 @@ driver's cache filled, and 4.10 to 4.20 later. Its mean loss at the end (the
 CUDA, 0.432 and 0.448 searched.
 
 GPT-2 and SmolLM2 on C gain nothing: GPT-2's cold row with the switch off ran
-at 57.95 and 57.96 ms, as fast as the searched rows. Every row's first result
-(`check`) agrees between the switch off and on to within 3e-7 relative on every
-workload.
+at 57.95 and 57.96 ms, as fast as the searched rows. Each row's `check` is one
+scalar of its first result, a loss or a sum of logits; between the switch off
+and on it agrees within 7.6e-7 relative, and within 1.3e-6 counting the
+on-driver rows, which ran another search.
 
 ## A later run's compile
 
 A later run with the switch on takes every selection from the cache, and its
-compile still costs more than with the switch off: 0.05 s for the C transformer
-step, 0.05 to 0.07 s for SmolLM2 on C, 0.57 s for GPT-2 on C. `later_run.cpp`
-splits GPT-2's, run in an exclusive hold on that pass's caches (`later-run.txt`,
-median of 5): `generate` 119 ms; with the switch off `Kernel::compile` 211 ms,
-with it on 617 ms. Of the 406 ms between, `kernel_program`, which renders each
-of the 402 stages as a kernel of its own because a stage's record is keyed by
-that source, takes 120 ms; rendering the kernel with the selections takes
-110 ms; the rest reads and checks the 222 records of the stages that have
-moves. A record of the whole kernel would save most of it, for a cost paid
-once a process; it is not worth a second kind of record.
+compile still costs more than with the switch off: 42 to 50 ms for the C
+transformer step, 41 to 67 ms for SmolLM2 on C, 0.56 to 0.58 s for GPT-2 on C,
+and 2.0 to 2.1 s for the LLVM transformer step, whose kernel per output made
+1,843 lookups. A cached run renders each stage as a kernel of its own, since a
+stage's record is keyed by that source, reads and checks each record against
+the moves, and renders the kernel again with the selections. `later_run.cpp`
+times parts of GPT-2's apart, in an exclusive hold on a cache that holds every
+selection (`later-run.txt`, median of 5): `Kernel::compile` takes 211 ms with
+the switch off and 617 ms with it on; `kernel_program`, the stages rendered as
+kernels of their own, takes 120 ms; rendering the requested kernel once takes
+110 ms. Those two are estimates of the parts of the 406 ms between; the rest
+was not timed apart. A record of the whole kernel would skip the stages'
+renders and lookups, for a cost paid once a process; it is not worth a second
+kind of record.
 
 ## The CUDA tuner against the search
 
 `tune_vs_search.cpp M K N`: matmul(a[M,K], b[K,N]) + bias under `Default`, the
 GPU time of 21 launches of the `Default` kernel, the tuner's selection and the
 search's, timed in rotation in one process. The tuner reached `Measured` on all
-six and its selection ran in the `Default` kernel's time, within 1%: its tiled
-candidate is the tile `Default` already plans. It cost 29 to 65 ms on the first
-call. The search took 1.4 to 4.3 s and found 11.26 against 13.31 us at 256^3
-and 224.7 against 230.9 us at 1024^3. Programs, which every model here is,
-refuse the tuner. So the tuner is removed (`CudaTuneOptions`, the second pull
-request of #109).
+six. Its selection ran within 0.7% of the `Default` kernel's time on five, and
+1.8% slower on 16x32x128 (3.58 against 3.52 us, where the search's selection
+also ran 3.58): on these shapes its tiled candidate is the tile `Default`
+already plans. The tuner's first call took 29 to 65 ms of wall time after the
+compile. The search took 1.4 to 4.3 s and found 11.26 against 13.31 us at
+256^3 and 224.7 against 230.9 us at 1024^3. Programs refuse the tuner, so of
+the models here only GPT-2's decode, one kernel, could use it. So the tuner is
+removed (`CudaTuneOptions`, the second pull request of #109).
 
 ## The example's loss with the search on
 
@@ -128,14 +137,20 @@ loss ends at 0.421 under `Default`, 0.424 under `Baseline` and 0.374 searched.
 `compile_shim.c` preloaded into `worth_it mnist cuda on`: 314 NVRTC compiles took
 9.3 s (median 20 ms, at most 225 ms) and 314 module loads 3.7 s (median 8 ms, at
 most 117 ms) with the driver's cache empty, of a 19.1 s search; with its cache
-filled the loads took 0.3 s. The on-driver rows above put the driver's share of
-a first CUDA search at 13 to 24%. The card's 720 s against 98 s predates one
-module per CUDA program (#117) and is no longer the case.
+filled the loads took 0.3 s. Those loads are the driver's compile, measured
+directly. A first search run with the driver's cache already holding a first
+search's trials (the on-driver rows; the two searches need not try the same
+plans) took 7 to 24% less time on the RTX 5070, and 45 to 53% less on the RTX
+3060 Ti (`user1pc/`). The card's 720 s against 98 s was the example with
+`--steps 20 --layers 1` before one module per CUDA program (#117); today's
+default example takes 215 to 218 s cold and 187 to 202 s with the driver's
+cache filled.
 
 ## NVRTC's flow callback
 
 `flow_cost.cpp` under the exclusive quiet lock: a 20-line kernel compiled in
 97.5 ms without the callback and 97.3 ms with it (median of 21, alternated), a
-200-line one in 2,369 and 2,360 ms (7). A 2,000-line kernel, which takes more
-than two minutes, stopped 1.46 s after the start with a 200 ms limit and 10.3 s
-with a 5 s one.
+200-line one in 2,369 and 2,360 ms (7). A 2,000-line kernel stopped 1.46 s
+after the start with a 200 ms limit and 10.3 s with a 5 s one; with no limit it
+was still compiling when `timeout` stopped it at 590 s (`flow-uncapped.txt`,
+run by `timeout 590 flow_cost 2000 0 1000000` in an exclusive hold).

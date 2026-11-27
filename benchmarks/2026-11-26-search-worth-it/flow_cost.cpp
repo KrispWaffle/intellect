@@ -18,7 +18,11 @@ static double compile(const std::string &source, bool callback, double limit, nv
   nvrtcCreateProgram(&program, source.c_str(), "k.cu", 0, nullptr, nullptr);
   const auto start = Clock::now();
   auto deadline = start + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(limit));
-  if (callback) nvrtcSetFlowCallback(program, flow, &deadline);
+  if (callback && nvrtcSetFlowCallback(program, flow, &deadline) != NVRTC_SUCCESS) {
+    result = NVRTC_ERROR_INVALID_INPUT;
+    nvrtcDestroyProgram(&program);
+    return 0;
+  }
   const char *options[] = {"--gpu-architecture=compute_120", "--fmad=false", "--ftz=false", "--prec-div=true"};
   result = nvrtcCompileProgram(program, 4, options);
   const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
@@ -39,7 +43,7 @@ int main(int argc, char **argv) {
     const double limit = std::stod(argv[3]);
     const double seconds = compile(source, true, limit, result);
     std::printf("lines=%d limit_s=%g seconds=%.3f result=%s\n", lines, limit, seconds, nvrtcGetErrorString(result));
-    return 0;
+    return result == NVRTC_ERROR_CANCELLED || result == NVRTC_SUCCESS ? 0 : 1;
   }
   std::vector<double> with, without;
   for (int r = 0; r < rounds; ++r) {
