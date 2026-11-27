@@ -3144,18 +3144,28 @@ between the medians of the four samples off and the four on:
 | Program, backend | Off: first compile | On: first compile | Off: step | On: step | Gain |
 |---|---:|---:|---:|---:|---:|
 | transformer training step, C | 0.68 to 0.72 s | 26 to 28 s | 0.373 to 0.415 ms | 0.318 to 0.360 ms | 15% |
+| the same, LLVM | 0.32 s | 14.9 s | 0.164 to 0.165 ms | 0.148 to 0.160 ms | 6% |
 | the same, CUDA | 2.0 s | 139 to 152 s | 0.962 to 0.982 ms | 0.957 to 0.971 ms | 0.4% |
 | MNIST training step, C | 0.12 to 0.13 s | 2.8 s | 0.331 to 0.355 ms | 0.326 to 0.348 ms | 2.5% |
+| the same, LLVM | 0.08 s | 2.9 s | 1.76 to 1.93 ms | 1.71 to 1.72 ms | 7% |
 | the same, CUDA | 0.37 to 0.46 s | 19.3 to 19.4 s | 0.356 to 0.362 ms | 0.354 to 0.357 ms | 0.3% |
 | GPT-2 124M decode at context 64, C | 1.4 s | 80 to 81 s | 57.6 to 60.1 ms | 57.4 to 58.0 ms | 0.7%, within the spread: 58.0 ms off and cold |
+| the same, LLVM | 3.7 s | 246 s | 643 to 646 ms | 553 to 554 ms | 14% |
 | the same, CUDA | 8.1 to 8.2 s | 217 to 230 s | 5.62 to 5.64 ms | 5.60 to 5.61 ms | 0.5% |
 | SmolLM2-360M decode at context 512, C | 1.1 to 1.2 s | 79 to 89 s | 15.75 to 15.81 ms | 15.82 to 16.18 ms | -0.5% |
+| the same, LLVM | 0.72 s | 33 s | 52.8 to 53.0 ms | 53.0 ms | -0.2% |
 | the same, CUDA | 9.4 s | 313 s | 2.904 to 2.906 ms | 2.840 to 2.846 ms | 2.2% |
 
-At `e4c7480a` LLVM ran a training step as a kernel per output: there the
-search made the transformer step 6% faster, the MNIST step 4% and GPT-2's
-decode 14%, for first compiles of 91 to 93 s, 6 s and 242 to 246 s, and
-SmolLM2's resident decode did not run on LLVM. The README has those rows.
+At `e4c7480a`, before LLVM ran a training step as one program, it ran a kernel
+per output: there the search made the transformer step 6% faster, the MNIST
+step 4% and GPT-2's decode 14%, for first compiles of 91 to 93 s, 6 s and 242
+to 246 s, and SmolLM2's resident decode did not run on LLVM. The README has
+those rows.
+
+The LLVM rows were measured once, at `8e9f5b01`, with LLVM running these as programs. An LLVM
+kernel runs on one thread, so the two decodes take 11 and 3.4 times as long
+there as on C, and the 14% the search finds for GPT-2 on LLVM leaves it ten
+times slower than C without a search.
 
 `BEAM=2 intellect examples/training/transformer.cpp`, the documented command,
 takes 44.5 to 45 s instead of 2.0 s on the CPU and 215 to 218 s instead of 5.5

@@ -17,6 +17,7 @@ first compile of 3 to 28 s, and decoding no faster; on the RTX 5070 steps gain
 | `worth_it.cpp` | one row per process: a workload at the suite's shapes (the example transformer's Adam step, the MNIST step at batch 128, GPT-2 124M decode at context 64, SmolLM2-360M decode at context 512, random weights), on C, LLVM or CUDA, with the switch off or on (beam 2) |
 | `run_passes.sh` | each workload and backend in exclusive holds of the quiet lock (and the GPU lock on CUDA), two on the CPU and three on CUDA: the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Each row's caches are set through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv/ComputeCache` is never read: off-cold and on-first start from empty ones, off-warm reuses off-cold's, on-later on-first's, and on-driver only on-first's driver cache. `LIMIT` (570 s) stops one process; the middle hold runs five, so a hold can last longer (the middle holds here took at most 2 minutes, the `seconds` column). `GAP` (30 s) is the pause after each hold, in which other agents' builds take the lock |
 | `results.csv`, `results-smollm.csv` | anja, two passes (see below for the commits) |
+| `results-llvm.csv` | anja, the LLVM rows once LLVM runs programs |
 | `user1pc/results-run1.csv`, `user1pc/results-run2.csv` | user1pc, two runs of part of a pass (the example and MNIST, then MNIST and the transformer) |
 | `tune_vs_search.cpp`, `tune-vs-search.txt` | the CUDA first-run tuner (`CudaTuneOptions`) against the search on six matmul kernels; it builds only on a main that still has the tuner, such as `e4c7480a` |
 | `drift.cpp`, `drift-cpu.txt`, `drift-cuda.txt` | why the example ends at another loss with the search on |
@@ -96,6 +97,28 @@ kernels of their own, takes 120 ms; rendering the requested kernel once takes
 was not timed apart. A record of the whole kernel would skip the stages'
 renders and lookups, for a cost paid once a process; it is not worth a second
 kind of record.
+
+## LLVM programs
+
+Card #109's subtask 1: LLVM compiled a function or training step as a kernel
+per output, each recomputing what the outputs share. Since this change LLVM
+runs them as one program, as C does. `results-llvm.csv` is one pass of the LLVM
+rows at `8e9f5b01` (the change on main `e4c7480a`), against main's LLVM rows in
+`results.csv`:
+
+| Workload | Main: first compile | Programs: first compile | Main: step | Programs: step | Search on, first compile: main, programs |
+|---|---:|---:|---:|---:|---:|
+| transformer step | 21.1 to 21.4 s | 0.32 s | 1.865 to 1.879 ms | 0.164 to 0.165 ms | 91 to 93 s, 14.9 s |
+| MNIST step | 0.51 to 0.54 s | 0.08 s | 4.60 to 4.75 ms | 1.76 to 1.93 ms | 5.9 to 6.1 s, 2.9 s |
+| GPT-2 decode | 3.72 to 3.81 s | 3.74 s | 635 to 648 ms | 643 to 646 ms | 242 to 246 s, 246 s |
+| SmolLM2 decode | refused: a resident function needed C | 0.72 s | | 52.8 to 53.0 ms | 33 s |
+
+GPT-2's logits are one output, a kernel either way, so nothing changes there.
+The transformer step on LLVM now runs in less than half the C step's time: its
+kernels are microseconds long, and an LLVM kernel runs on the calling thread
+without C's thread pool. The card's 417 s for a first search of the width-128
+step on LLVM is gone with the kernel per output; the example's step, searched,
+takes 14.9 s on LLVM against 26 to 28 s on C.
 
 ## The CUDA tuner against the search
 

@@ -280,8 +280,12 @@ collapsed. -->
 
     - With LLVM, a `jit()` function, an `Optimizer::compile` step and
       `nn::compile_resident` run as one program, as they do with C, instead of a
-      kernel per output that recomputes what the outputs share. `kernels()` of an
-      LLVM function now throws `std::logic_error`, as it does for C, and LLVM
+      kernel per output that recomputes what the outputs share. The example
+      transformer's Adam step compiles in 0.32 s instead of 21 s and runs in
+      0.165 ms instead of 1.87 ms on a Ryzen 7 7800X3D, and a first compile with
+      the search on takes 15 s instead of 91 s; the MNIST step compiles in
+      0.08 s instead of 0.5 s and runs in 1.8 ms instead of 4.7 ms. `kernels()` of
+      an LLVM function now throws `std::logic_error`, as it does for C, and LLVM
       takes `resident` functions, resident training and in-place states.
 
     - Below its size threshold, a batched CUDA matmul with 32 or more output rows and
