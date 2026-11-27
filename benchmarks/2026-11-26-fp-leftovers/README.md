@@ -158,16 +158,56 @@ The trailing syntax errors in `stages/pass2.log` come from editing
 `stages_run.sh` while that pass ran; they were printed after its last program
 exited, and every run in it says `exit 0`.
 
+## `cumsum`'s scratch
+
+`cumsum_scratch.cpp` builds 64x256 to 1x50,000 scans and prints, for each, the
+scratch bindings the generated kernel declares, the bytes a CUDA kernel holds
+for them, and the intermediate bytes a Program's storage plan keeps
+(`cumsum-scratch.csv`). The kernel declares `ceil(log2 n) - 1` input-sized
+bindings (2.25 MiB at 64x1024), but a CUDA kernel's scratch sharing and a
+Program's storage reuse hold two input-sized buffers at every size (0.5 MiB
+at 64x1024), since each step reads only the step before it. A C, LLVM or
+assembly kernel from `Kernel::compile` allocates every binding, as it does for
+any kernel.
+
+## The `schedule.` group
+
+`schedule_group.sh` runs the Baseline kernel groups (`unit`, `c`, `llvm`,
+`asm-sysv`, `asm-windows`) and the `schedule.` ones, which repeat every
+numeric case under `Default`, in one debug `ctest` run, and compares their
+generated kernels (`schedule-group/`):
+
+| Group | Baseline | `schedule.` | `schedule.` kernels that differ |
+|---|---:|---:|---:|
+| `unit` | 50.3 s | 50.3 s | - |
+| `c` | 27.7 s, 1,935 kernels | 25.7 s, 1,935 kernels | 535 |
+| `llvm` | 10.5 s, 1,934 kernels | 10.2 s, 1,934 kernels | 534 |
+| `asm-sysv` | 1.1 s, 1,236 kernels | 1.1 s, 1,236 kernels | 150 |
+
+The differing kernels are the `Default` plans users run (split sums, lanes,
+fused stages), and no other test compiles them for every numeric case; the
+rest are byte-identical to the Baseline groups' and check the same bits
+twice. Skipping those would save about 18 s of `schedule.c`, 7 s of
+`schedule.llvm` and a second of `schedule.asm-sysv`, against code in the
+generator to compare every case's two plans. The group keeps its cases.
+
 ## Rerunning
 
-Apply `census.patch` or `experiment.patch` to main at `BASE` (they touch
-only `src/compiler/graph.cpp`, and `src/backends/cuda/render.cpp` and
-`program.cpp`), build the `release` preset, and run from the repository root:
+Apply `census.patch` or `experiment.patch` to main at `e4c7480a` (they touch
+`src/compiler/graph.cpp`, and `src/backends/cuda/render.cpp`, `program.cpp`
+and `src/frontend/nn.cpp`), build the `release` preset, and run from the
+repository root:
 
 ```sh
-benchmarks/2026-11-26-fp-leftovers/census_run.sh OUT            # census.patch
-benchmarks/2026-11-26-fp-leftovers/stages_run.sh emit OUT       # experiment.patch
-python3 benchmarks/2026-11-26-fp-leftovers/affected.py OUT > affected.txt
-benchmarks/2026-11-26-fp-leftovers/timed_pass.sh stages 1       # then pass 2
-python3 benchmarks/2026-11-26-fp-leftovers/stages_table.py stages affected.txt
+B=benchmarks/2026-11-26-fp-leftovers
+$B/census_run.sh OUT && python3 $B/census_table.py OUT      # census.patch
+$B/stages_run.sh emit OUT && python3 $B/affected.py OUT > affected.txt
+$B/timed_pass.sh stages 1 && $B/timed_pass.sh stages 2      # stage-timed passes
+$B/timed_pass.sh suite 1 suite && $B/timed_pass.sh suite 2 suite
+python3 $B/stages_table.py stages affected.txt; python3 $B/ka_table.py stages
+python3 $B/suite_table.py suite
+VARIANTS="main normrecip" ONLY="transformer suite_training suite_llm" $B/timed_pass.sh stages-normrecip 1
+python3 $B/classes_table.py stages-normrecip normrecip
+build/release/intellect $B/cumsum_scratch.cpp --cuda      # no patch needed
+$B/schedule_group.sh schedule-group                         # debug preset, no patch
 ```
