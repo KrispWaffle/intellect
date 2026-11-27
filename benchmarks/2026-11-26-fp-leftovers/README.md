@@ -167,7 +167,8 @@ divisor's range is known.
 the smallest positive float and `FLT_MAX`, so its reciprocal is a normal
 float; PyTorch's own norms multiply by one. So this is the safe form:
 `normrecip` rewrites `nn::layer_norm` and `nn::rms_norm` to divide 1 by the
-root, a value of the row's shape, and multiply each element by it. On CUDA a
+root, one reciprocal value per row in the graph, and multiply each element by
+it. On CUDA a
 row group computes that value in each thread before its column loop, so it is
 one division per thread rather than per element, not one shared per block. The plans change, so `classes_table.py` compares
 stage classes and totals; each plan keeps its number of stages (304 in the
