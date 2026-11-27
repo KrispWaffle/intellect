@@ -9,6 +9,7 @@ outcome.
 | `knobs.py` | writes a copy of `src/backends/nerve` with one change: `no-finished-stages`, `program-queued` or `download-no-drain` |
 | `waits.cpp` | a 4-byte download of a buffer no launch touches, with nothing queued and right after queuing 16 launches that keep the GPU busy for about 300 µs |
 | `commits.sh` | times one launch and the Adam step at given commits' Nerve sources, the same way |
+| `variants.py` | writes the acquire's variants of `rtx3060ti/variants.txt` as changes to `fea9ac86`, the first acquire commit: `acquire` (forced on for Ampere, word in host memory, then a wait for idle; 952fcfd7), `acquire-vidmem` (e076bbcb), `acquire-vidmem-nowfi` (7e0c70c6, the merged design), `vidmem` (86f4101e); e4c7480a is `main` |
 | `ownership/` | the three ways a command slot can hold its submission's names, as patches on the first ownership commit, and their timings |
 | `libcuda_setup.c`, `methods.py` | what libcuda's context setup sends on its compute channel, through `benchmarks/2026-11-22-nerve-chain-barrier/trace.cpp`, and a list of the methods in a trace |
 | `cuda_trap.cpp` | what libcuda reports for a trap, a trap before a store and a misaligned write |
@@ -33,32 +34,27 @@ with the libcuda graph row of the same process.
 
 ## The finished-stages word
 
-Each launch descriptor writes the number of finished stages to host memory,
-and each submission starts with a host semaphore release that sets it to
-zero (a channel command since PR #252). It names the stage that was running
-when the GPU reports an error, and on Blackwell a run waits for it to count
-every launch ([below](#a-warp-error-on-blackwell-and-how-a-run-waits-for-it)).
-#134 compared its cost at load 5. `no-finished-stages` drops the releases,
-the reset and Blackwell's acquire; the tables are from `rtx3060ti/summary.txt`,
-at this branch's head:
+Each launch descriptor writes the number of finished stages to a word, and
+each submission starts with a host semaphore release that sets it to zero
+(a channel command since PR #252). It names the stage that was running when
+the GPU reports an error, and since this branch a run ends when the channel's
+acquire sees it count every launch
+([below](#a-warp-error-on-blackwell-and-how-a-run-waits-for-it)). #134
+compared its cost at load 5. `no-finished-stages` drops the word and ends a
+run with a wait-for-idle release, as before. The tables are from
+`rtx3060ti/summary.txt`, at this branch's head:
 
-| µs per call | with the word | without | libcuda graph, same processes |
+| µs per call | with the word | without | `main` |
 |---|---:|---:|---:|
-| One launch, queued | 2.28 | 2.23 | |
-| One launch, waited for | 4.63 | 4.56 | 4.12, 4.09 |
-| 64 add-one launches, waited for | 57.94 | 58.22 | 57.69, 57.88 |
-| 64 mean launches, waited for | 132.39 | 132.43 | 134.12, 134.11 |
-| Adam step (31 stages) | 110.19 | 109.52 | CUDA graphs 115.02, 114.88 |
+| One launch, queued | 1.63 | 2.24 | 2.26 |
+| One launch, waited for | 4.04 | 4.54 | 4.62 |
+| 64 add-one launches, waited for | 56.59 | 58.00 | 58.03 |
+| 64 mean launches, waited for | 131.81 | 132.38 | 132.33 |
+| Adam step (31 stages) | 109.09 | 109.31 | 109.26 |
 
-The word costs a run 0.05 to 0.07 µs and the chains nothing beyond the
-spread between processes; the step's 0.67 µs is 0.14 µs of that spread (the
-CUDA graphs rows of the same processes) and about 16 ns for each of its 31
-launches' releases. The step differs by up to 0.3 µs between two builds of
-the same Nerve sources (`ownership/bisect-summary.txt`), and by 0.19 µs
-between `main`'s Nerve sources and this head's linked ahead of the same
-archive (`rtx3060ti/bisect-step.txt`). Before Blackwell needed the word for
-completion, the reset cost 0.01 µs a run (`rtx3060ti/before-completion-fix/`).
-It stays.
+The word costs nothing: without it a run must wait for the GPU to go idle,
+which takes longer. Before this branch, when the word only named the stage,
+its reset cost 0.01 µs a run (`rtx3060ti/before-completion-fix/`). It stays.
 
 ## Every wait drains every queued launch
 
@@ -68,14 +64,18 @@ skip that wait:
 
 | µs | drains | does not drain |
 |---|---:|---:|
-| 4-byte download, nothing queued | 3.29 | 3.27 |
-| 4-byte download right after queuing 16 launches | 315.17 | 313.98 |
-| Waiting for the 16 launches and downloading their result | 318.75 | 318.83 |
+| 4-byte download, nothing queued | 3.29 | 3.33 |
+| 4-byte download right after queuing 16 launches | 306.33 | 3.10 |
+| Waiting for the 16 launches and downloading their result | 309.95 | 309.65 |
 
-A download that does not wait still finishes only after the queued launches:
-the copy channel's work runs when the compute channel's is done, so
-tracking which launches use a buffer would save 1.2 µs of the 315. A context
-stays one queue in order, as a CUDA stream is.
+Since runs no longer wait for the GPU to go idle, the copy channel runs
+beside the compute channel's queued launches, and a download of a buffer
+none of them touches could finish 303 µs sooner. With a wait for idle it
+could not (313.98 against 315.17 µs, `rtx3060ti/before-completion-fix/`).
+A context stays one queue in order, as a CUDA stream is: a synchronous copy
+on a stream waits for the work queued before it. Overlapping copies with
+launches would take a second queue in the API, which nothing in intellect
+uses. It stays.
 
 ## Programs stay synchronous
 
@@ -87,8 +87,8 @@ the download wait:
 
 | µs | waits in `run()` | waits in the download |
 |---|---:|---:|
-| Adam step | 110.19 | 109.87 |
-| Its `run()` | 108.73 | 1.75 |
+| Adam step | 109.09 | 108.94 |
+| Its `run()` | 107.65 | 1.77 |
 
 The step costs the same; the wait moves. A resident function that only
 updates its state downloads nothing, and the wait in `run()` is what
@@ -185,24 +185,32 @@ stops at the acquire until the channel is reset.
 Nerve's run ended with the host channel's wait-for-idle release alone, which
 the faulted launch does not hold back. Nerve now does what libcuda does with
 the word it already had: every launch descriptor, the last one included,
-releases its count into the finished-stages word, and on Blackwell each
-launch submission has the channel acquire the word up to its number of
-launches before the wait-for-idle release. An acquire one higher than the
-count makes every run hang (a mutation run, stopped by its timeout), so the
-acquire is what a run waits on.
+releases its count into the finished-stages word, and each launch submission
+has the channel acquire the word up to its number of launches. An acquire one
+higher than the count makes every run hang (a mutation run, stopped by its
+timeout), so the acquire is what a run waits on.
 
-On the RTX 3060 Ti the acquire made a queued launch 2.26 to 3.04 µs, a
-waited-for one 4.62 to 5.43 µs and the step about 1 µs slower
-(`rtx3060ti/acquire-everywhere/summary.txt`, head against `no-acquire`);
-resetting the word after the completion release instead of before the
-launches gave the same 5.44 µs. Ampere needs none of it: a faulted launch
-stops its channel before the wait-for-idle release, so the run's number never
-arrives and every design reported faults there. The acquire is keyed on the
-GPU (`Generation::finishes_faulted_launches`), and at this head the RTX 3060
-Ti's numbers equal `main`'s (`rtx3060ti/summary.txt`: a waited-for launch
-4.63 against 4.60 µs, queued 2.28 against 2.26, the chains within 0.1 µs of
-the libcuda rows). An acquire from the compute pipeline instead
-(`SET_REPORT_SEMAPHORE` with operation ACQUIRE) is refused with error 69.
+What it costs depends on where the word is and on what else the run waits
+for, measured on the RTX 3060 Ti with the acquire on (`rtx3060ti/variants.txt`,
+µs):
+
+| | waited for | queued | Adam step |
+|---|---:|---:|---:|
+| `main` | 4.60 | 2.27 | 109.39 |
+| acquire, word in host memory, then a wait for idle | 5.38 | 3.01 | 110.81 |
+| acquire, word in GPU memory, then a wait for idle | 4.72 | 2.41 | 109.47 |
+| acquire, word in GPU memory, no wait for idle (merged) | 4.06 | 1.63 | 109.06 |
+
+The channel polls the word: in pinned host memory each poll crosses PCIe.
+Once the acquire waits for the last launch's release, the wait for idle adds
+nothing to the ordering it gave (the next submission's commands, and the
+completion release, come after the acquire, and the last launch's barrier
+has made its writes visible), so it went; a submission without launches
+still waits for idle. The stale-read stress finds 0 in 8.39e10 checks
+(`rtx3060ti/stress.txt`, control 98,638,706). An acquire from the compute
+pipeline instead (`SET_REPORT_SEMAPHORE` with operation ACQUIRE) is refused
+with error 69, and resetting the word after the run instead of before its
+launches made no difference (`rtx3060ti/acquire-everywhere/`).
 
 A first attempt copied the compute pipeline release that ends libcuda's run
 on the RTX 3060 Ti (`SET_REPORT_SEMAPHORE`, `rtx3060ti/libcuda-cuda-trap-methods.txt`)

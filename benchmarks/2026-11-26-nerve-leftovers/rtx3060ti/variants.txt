@@ -1,0 +1,72 @@
+chain add 1  nerve, waits                               e4c7480a   median of passes     4.60 us  passes 4.61 4.58
+chain add 1  nerve, queued                              e4c7480a   median of passes     2.27 us  passes 2.27 2.27
+chain add 1  libcuda graph, waits                       e4c7480a   median of passes     4.08 us  passes 4.08 4.09
+step         cuda backend, direct                       e4c7480a   median of passes   130.55 us  passes 130.57 130.52
+step         cuda backend, direct, function call        e4c7480a   median of passes   129.41 us  passes 129.44 129.38
+step         cuda backend, direct, program run()        e4c7480a   median of passes   120.80 us  passes 120.83 120.76
+step         cuda backend, graphs                       e4c7480a   median of passes   114.75 us  passes 114.79 114.72
+step         cuda backend, graphs, function call        e4c7480a   median of passes   113.66 us  passes 113.69 113.64
+step         cuda backend, graphs, program run()        e4c7480a   median of passes   104.93 us  passes 104.96 104.90
+step         nerve                                      e4c7480a   median of passes   109.39 us  passes 109.32 109.47
+step         nerve, function call                       e4c7480a   median of passes   108.39 us  passes 108.34 108.43
+step         nerve, program run()                       e4c7480a   median of passes   107.91 us  passes 107.85 107.96
+chain add 1  nerve, waits                               fea9ac86   median of passes     4.62 us  passes 4.61 4.64
+chain add 1  nerve, queued                              fea9ac86   median of passes     2.28 us  passes 2.28 2.28
+chain add 1  libcuda graph, waits                       fea9ac86   median of passes     4.09 us  passes 4.07 4.11
+step         cuda backend, direct                       fea9ac86   median of passes   130.47 us  passes 130.36 130.57
+step         cuda backend, direct, function call        fea9ac86   median of passes   129.34 us  passes 129.24 129.45
+step         cuda backend, direct, program run()        fea9ac86   median of passes   120.71 us  passes 120.63 120.79
+step         cuda backend, graphs                       fea9ac86   median of passes   114.74 us  passes 114.69 114.79
+step         cuda backend, graphs, function call        fea9ac86   median of passes   113.65 us  passes 113.60 113.70
+step         cuda backend, graphs, program run()        fea9ac86   median of passes   104.93 us  passes 104.91 104.95
+step         nerve                                      fea9ac86   median of passes   109.92 us  passes 109.95 109.89
+step         nerve, function call                       fea9ac86   median of passes   108.97 us  passes 108.98 108.95
+step         nerve, program run()                       fea9ac86   median of passes   108.48 us  passes 108.54 108.42
+chain add 1  nerve, waits                               952fcfd7   median of passes     5.38 us  passes 5.39 5.38
+chain add 1  nerve, queued                              952fcfd7   median of passes     3.01 us  passes 3.02 3.01
+chain add 1  libcuda graph, waits                       952fcfd7   median of passes     4.09 us  passes 4.09 4.09
+step         cuda backend, direct                       952fcfd7   median of passes   130.75 us  passes 131.09 130.41
+step         cuda backend, direct, function call        952fcfd7   median of passes   129.59 us  passes 129.97 129.22
+step         cuda backend, direct, program run()        952fcfd7   median of passes   120.89 us  passes 121.16 120.63
+step         cuda backend, graphs                       952fcfd7   median of passes   115.35 us  passes 115.85 114.86
+step         cuda backend, graphs, function call        952fcfd7   median of passes   114.22 us  passes 114.70 113.75
+step         cuda backend, graphs, program run()        952fcfd7   median of passes   105.31 us  passes 105.55 105.06
+step         nerve                                      952fcfd7   median of passes   110.81 us  passes 111.04 110.58
+step         nerve, function call                       952fcfd7   median of passes   109.82 us  passes 110.05 109.60
+step         nerve, program run()                       952fcfd7   median of passes   109.35 us  passes 109.57 109.14
+chain add 1  nerve, waits                               e076bbcb   median of passes     4.72 us  passes 4.75 4.70
+chain add 1  nerve, queued                              e076bbcb   median of passes     2.41 us  passes 2.42 2.40
+chain add 1  libcuda graph, waits                       e076bbcb   median of passes     4.09 us  passes 4.11 4.07
+step         cuda backend, direct                       e076bbcb   median of passes   130.56 us  passes 130.59 130.53
+step         cuda backend, direct, function call        e076bbcb   median of passes   129.40 us  passes 129.43 129.37
+step         cuda backend, direct, program run()        e076bbcb   median of passes   120.74 us  passes 120.68 120.79
+step         cuda backend, graphs                       e076bbcb   median of passes   114.84 us  passes 114.84 114.85
+step         cuda backend, graphs, function call        e076bbcb   median of passes   113.72 us  passes 113.71 113.72
+step         cuda backend, graphs, program run()        e076bbcb   median of passes   104.96 us  passes 104.91 105.01
+step         nerve                                      e076bbcb   median of passes   109.47 us  passes 109.49 109.45
+step         nerve, function call                       e076bbcb   median of passes   108.48 us  passes 108.48 108.48
+step         nerve, program run()                       e076bbcb   median of passes   107.99 us  passes 107.99 107.99
+chain add 1  nerve, waits                               7e0c70c6   median of passes     4.06 us  passes 4.07 4.05
+chain add 1  nerve, queued                              7e0c70c6   median of passes     1.63 us  passes 1.63 1.63
+chain add 1  libcuda graph, waits                       7e0c70c6   median of passes     4.10 us  passes 4.11 4.08
+step         cuda backend, direct                       7e0c70c6   median of passes   130.32 us  passes 130.31 130.33
+step         cuda backend, direct, function call        7e0c70c6   median of passes   129.18 us  passes 129.19 129.16
+step         cuda backend, direct, program run()        7e0c70c6   median of passes   120.61 us  passes 120.62 120.60
+step         cuda backend, graphs                       7e0c70c6   median of passes   114.83 us  passes 115.05 114.61
+step         cuda backend, graphs, function call        7e0c70c6   median of passes   113.72 us  passes 113.92 113.51
+step         cuda backend, graphs, program run()        7e0c70c6   median of passes   104.92 us  passes 105.06 104.78
+step         nerve                                      7e0c70c6   median of passes   109.06 us  passes 109.06 109.07
+step         nerve, function call                       7e0c70c6   median of passes   108.07 us  passes 108.05 108.09
+step         nerve, program run()                       7e0c70c6   median of passes   107.61 us  passes 107.59 107.62
+chain add 1  nerve, waits                               86f4101e   median of passes     4.63 us  passes 4.63 4.63
+chain add 1  nerve, queued                              86f4101e   median of passes     2.28 us  passes 2.28 2.28
+chain add 1  libcuda graph, waits                       86f4101e   median of passes     4.08 us  passes 4.08 4.08
+step         cuda backend, direct                       86f4101e   median of passes   130.53 us  passes 130.33 130.72
+step         cuda backend, direct, function call        86f4101e   median of passes   129.34 us  passes 129.16 129.53
+step         cuda backend, direct, program run()        86f4101e   median of passes   120.75 us  passes 120.60 120.89
+step         cuda backend, graphs                       86f4101e   median of passes   114.80 us  passes 114.73 114.87
+step         cuda backend, graphs, function call        86f4101e   median of passes   113.65 us  passes 113.59 113.71
+step         cuda backend, graphs, program run()        86f4101e   median of passes   104.91 us  passes 104.80 105.03
+step         nerve                                      86f4101e   median of passes   109.50 us  passes 109.44 109.56
+step         nerve, function call                       86f4101e   median of passes   108.52 us  passes 108.45 108.58
+step         nerve, program run()                       86f4101e   median of passes   108.06 us  passes 107.99 108.12

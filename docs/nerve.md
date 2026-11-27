@@ -149,11 +149,12 @@ int main() {
   after another, in the order they were queued. `upload` and `download` of a
   nonempty buffer, `run`, a program call, freeing a buffer or kernel, and a
   `run_device` that changes a kernel's buffers first wait for every queued
-  launch, as a synchronous copy does on a CUDA stream. Waiting only for the
-  launches that use a buffer would save little: the copy engine runs a
-  context's copies once its compute work is done, so a 4-byte download right
-  after queuing 315 µs of launches took 314.0 µs without the wait and 315.2
-  µs with it on the RTX 3060 Ti ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
+  launch, as a synchronous copy does on a CUDA stream. A context is one queue
+  in order: a download of a buffer no queued launch touches still waits for
+  them, 306 µs behind 16 queued launches where it could take 3.1 µs on the
+  RTX 3060 Ti, since the copy engine runs beside queued launches. Overlapping
+  them would take a second queue in the API
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
   Operations on one context serialize.
 
 ## Run a hand-written kernel
@@ -244,8 +245,8 @@ int main() {
   memory at any size.
 - A call returns once its launches finish. A step reads its loss and a
   function its outputs right after, so a call that returned once queued
-  would only wait in that read instead: an Adam step took 109.9 µs that way
-  and 110.2 µs as it is on the RTX 3060 Ti
+  would only wait in that read instead: an Adam step took 108.9 µs that way
+  and 109.1 µs as it is on the RTX 3060 Ti
   ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
   A resident function that only updates its state reads nothing, and its
   call's own wait is what reports a GPU error before the call commits the
