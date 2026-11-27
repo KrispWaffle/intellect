@@ -118,14 +118,14 @@ returns the NaN's index 1 today.
 **Constant reciprocals are not adopted.** `constmul` changes one class in
 these programs, SmolLM2's `mul_1x960`, which runs at 0.976 to 0.989 on the
 RTX 5070 and 0.990 to 1.006 on the RTX 3060 Ti (single stages of it, a few
-microseconds each, read from 0.762 to 1.221); its contribution is under 0.2%, and the suite's `attention-1024x8`,
+microseconds each, read from 0.762 to 1.228 across both GPUs); its contribution is under 0.2%, and the suite's `attention-1024x8`,
 which divides by `sqrt(128)`, reads 0.993 to 1.003.
 
 **A reciprocal per division gains on stages and about 1% of a decode step.**
 
 | Stage class | RTX 5070 `recipmul` | RTX 5070 `divmul` | RTX 3060 Ti `recipmul` | RTX 3060 Ti `divmul` |
 |---|---:|---:|---:|---:|
-| `mul_1x960`, SmolLM2's RMS norm (8.1% / 7.3% of decode stage time) | 0.851 to 0.856 | 0.846 to 0.849 | 0.939 | 0.905 to 0.907 |
+| `mul_1x960`, SmolLM2's RMS norm (8.1% / 7.3% of the suite `llm` program's stage time) | 0.851 to 0.856 | 0.846 to 0.849 | 0.939 | 0.905 to 0.907 |
 | `mul_1x2560`, SmolLM2's SiLU (2.8% / 2.3%) | 0.915 to 0.916 | 0.622 to 0.653 | 0.998 to 1.033 | 0.953 to 0.958 |
 | `div_5x3x512`, decode softmax (3.3% / 3.8%) | 0.994 to 0.996 | 0.983 to 0.991 | 0.951 to 0.957 | 0.939 to 0.946 |
 | `reduce_sum_2x16x1`, softmax backward sum (about 1.1%) | 0.784 to 0.903 | 0.457 to 0.537 | 0.523 to 0.553 | 0.518 to 0.528 |
@@ -245,11 +245,16 @@ writes one). From the repository root of a checkout of this branch, with
 ```sh
 set -e
 B=benchmarks/2026-11-26-fp-leftovers
-export INTELLECT_DAWN=$PWD/build/dawn/libwebgpu_dawn.so
-git apply $B/census.patch && cmake --build --preset release
-$B/census_run.sh OUT && python3 $B/census_table.py OUT
-git apply -R $B/census.patch && git apply $B/experiment.patch && cmake --build --preset release
-$B/stages_run.sh emit EMIT && python3 $B/affected.py EMIT > affected.txt
+export INTELLECT_DAWN=${INTELLECT_DAWN:-$PWD/build/dawn/libwebgpu_dawn.so}
+git apply $B/census.patch
+cmake --build --preset release
+$B/census_run.sh OUT
+python3 $B/census_table.py OUT
+git apply -R $B/census.patch
+git apply $B/experiment.patch
+cmake --build --preset release
+$B/stages_run.sh emit EMIT
+python3 $B/affected.py EMIT > affected.txt
 for p in 1 2; do $B/timed_pass.sh stages $p; done            # stage-timed, all variants
 for p in 1 2; do $B/timed_pass.sh suite $p suite; done       # as users run the suite
 python3 $B/stages_table.py stages affected.txt 0.005; python3 $B/ka_table.py stages
@@ -263,10 +268,13 @@ for d in cpu webgpu; do for p in 1 2; do ONLY="suite_training suite_llm" DEVICE=
 python3 $B/classes_table.py stages-normrecip normrecip 0.03
 for d in suite-normrecip suite-normrecip-training suite-normrecip-cpu suite-normrecip-webgpu; do
   python3 $B/suite_table.py $d normrecip; done
-git apply -R $B/experiment.patch && cmake --build --preset release
+git apply -R $B/experiment.patch
+cmake --build --preset release
 build/release/intellect $B/cumsum_scratch.cpp --cuda
 $B/schedule_group.sh schedule-group                           # debug preset
 ```
 
 Every script exits non-zero when a run in it failed, so `set -e` stops the
-block there; each `pass*.log` line names a run's exit status.
+block there; each `pass*.log` line names a run's exit status. The
+`suite-normrecip-cpu-12700/` numbers come from repeating the CPU loop on the
+i7-12700 into that directory.
