@@ -1670,25 +1670,40 @@ void native(const JitOptions &cc, const JitOptions &clang) {
 }
 
 // The search gives each CUDA trial's NVRTC compile its compile_timeout, as
-// hanging_compiles shows for C: a timeout no NVRTC compile meets rejects
-// every trial, and the requested kernel, compiled with the caller's options,
-// is the selection.
+// hanging_compiles shows for C: a candidate whose source NVRTC needs minutes
+// for is rejected with NVRTC's timeout error, and the requested kernel,
+// compiled with the caller's options, is measured. Without NVRTC 12.8 the
+// search sets no timeout, and an ordinary candidate is measured.
 void cuda_compile_timeout() {
   HostRandom rng(20261126);
   const auto kernel = generate(matmul(random(rng, {64, 64}), random(rng, {64, 64})),
                                options(Backend::CUDA, ScheduleMode::Baseline));
-  ScheduleSearchOptions search;
-  search.cache_directory.clear();
-  search.compile_timeout = std::chrono::milliseconds(1);
-  const auto found = search_schedule(kernel, {}, search);
+  const size_t stage = stage_of(kernel.plan, Op::MATMUL);
+  KernelPlan candidate = kernel.plan;
+  candidate.stages[stage].schedule = schedule_moves(kernel.plan, stage, Backend::CUDA).at(0);
+  Bench bench(kernel, {}, [] { return false; }, std::chrono::milliseconds(200));
   if (!cuda_detail::nvrtc_stops_compiles()) {
-    check(found.complete && found.rejected == 0, "CUDA: without NVRTC's flow callback the search sets no timeout");
+    const auto times = bench.measure({kernel.plan, candidate});
+    check(times.size() == 2 && times[0] && times[1] && bench.rejected() == 0,
+          "CUDA: without NVRTC's flow callback the search sets no compile timeout");
     return;
   }
-  check(found.complete && found.measured == 1 && found.rejected >= schedule_moves(kernel.plan, 0, Backend::CUDA).size() &&
-            found.kernel.source == kernel.source,
-        "CUDA: every trial past its compile_timeout is rejected and the requested kernel stays: " +
-            std::to_string(found.rejected) + " rejected");
+  std::string slow = "extern \"C\" __global__ void intellect_slow(float *out, const float *in) {\n  float a = in[threadIdx.x];\n";
+  for (int i = 0; i < 2000; ++i)
+    slow += "  a = a * " + std::to_string(1.0001 + i * 1e-7) + "f + in[(threadIdx.x + " + std::to_string(i) +
+            ") & 255] * sinf(a);\n";
+  slow += "  out[threadIdx.x] = a;\n}\n";
+  const auto render = bench.render;
+  bench.render = [&, render](KernelPlan plan) {
+    auto rendered = render(std::move(plan));
+    rendered.source += slow;
+    return rendered;
+  };
+  const auto times = bench.measure({kernel.plan, candidate});
+  const auto &rejected = bench.trial(candidate).rejected;
+  check(times.size() == 2 && times[0] && !times[1] && bench.measured() == 1 && bench.rejected() == 1 &&
+            rejected.find("compile_timeout") != std::string::npos,
+        "CUDA: a trial NVRTC stops at the search's compile_timeout is rejected for it: " + rejected);
 }
 
 template <class Run>
