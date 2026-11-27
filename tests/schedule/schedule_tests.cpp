@@ -145,7 +145,13 @@ static void structure() {
             "split(0,256)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {520, 500, 517, false, 64,
             "split(0,517)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
-           {100, 64, 100, true, 16, "split(0,100)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)"}}) {
+           {100, 64, 100, true, 16, "split(0,100)+pad(1,16)+pad(0,16)+local(0,16)+local(2,16)+share(4,16)"},
+           {256, 128, 128, false, 32, "split(0,128)+local(0,16)+unroll(0,2)+local(3,16)+unroll(3,2)+share(6,16)"},
+           {128, 128, 128, false, 16, "split(0,128)+local(0,16)+local(2,16)+share(4,16)"},
+           {16, 128, 1024, false, 16, "split(0,1024)+local(0,16)+local(1,16)+share(3,16)"},
+           {128, 128, 112, false, 0, "scalar"}, {64, 128, 64, false, 0, "scalar"},
+           {128, 112, 128, false, 0, "scalar"}, {128, 129, 128, false, 0, "scalar"},
+           {65, 1024, 64, false, 0, "scalar"}, {16, 1024, 65, true, 0, "scalar"}}) {
     auto x = std::make_shared<Tensor>(std::vector<int>{m, k}, std::vector<float>(size_t(m) * k));
     auto y = std::make_shared<Tensor>(transposed ? std::vector<int>{n, k} : std::vector<int>{k, n},
                                       std::vector<float>(size_t(k) * n));
@@ -164,6 +170,9 @@ static void structure() {
                : plan.stages.back().reason == "matmul below measured tile threshold",
           name + " tile reason");
     check(plan.stages.size() == (transposed && !tile ? 2u : 1u), name + " stage count");
+    if (!transposed && m * k * n < (1 << 24) && tile == 16)
+      check(plan.stages.back().reason == "strict 16x16x16 matmul under the size threshold, 16 dividing M, N and K",
+            name + " names the aligned rule: " + plan.stages.back().reason);
   }
   struct Batched { std::vector<int> a, b; int tile; const char *schedule = "scalar"; };
   const char *batched64 =
@@ -741,7 +750,11 @@ static void cpu_matmul_epilogue_policy() {
               const auto &mm = plan.stages.front();
               check(mm.compute && mm.compute->op == Op::MATMUL &&
                     (mm.compute == mm.value) == separate, tag + " matmul fusion choice");
-              check(mm.schedule == cpu_matmul_lanes(mm, backend, width), tag + " matmul width");
+              const bool cuda_tile = backend == genType::CUDA && mode == ScheduleMode::Default &&
+                                     s.m % 16 == 0 && s.n % 16 == 0 && s.k % 16 == 0 && s.k >= 128 &&
+                                     s.m * s.n >= 16384;
+              check(cuda_tile ? cuda_tile_of(mm) != 0 : mm.schedule == cpu_matmul_lanes(mm, backend, width),
+                    tag + " matmul width");
               if (separate)
                 check(plan.stages.back().value->op == Op::ADD && !plan.stages.back().compute &&
                       plan.stages.back().schedule == StageSchedule{}, tag + " separate add");
@@ -3834,7 +3847,58 @@ static void matmul_views() {
   auto wide_m = plan_stages(graph.lower(matmul(transpose(input({4096, 65})), deep)), genType::CUDA,
                             ScheduleMode::Default);
   check(wide_m.stages.size() == 1 && tiles(wide_m) == 1,
-        "CUDA left view with M of 65, outside the timed extents, is tiled in place");
+        "CUDA left view with M of 65 and N of 64 is tiled in place");
+  for (auto [m, k, n, copied_left] :
+       {std::tuple{32, 1024, 32, true}, {32, 512, 32, false}, {128, 1024, 128, true}, {128, 512, 128, false},
+        {128, 1024, 127, false}, {64, 32768, 16, true}, {16, 4096, 2048, true}, {784, 128, 128, false},
+        {2048, 512, 1024, false}, {128, 4096, 1024, true}, {33, 1024, 33, false}, {16, 1024, 64, false},
+        {64, 1024, 32, true}, {64, 512, 32, false}, {64, 65536, 16, false}, {64, 65536, 64, false},
+        {32, 65536, 16, true}}) {
+    auto plan = plan_stages(graph.lower(matmul(transpose(input({k, m})), input({k, n}))), genType::CUDA,
+                            ScheduleMode::Default);
+    const std::string name = "CUDA left view " + std::to_string(m) + "x" + std::to_string(k) + "x" +
+                             std::to_string(n);
+    check(copied_left ? plan.stages.size() == 2 && copies(plan) == 1 && cuda_tile_of(plan.stages[1]) != 0
+                      : copies(plan) == 0 || cuda_tile_of(plan.stages.back()) == 0,
+          name + (copied_left ? " is copied and the copy tiled" : " is not copied to be tiled"));
+  }
+  {
+    auto x = input({1024, 32}), y = input({1024, 64}), z = input({1024, 64});
+    auto shared = transpose(x);
+    for (const auto &[what, root] :
+         {std::pair{"a shared transpose", matmul(shared, y) + matmul(shared, z)},
+          std::pair{"a transposed expression", matmul(transpose(x * x), y)},
+          std::pair{"two transposed views, copied together", matmul(transpose(x), transpose(input({16, 1024})))}}) {
+      auto plan = plan_stages(graph.lower(root), genType::CUDA, ScheduleMode::Default);
+      size_t matmuls = 0, tiled = 0;
+      for (const auto &stage : plan.stages)
+        if (stage.compute && stage.compute->op == Op::MATMUL)
+          ++matmuls, tiled += cuda_tile_of(stage) != 0;
+      check(matmuls >= 1 && tiled == 0, std::string("CUDA 32x1024 left operand from ") + what +
+                                            " keeps the scalar matmul under the size threshold");
+    }
+  }
+  auto batched_right = plan_stages(graph.lower(matmul(input({4, 64, 256}), transpose(input({4, 64, 256})))),
+                                   genType::CUDA, ScheduleMode::Default);
+  check(batched_right.stages.size() == 1 && cuda_tile_of(batched_right.stages[0]) == 16,
+        "CUDA batched 4x64x256x64 right view is tiled in place under the size threshold");
+  auto batched_left = plan_stages(graph.lower(matmul(transpose(input({4, 512, 64})), input({4, 512, 64}))),
+                                  genType::CUDA, ScheduleMode::Default);
+  check(batched_left.stages.size() == 2 && copies(batched_left) == 1 && tiles(batched_left) == 0,
+        "CUDA batched 4x64x512x64 left view alone keeps the copy and the scalar matmul");
+  auto heads8 = [&](const std::shared_ptr<Tensor> &x) { return permute(reshape(x, {64, 8, 32}), {1, 0, 2}); };
+  auto small_qk = plan_stages(graph.lower(matmul(heads8(input({64, 256})), transpose(heads8(input({64, 256}))))),
+                              genType::CUDA, ScheduleMode::Default);
+  check(small_qk.stages.size() == 1 && cuda_tile_of(small_qk.stages[0]) == 32,
+        "CUDA 8x64x32x64 QK^T over head views takes the 32x32 tile in place under the size threshold");
+  auto wide_left = plan_stages(graph.lower(matmul(transpose(input({512, 784})), input({512, 64}))),
+                               genType::CUDA, ScheduleMode::Default);
+  check(wide_left.stages.size() == 1 && cuda_tile_of(wide_left.stages[0]) == 32,
+        "CUDA 784x512x64 left view takes the 32x32 tile in place");
+  auto narrow_right = plan_stages(graph.lower(matmul(input({192, 1024}), transpose(input({96, 1024})))),
+                                  genType::CUDA, ScheduleMode::Default);
+  check(narrow_right.stages.size() == 1 && cuda_tile_of(narrow_right.stages[0]) == 16,
+        "CUDA 192x1024x96 right view keeps the 16x16 tile in place");
   auto both = plan_stages(graph.lower(matmul(transpose(deep), transpose(deep_rows))), genType::CUDA,
                           ScheduleMode::Default);
   check(both.stages.size() == 1 && tiles(both) == 1, "CUDA matmul of two transposed views tiles both in place");

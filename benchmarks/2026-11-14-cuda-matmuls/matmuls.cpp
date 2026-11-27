@@ -25,11 +25,26 @@
 // Baseline plan with its matmul on the 32x32 tile, where M and N are 32 or
 // more, else nan.
 //
-// Every variant keeps the scalar order, so every checked call must match the
-// first variant's bits for its input set; two input sets alternate and the
-// output is poisoned before each call, so a variant that writes nothing or
+// views (<out>-views.csv, card #146): matmuls that read transposed views, 2D
+// or batched: left (transpose(a) @ b), right (a @ transpose(b)) and both
+// (transpose(a) @ transpose(b)), each transposed operand stored as its
+// transpose. Every variant is the whole program: copy_scalar is the Baseline
+// plan, which copies every view in a stage of its own; copyR is that plan
+// with its matmul on the tile shared_tile(stage, R / 16) (copy16, copy32,
+// copy64); inplaceR drops the copies and tiles the views in place; lcopyR,
+// where both operands are views, copies only the left one and reads the right
+// one in place; default is the Default plan. Columns that do not apply, or
+// that the schedule helpers reject, are nan.
+//
+// Every checked call must match, bit for bit, the host's matmul of that
+// call's input set (ascending K from +0, a separate multiply and add), which
+// every variant's order keeps. Two input sets alternate, the runtime fills
+// the device output with a poison byte before each call (the CUDA runtime's
+// test hook) and the host output is NaN, so a variant that writes nothing or
 // reads the wrong set fails. A mismatch ends the program with exit 1. A
 // variant the schedule helpers reject (std::invalid_argument) is nan.
+// --self-test runs one view row with a variant bound to the wrong input set
+// and one whose output is doubled, and fails unless both are caught.
 // GPU-event medians of --samples samples after one warm-up, the variant order
 // rotating, each sample a batch of launches sized to --target-ms. other_cpus
 // is how many CPUs other processes kept busy while the row was timed.
@@ -42,14 +57,23 @@
 //   intellect matmuls.cpp --set all --out pass1     # pass1-plain.csv, pass1-transposed.csv
 //   intellect matmuls.cpp --set smoke --out smoke
 //   intellect matmuls.cpp --set all --list          # the shapes, nothing run
-// --set is all, plain, transposed, smoke or none; --samples (7), --target-ms (3).
+//   intellect matmuls.cpp --set below --part 1/3 --out below-p1
+//   intellect matmuls.cpp --set below --plans       # Default's plan per row, nothing run
+//   intellect matmuls.cpp --set beyond --only 64,65536,16 --samples 31 --out x   # those rows only
+// --set is all, plain, transposed, below, beyond, wide, wideviews, aligned, smoke or none; --part
+// P/N runs rows P, P + N, P + 2N, ... of the set (1-based), so a set splits
+// into N parts that each run alone; --samples (7), --target-ms (3).
+// all is plain and transposed, the sets of cards #95 and #107; below, beyond,
+// wide, wideviews and aligned are card #146's (README.md, "Card #146").
 #include "intellect.hpp"
 #include "backends/cuda/render.hpp"
+#include "backends/cuda/runtime_test.hpp"
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <climits>
+#include <cstdio>
 #include <cstring>
 #include <cstdint>
 #include <ctime>
@@ -58,6 +82,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <set>
 #include <string>
 #include <sys/file.h>
@@ -115,8 +140,13 @@ private:
   static inline std::chrono::steady_clock::time_point exclusive_since;
 };
 
-enum class View { None, Right, Left };
-struct Shape { std::string family; int b, m, k, n; View view = View::None; };
+enum class View { None, Right, Left, Both };
+struct Shape {
+  std::string family;
+  int b, m, k, n;
+  View view = View::None;
+  bool views = false, heads = false;
+};
 
 std::string name(const Shape &s) {
   return s.family + " b" + std::to_string(s.b) + " " + std::to_string(s.m) + "x" + std::to_string(s.k) + "x" +
@@ -202,6 +232,111 @@ std::vector<Shape> transposed_shapes() {
   return r;
 }
 
+bool sized(std::int64_t b, std::int64_t m, std::int64_t k, std::int64_t n) {
+  return m >= 16 && n >= 16 && (b * m * n * k >= std::int64_t(1) << 24 || b * ((m + 63) / 64) * ((n + 63) / 64) >= 24);
+}
+
+constexpr std::int64_t max_products = std::int64_t(1) << 31;
+
+std::vector<Shape> below_shapes() {
+  std::vector<Shape> r;
+  auto plain = [&](int b, int m, int k, int n) {
+    if (!sized(b, m, k, n)) r.push_back({b == 1 ? "below-2d" : "below", b, m, k, n});
+  };
+  for (int b : {1, 4, 16})
+    for (int m : {16, 32, 64, 128, 256})
+      for (int n : {16, 32, 64, 128, 256})
+        for (int k : {128, 256, 512, 1024, 4096, 16384})
+          if (b < 16 || (m <= 64 && n <= 64)) plain(b, m, k, n);
+  for (int b : {1, 4})
+    for (auto [m, n] : std::vector<std::pair<int, int>>{{17, 17}, {33, 65}, {65, 81}, {100, 100}, {127, 129}, {200, 70}})
+      for (int k : {129, 200, 257, 300, 513, 1000, 2049}) plain(b, m, k, n);
+  for (View view : {View::Left, View::Right})
+    for (int m : {16, 24, 32, 64, 128, 256, 784})
+      for (int n : {16, 24, 32, 64, 128, 256})
+        for (int k : {16, 64, 128, 256, 1024, 4096})
+          if (!sized(1, m, k, n) && (view == View::Left || m <= 256))
+            r.push_back({view == View::Left ? "left-2d" : "right-2d", 1, m, k, n, view, true});
+  return r;
+}
+
+std::vector<Shape> beyond_shapes() {
+  std::vector<Shape> r;
+  auto add = [&](const char *family, int b, int m, int k, int n, View view) {
+    if (std::int64_t(b) * m * n * k <= max_products) r.push_back({family, b, m, k, n, view, true});
+  };
+  for (int m : {128, 256, 784, 2048})
+    for (int n : {64, 128, 1024, 4096})
+      for (int k : {32, 128, 512, 4096})
+        if (sized(1, m, k, n)) add("left-2d", 1, m, k, n, View::Left);
+  for (int m : {16, 32, 64})
+    for (int n : {16, 32, 64, 1024})
+      for (int k : {32768, 65536})
+        if (sized(1, m, k, n)) add("left-2d", 1, m, k, n, View::Left);
+  for (int m : {16, 32, 64})
+    for (int n : {2048, 4096})
+      for (int k : {256, 1024, 4096})
+        if (sized(1, m, k, n)) add("left-2d", 1, m, k, n, View::Left);
+  for (int b : {4, 8})
+    for (int t : {128, 256, 512, 1024})
+      for (int d : {32, 64}) {
+        add("left", b, t, t, d, View::Left);
+        add("left", b, d, t, d, View::Left);
+      }
+  for (int m : {32, 128, 784})
+    for (int n : {32, 128, 784})
+      for (int k : {64, 512, 4096}) add("both-2d", 1, m, k, n, View::Both);
+  for (auto [m, k, n] : std::vector<std::tuple<int, int, int>>{{256, 64, 256}, {64, 256, 64}, {512, 64, 512}})
+    add("both", 4, m, k, n, View::Both);
+  return r;
+}
+
+std::vector<Shape> wide_shapes() {
+  std::vector<Shape> r;
+  for (int b : {1, 2, 4})
+    for (int m : {32, 48, 64, 65, 96, 128, 160, 192})
+      for (int n : {96, 160, 200, 256, 300, 384, 512, 640, 768, 1024})
+        for (int k : {256, 1024, 4096, 16384}) {
+          const std::int64_t wide = std::int64_t(b) * ((m + 31) / 32) * ((n + 31) / 32);
+          const std::int64_t large = std::int64_t(b) * ((m + 63) / 64) * ((n + 63) / 64);
+          if (wide >= 17 && wide <= 96 && large < 24 && sized(b, m, k, n) &&
+              std::int64_t(b) * m * n * k <= max_products && (k < 16384 || m <= 64))
+            r.push_back({b == 1 ? "wide-2d" : "wide", b, m, k, n});
+        }
+  return r;
+}
+
+std::vector<Shape> wideviews_shapes() {
+  std::vector<Shape> r;
+  auto wide = [](std::int64_t b, std::int64_t m, std::int64_t n) {
+    const std::int64_t blocks = b * ((m + 31) / 32) * ((n + 31) / 32);
+    return blocks >= 17 && blocks <= 96 && b * ((m + 63) / 64) * ((n + 63) / 64) < 24;
+  };
+  for (int b : {1, 2, 4})
+    for (int m : {32, 64, 96, 128, 160, 192})
+      for (int n : {96, 160, 256, 384, 512, 768, 1024})
+        for (int k : {256, 1024, 4096})
+          if (wide(b, m, n) && std::int64_t(b) * m * n * k <= max_products)
+            r.push_back({b == 1 ? "right-2d" : "right", b, m, k, n, View::Right, true});
+  for (int h : {2, 4, 8})
+    for (int t : {64, 128, 256, 512})
+      for (int d : {32, 64, 128}) {
+        if (wide(h, t, t)) r.push_back({"qk", h, t, d, t, View::Both, true, true});
+        if (wide(h, t, d)) r.push_back({"pv", h, t, t, d, View::Right, true, true});
+      }
+  return r;
+}
+
+std::vector<Shape> aligned_shapes() {
+  std::vector<Shape> r;
+  for (int m : {16, 32, 64, 128, 256, 512, 1024})
+    for (int n : {16, 32, 64, 128, 256, 512, 1024})
+      for (int k : {128, 256, 512, 1024})
+        if (std::int64_t(m) * n >= 16384 && (m >= 512 || n >= 512) && !sized(1, m, k, n))
+          r.push_back({"aligned-2d", 1, m, k, n});
+  return r;
+}
+
 std::vector<Shape> shapes(const std::string &set) {
   std::vector<Shape> r;
   if (set == "plain" || set == "all") r = plain_shapes();
@@ -217,6 +352,11 @@ std::vector<Shape> shapes(const std::string &set) {
     r.push_back({"left-2d", 1, 31, 16384, 64, View::Left});
     r.push_back({"right-2d", 1, 24, 1024, 24, View::Right});
   }
+  if (set == "below") r = below_shapes();
+  if (set == "beyond") r = beyond_shapes();
+  if (set == "wide") r = wide_shapes();
+  if (set == "wideviews") r = wideviews_shapes();
+  if (set == "aligned") r = aligned_shapes();
   if (r.empty() && set != "none") throw std::invalid_argument("unknown --set " + set);
   return r;
 }
@@ -297,7 +437,11 @@ void bind(CudaJitKernel &kernel, const Operands &x, int set) {
 struct Candidate {
   const char *name;
   CudaJitKernel kernel;
+  bool wrong_set = false, doubled = false;
 };
+
+bool self_test = false;
+std::map<std::string, std::pair<size_t, size_t>> self_test_counts;
 
 // CPU seconds every process has used since boot, from /proc/stat; 0 where
 // that file is missing.
@@ -326,28 +470,68 @@ struct Timed {
 struct Settings {
   int samples = 7;
   double target_ms = 3.0;
+  bool plans = false;
 };
 
-// candidates[0] gives the reference bits for each input set.
+std::vector<float> host_matmul(const Operands &x, int set, const Shape &s) {
+  const auto a = x.sets[set][0]->values(), b = x.sets[set][1]->values();
+  if (s.heads) {
+    const size_t h = size_t(s.b), m = size_t(s.m), k = size_t(s.k), n = size_t(s.n);
+    const bool qk = s.family == "qk";
+    const size_t d = qk ? k : n, width = h * d;
+    std::vector<float> out(h * m * n, 0.0f);
+    for (size_t head = 0; head < h; ++head)
+      for (size_t i = 0; i < m; ++i)
+        for (size_t t = 0; t < k; ++t) {
+          const float av = qk ? a[i * width + head * d + t] : a[(head * m + i) * k + t];
+          for (size_t j = 0; j < n; ++j) {
+            const float product = av * (qk ? b[j * width + head * d + t] : b[t * width + head * d + j]);
+            out[(head * m + i) * n + j] += product;
+          }
+        }
+    return out;
+  }
+  const bool left = s.view == View::Left || s.view == View::Both;
+  const bool right = s.view == View::Right || s.view == View::Both;
+  const size_t m = size_t(s.m), k = size_t(s.k), n = size_t(s.n);
+  if (a.size() != size_t(s.b) * m * k || b.size() != size_t(s.b) * k * n)
+    throw std::runtime_error("operands of " + name(s) + " do not have its shape");
+  std::vector<float> out(size_t(s.b) * m * n, 0.0f);
+  for (size_t batch = 0; batch < size_t(s.b); ++batch) {
+    const float *pa = a.data() + batch * m * k, *pb = b.data() + batch * k * n;
+    float *pc = out.data() + batch * m * n;
+    for (size_t i = 0; i < m; ++i)
+      for (size_t t = 0; t < k; ++t) {
+        const float av = left ? pa[t * m + i] : pa[i * k + t];
+        for (size_t j = 0; j < n; ++j) {
+          const float product = av * (right ? pb[j * k + t] : pb[t * n + j]);
+          pc[i * n + j] += product;
+        }
+      }
+  }
+  return out;
+}
+
 Timed time_row(std::vector<Candidate> &candidates, const Operands &x, size_t count, const Shape &s,
                const Settings &settings) {
-  MachineLock lock(true);
-  std::vector<float> reference[2] = {std::vector<float>(count), std::vector<float>(count)};
-  std::vector<float> output(count);
-  for (int set : {0, 1}) {
-    bind(candidates[0].kernel, x, set);
-    candidates[0].kernel.run_into(reference[set]);
-  }
+  const std::vector<float> reference[2] = {host_matmul(x, 0, s), host_matmul(x, 1, s)};
+  if (reference[0].size() != count)
+    throw std::runtime_error("the host reference of " + name(s) + " has the wrong size");
   if (std::memcmp(reference[0].data(), reference[1].data(), count * sizeof(float)) == 0)
     throw std::runtime_error("both input sets give the same result for " + name(s));
-  // Host poisoning cannot reach the device output, so each checked call reads
-  // the other input set than that kernel's call before it: a call that
-  // launches nothing returns the previous set's result and fails.
+  MachineLock lock(true);
+  std::vector<float> output(count);
   auto run = [&](size_t c, int set, size_t reps) {
-    bind(candidates[c].kernel, x, set);
+    bind(candidates[c].kernel, x, candidates[c].wrong_set ? 1 - set : set);
     std::fill(output.begin(), output.end(), std::numeric_limits<float>::quiet_NaN());
     candidates[c].kernel.run_batched_into(output, reps);
-    if (std::memcmp(output.data(), reference[set].data(), count * sizeof(float)) != 0) {
+    if (candidates[c].doubled)
+      for (float &v : output) v *= 2;
+    const bool mismatch = std::memcmp(output.data(), reference[set].data(), count * sizeof(float)) != 0;
+    if (self_test) {
+      ++self_test_counts[candidates[c].name].first;
+      self_test_counts[candidates[c].name].second += mismatch;
+    } else if (mismatch) {
       std::cerr << "MISMATCH " << candidates[c].name << ' ' << name(s) << '\n';
       std::exit(1);
     }
@@ -413,6 +597,10 @@ void plain_row(const Shape &s, const Settings &settings, Sink &sink) {
     if (g.plan.stages.size() != 1) throw std::runtime_error("Default plan of " + name(s) + " is not one stage");
     schedule = schedule_text(matmul_stage(g.plan).schedule);
     reason = matmul_stage(g.plan).reason;
+    if (settings.plans) {
+      std::cout << "plain," << s.b << ',' << s.m << ',' << s.k << ',' << s.n << ",\"" << schedule << "\"\n";
+      return;
+    }
     for (size_t v = 0; v < std::size(plain_variants); ++v) try {
         candidates.push_back({plain_variants[v], CudaJitKernel::compile(forced(g, plain_lanes[v]))});
         column.push_back(v);
@@ -496,43 +684,224 @@ void transposed_row(const Shape &s, const Settings &settings, Sink &sink) {
   std::cout << std::setprecision(1) << " compile " << compile_s << " s time " << seconds_since(t0) - compile_s
             << " s" << std::endl;
 }
+
+GeneratedKernel without_copies(const GeneratedKernel &g, bool left, bool right, int lanes) {
+  KernelPlan plan = g.plan;
+  for (;;) {
+    const StagePlan &mm = plan.stages.back();
+    size_t copy_stage = plan.stages.size();
+    for (size_t i = 0; i + 1 < plan.stages.size(); ++i) {
+      const auto &v = plan.stages[i].value;
+      if (v->op == Op::PERMUTE && ((left && v == mm.compute->src[0]) || (right && v == mm.compute->src[1])))
+        copy_stage = i;
+    }
+    if (copy_stage == plan.stages.size()) break;
+    const StagePlan copied = plan.stages[copy_stage];
+    const size_t copy = copied.destination_buffer;
+    size_t source = plan.buffer_specs.size();
+    for (IOpPtr node = copied.value->src[0]; node && source == plan.buffer_specs.size();
+         node = node->op == Op::RESHAPE || node->op == Op::PERMUTE ? node->src[0] : nullptr)
+      for (size_t b = 0; b < plan.buffer_specs.size(); ++b)
+        if (plan.buffer_specs[b].source == node) source = b;
+    if (source == plan.buffer_specs.size()) throw std::runtime_error("the view's source is not an input");
+    plan.stages.erase(plan.stages.begin() + std::ptrdiff_t(copy_stage));
+    for (auto &stage : plan.stages) {
+      stage.destination_buffer -= stage.destination_buffer > copy;
+      for (auto &r : stage.read_buffers) r = r == copy ? source - (source > copy) : r - (r > copy);
+      std::sort(stage.read_buffers.begin(), stage.read_buffers.end());
+      stage.read_buffers.erase(std::unique(stage.read_buffers.begin(), stage.read_buffers.end()),
+                               stage.read_buffers.end());
+    }
+    plan.buffer_specs.erase(plan.buffer_specs.begin() + std::ptrdiff_t(copy));
+  }
+  auto &mm = plan.stages.back();
+  if (mm.compute->op != Op::MATMUL) throw std::runtime_error("expected the matmul last");
+  mm.schedule = lanes ? shared_tile(mm, lanes) : StageSchedule{};
+  GenerateOptions options{genType::CUDA};
+  options.kernel_name = g.kernel_name;
+  return kernel_detail::render_plan(std::move(plan), options);
+}
+
+const char *const view_variants[] = {"copy_scalar", "copy16", "copy32", "copy64", "inplace16", "inplace32",
+                                     "inplace64", "lcopy16", "lcopy32", "lcopy64", "default"};
+
+void view_row(const Shape &s, const Settings &settings, Sink &sink) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const bool left = s.view == View::Left || s.view == View::Both;
+  const bool right = s.view == View::Right || s.view == View::Both;
+  const bool flat = s.family.ends_with("2d");
+  Operands x;
+  std::vector<Candidate> candidates;
+  std::string stages, reasons;
+  {
+    MachineLock lock(false);
+    auto dims = [&](int rows, int columns) {
+      return flat ? std::vector<int>{rows, columns} : std::vector<int>{s.b, rows, columns};
+    };
+    std::shared_ptr<Tensor> product;
+    if (s.heads) {
+      const bool qk = s.family == "qk";
+      const int t = s.m, d = qk ? s.k : s.n;
+      x = operands(qk ? std::vector<int>{t, s.b * d} : std::vector<int>{s.b, t, t}, {t, s.b * d});
+      auto heads = [&](const std::shared_ptr<Tensor> &v) { return permute(reshape(v, {t, s.b, d}), {1, 0, 2}); };
+      product = qk ? matmul(heads(x.a), transpose(heads(x.b))) : matmul(x.a, heads(x.b));
+    } else {
+      x = operands(left ? dims(s.k, s.m) : dims(s.m, s.k), right ? dims(s.n, s.k) : dims(s.k, s.n));
+      product = matmul(left ? transpose(x.a) : x.a, right ? transpose(x.b) : x.b);
+    }
+    GenerateOptions options{genType::CUDA};
+    options.schedule = ScheduleMode::Baseline;
+    GeneratedKernel copy = generate(product, options);
+    if (copy.plan.stages.size() != 1 + size_t(left) + size_t(right) ||
+        !matmul_stage(copy.plan).schedule.transforms.empty())
+      throw std::runtime_error("Baseline plan of " + name(s) + " is not its copies and a scalar matmul:\n" +
+                               pretty_print_plan(copy.plan));
+    options.schedule = ScheduleMode::Default;
+    GeneratedKernel fused = generate(product, options);
+    for (const auto &stage : fused.plan.stages) {
+      stages += (stages.empty() ? "" : "; ") + schedule_text(stage.schedule);
+      reasons += (reasons.empty() ? "" : "; ") + stage.reason;
+    }
+    if (settings.plans) {
+      std::cout << (s.heads ? s.family : s.view == View::Left ? "left" : s.view == View::Right ? "right" : "both")
+                << ',' << s.b << ',' << s.m << ',' << s.k << ',' << s.n << ",\"" << stages << "\"\n";
+      return;
+    }
+    auto add = [&](const char *variant, auto make) {
+      try {
+        candidates.push_back({variant, CudaJitKernel::compile(make())});
+      } catch (const std::invalid_argument &) {
+      }
+    };
+    candidates.push_back({"copy_scalar", CudaJitKernel::compile(copy)});
+    const int lanes[] = {1, 2, 4};
+    for (int i = 0; i < 3; ++i) {
+      add(view_variants[1 + i], [&] { return without_copies(copy, false, false, lanes[i]); });
+      add(view_variants[4 + i], [&] { return without_copies(copy, left, right, lanes[i]); });
+      if (left && right) add(view_variants[7 + i], [&] { return without_copies(copy, false, true, lanes[i]); });
+    }
+    candidates.push_back({"default", CudaJitKernel::compile(std::move(fused))});
+  }
+  const double compile_s = seconds_since(t0);
+  const Timed t = time_row(candidates, x, size_t(s.b) * s.m * s.n, s, settings);
+  std::ostream &csv = sink.out();
+  csv << (s.heads ? s.family : s.view == View::Left ? "left" : s.view == View::Right ? "right" : "both") << ','
+      << s.b << ',' << s.m
+      << ',' << s.k << ',' << s.n << ',' << t.reps << std::fixed << std::setprecision(5);
+  std::cout << name(s) << std::setprecision(4);
+  for (const char *column : view_variants) {
+    double ms = std::numeric_limits<double>::quiet_NaN();
+    for (size_t c = 0; c < candidates.size(); ++c)
+      if (std::string(candidates[c].name) == column) ms = t.ms[c];
+    csv << ',' << ms;
+    std::cout << ' ' << column << ' ' << ms;
+  }
+  csv << ",\"" << stages << "\",\"" << reasons << "\"," << std::setprecision(2) << t.other_cpus << '\n';
+  csv.flush();
+  std::cout << std::setprecision(1) << " compile " << compile_s << " s time " << seconds_since(t0) - compile_s
+            << " s" << std::endl;
+}
+
+int run_self_test(const Settings &settings) {
+  self_test = true;
+  const Shape s{"left-2d", 1, 64, 256, 96, View::Left, true};
+  MachineLock lock(false);
+  Operands x = operands({s.k, s.m}, {s.k, s.n});
+  GenerateOptions options{genType::CUDA};
+  options.schedule = ScheduleMode::Baseline;
+  GeneratedKernel copy = generate(matmul(transpose(x.a), x.b), options);
+  std::vector<Candidate> candidates;
+  candidates.push_back({"good", CudaJitKernel::compile(without_copies(copy, true, false, 1))});
+  candidates.push_back({"wrong_set", CudaJitKernel::compile(without_copies(copy, true, false, 1)), true, false});
+  candidates.push_back({"doubled", CudaJitKernel::compile(copy), false, true});
+  time_row(candidates, x, size_t(s.m) * s.n, s, settings);
+  const size_t calls = size_t(settings.samples) + 2;
+  bool ok = self_test_counts.size() == candidates.size();
+  for (const auto &[candidate, counts] : self_test_counts) {
+    const size_t expected = candidate == "good" ? 0 : calls;
+    std::cout << "self-test " << candidate << ": " << counts.second << " of " << counts.first
+              << " calls mismatched, expected " << expected << " of " << calls << '\n';
+    ok = ok && counts.first == calls && counts.second == expected;
+  }
+  std::cout << "self-test: " << (ok ? "passed" : "FAILED") << '\n';
+  return ok ? 0 : 1;
+}
 } // namespace
 
 int main(int argc, char **argv) {
   std::string set = "all", out;
-  bool list = false;
+  bool list = false, test = false;
+  int part = 1, parts = 1;
+  std::vector<std::tuple<int, int, int>> only;
   Settings settings;
   for (int i = 1; i < argc; ++i) {
     const std::string o = argv[i];
     if (o == "--list") { list = true; continue; }
+    if (o == "--self-test") { test = true; continue; }
+    if (o == "--plans") { settings.plans = true; continue; }
     if (i + 1 == argc) { std::cerr << o << " needs a value\n"; return 2; }
     const std::string value = argv[++i];
     if (o == "--set") set = value;
     else if (o == "--samples") settings.samples = std::stoi(value);
     else if (o == "--target-ms") settings.target_ms = std::stod(value);
     else if (o == "--out") out = value;
+    else if (o == "--only") {
+      int m = 0, k = 0, n = 0;
+      if (std::sscanf(value.c_str(), "%d,%d,%d", &m, &k, &n) != 3) { std::cerr << "--only takes M,K,N\n"; return 2; }
+      only.emplace_back(m, k, n);
+    }
+    else if (o == "--part") {
+      const auto slash = value.find('/');
+      if (slash == std::string::npos) { std::cerr << "--part takes P/N\n"; return 2; }
+      part = std::stoi(value.substr(0, slash)), parts = std::stoi(value.substr(slash + 1));
+      if (parts < 1 || part < 1 || part > parts) { std::cerr << "--part takes P/N with 1 <= P <= N\n"; return 2; }
+    }
     else { std::cerr << "unknown option " << o << '\n'; return 2; }
   }
-  const auto rows = shapes(set);
+  auto rows = shapes(set);
+  for (size_t i = rows.size(); i-- > 0;)
+    if (int(i % size_t(parts)) != part - 1) rows.erase(rows.begin() + std::ptrdiff_t(i));
+  if (!only.empty())
+    std::erase_if(rows, [&](const Shape &s) {
+      return std::find(only.begin(), only.end(), std::tuple{s.m, s.k, s.n}) == only.end();
+    });
   if (list) {
-    size_t transposed = 0;
+    size_t transposed = 0, views = 0;
     for (const auto &s : rows) {
       std::cout << name(s) << '\n';
-      transposed += s.view != View::None;
+      views += s.views;
+      transposed += !s.views && s.view != View::None;
     }
-    std::cout << rows.size() - transposed << " plain, " << transposed << " transposed\n";
+    std::cout << rows.size() - transposed - views << " plain, " << transposed << " transposed, " << views
+              << " views\n";
     return 0;
   }
-  if (out.empty()) { std::cerr << "--out is required\n"; return 2; }
+  if (settings.plans) {
+    std::cout << "view,b,m,k,n,default_schedule\n";
+    Sink unused{"/dev/null", ""};
+    for (const auto &s : rows)
+      if (s.views) view_row(s, settings, unused);
+      else if (s.view == View::None) plain_row(s, settings, unused);
+    return 0;
+  }
   if (!CudaJitKernel::availability(0).available) { std::cerr << "no CUDA\n"; return 77; }
+  cuda_detail::test::poison_device_memory(true);
+  if (test) return run_self_test(settings);
+  if (out.empty()) { std::cerr << "--out is required\n"; return 2; }
   Sink plain{out + "-plain.csv",
              "family,b,m,k,n,reps,scalar_ms,shared16_ms,shared32_ms,shared64_ms,shared128_ms,"
              "default_schedule,default_reason,other_cpus"};
   Sink transposed{out + "-transposed.csv",
                   "view,m,k,n,reps,copy_scalar_ms,copy_tile_ms,copy_wide_ms,inplace_tile_ms,default_ms,copy_tile,default_schedule,"
                   "default_reason,other_cpus"};
+  Sink views{out + "-views.csv", std::string("view,b,m,k,n,reps") + [] {
+                std::string columns;
+                for (const char *v : view_variants) columns += std::string(",") + v + "_ms";
+                return columns;
+              }() + ",default_schedule,default_reason,other_cpus"};
   for (const auto &s : rows) {
-    if (s.view == View::None) plain_row(s, settings, plain);
+    if (s.views) view_row(s, settings, views);
+    else if (s.view == View::None) plain_row(s, settings, plain);
     else transposed_row(s, settings, transposed);
   }
   return 0;

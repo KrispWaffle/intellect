@@ -269,6 +269,28 @@ collapsed. -->
 
     ### Performance
 
+    - Below its size threshold, a batched CUDA matmul with 32 or more output rows and
+      columns whose right operand is a view, such as attention's per-head QK^T and PV
+      over head views, tiles the views in place instead of copying them for a scalar
+      matmul: 0.44 to 0.83 of main's time on an RTX 3060 Ti and 0.43 to 0.86 on an
+      RTX 5070. ([#348](https://github.com/KrispWaffle/intellect/pull/348))
+
+    - A CUDA matmul that reads a transposed left view in place takes the 32x32 tile
+      where the 32x32 rule picks it, instead of the 16x16 tile: 0.58 to 0.90 of
+      main's time on an RTX 3060 Ti and 0.71 to 0.94 on an RTX 5070 on the 32 shapes
+      it changes. A right view read in place alone keeps the 16x16 tile. ([#347](https://github.com/KrispWaffle/intellect/pull/347))
+
+    - A 2D CUDA matmul copies a transposed left operand and tiles the copy by its
+      shape, no longer within card #107's timed extents: where the copy tiles and
+      M is 64 or less with a copy of at most 2^21 elements, or K is 1,024 or more
+      and N is M or more, below the size threshold too where 16 divides M, N and
+      K. 0.49 to 0.97 of main's time on an RTX 3060 Ti and 0.47 to 0.98 on an RTX
+      5070 on the 55 shapes it changes. ([#346](https://github.com/KrispWaffle/intellect/pull/346))
+
+    - Below its size threshold, a 2D CUDA matmul of stored operands tiles where 16
+      divides M, N and K, K is 128 or more and M x N is 16,384 or more: 0.39 to 0.87
+      of its scalar time on an RTX 3060 Ti and 0.62 to 0.90 on an RTX 5070. ([#345](https://github.com/KrispWaffle/intellect/pull/345))
+
     - A reduction reads the rows a gather picks straight from the table when it
       is the gather's only reader, as in `sum(gather(table, ids) * x, {2})`,
       instead of a stage storing the rows as float32 first. A mixture of
