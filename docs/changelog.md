@@ -21,10 +21,10 @@ collapsed. -->
     - The CUDA first-run matmul tuner is gone: `CudaTuneOptions`,
       `CudaJitOptions::tune`, `CudaExecutionOptions::tune`,
       `CudaJitKernel::tuning()` and the `CudaTune*` types are removed. On six
-      matmul+bias kernels under `Default` on an RTX 5070 its selection ran in
-      the time of the `Default` kernel, within 1%, because its tiled candidate
-      is the tile `Default` already plans, and it cost 29 to 65 ms on the first
-      call. Use the [schedule search](performance.md#schedule-search) instead:
+      matmul+bias kernels under `Default` on an RTX 5070 its selection ran
+      within 0.7% of the `Default` kernel's time on five and 1.8% slower on the
+      sixth, because its tiled candidate is the tile `Default` already plans,
+      and its first call took 29 to 65 ms. Programs refuse it. Use the [schedule search](performance.md#schedule-search) instead:
       `search_schedule` for one kernel, or `BEAM=N` or `set_compile_search`
       to search every compile.
     - `CudaOpGradient` is now `CustomGradient`, the rule type that
