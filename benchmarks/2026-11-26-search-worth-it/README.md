@@ -9,24 +9,25 @@ on today's main against the switch off, on the four models of
 
 The answer, with the numbers, is in `docs/performance.md`, "Is it worth
 turning on?": rarely. On C a training step gets 2 to 18% faster for a first
-compile of 3 to 30 s; on CUDA steps gain 0.5 to 2% for a first compile of
-15 s to 4.5 minutes.
+compile of 3 to 30 s, and decoding no faster; on CUDA steps gain 0.3 to 2% for
+a first compile of 17 s to 5 minutes.
 
 | File | Holds |
 |---|---|
 | `worth_it.cpp` | one row per process: a workload at the suite's shapes (the example transformer's Adam step, the MNIST step at batch 128, GPT-2 124M decode at context 64, SmolLM2-360M decode at context 512, random weights), on C, LLVM or CUDA, with the switch off or on (beam 2) |
 | `run_passes.sh` | each workload and backend in three exclusive holds of the quiet lock (and the GPU lock on CUDA): the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Caches are per row, through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv` is never read |
-| `results.csv` | anja, pass 1 |
+| `results.csv`, `results-smollm.csv` | anja, two passes (see below for the commits) |
 | `user1pc/results-run1.csv`, `user1pc/results-run2.csv` | user1pc, two runs of part of a pass (the example and MNIST, then MNIST and the transformer) |
 | `tune_vs_search.cpp`, `tune-vs-search.txt` | the CUDA first-run tuner (`CudaTuneOptions`) against the search on six matmul kernels |
 | `drift.cpp`, `drift-cpu.txt` | why the example ends at another loss with the search on |
 | `compile_shim.c`, `compile-shim-mnist-cuda.txt` | an `LD_PRELOAD` library that times every NVRTC compile and CUDA module load, and its counts for a first CUDA search of the MNIST step |
+| `later_run.cpp`, `later-run.txt` | where a later run's compile with the switch on spends what it adds |
 | `flow_cost.cpp`, `flow-cost.txt` | what NVRTC's flow callback, which `compile_timeout` installs, costs a compile, and how late it stops one |
 
 anja: AMD Ryzen 7 7800X3D (16 threads), RTX 5070 (driver 595), clang 21,
-NVRTC 12.8, a Release build of main `e4c7480a`. user1pc: Intel Core i7-12700
+NVRTC 12.8, Release builds. user1pc: Intel Core i7-12700
 (20 threads, AVX2 only), RTX 3060 Ti (driver 575), clang 18.1.3, CUDA 12.9.86,
-the same commit. Each row is a process of its own; `compile_s` runs from
+main `e4c7480a`. Each row is a process of its own; `compile_s` runs from
 building the step or kernel to its first result, and `step_ms` is the median
 of 15 samples after 3 warm-ups (a sample is 10 training steps or one token).
 `load1` is the machine's load average when the row started and `gpu` the GPU's
@@ -37,35 +38,57 @@ INTELLECT=build/release/intellect WORK=$PWD/build/worth-it OUT=$PWD/results.csv 
   benchmarks/2026-11-26-search-worth-it/run_passes.sh
 ```
 
-## anja, pass 1
+## anja, two passes
 
-Seconds of first compile, median step time; "on, later" reuses the caches the
-first search filled, "on-driver" a first search with only the driver's cache
-filled.
+Seconds of first compile and median step times, pass 1 then pass 2: two
+samples with the switch off and two on in each, alternated in one hold.
+"On-driver" is a first search with only the driver's cache filled. The first
+three workloads ran at main `e4c7480a` (`results.csv`); SmolLM2 ran at
+`51b1d5af`, this card's stack on main `3d6d8fa0` (`results-smollm.csv`). The
+stage schedules of the MNIST, transformer and GPT-2 CUDA programs are the same
+at `e4c7480a` and `3d6d8fa0`, all 34, 302 and 191 of them, so #146's matmul
+rules, which came between, do not change these rows.
 
 | Workload, backend | Off: first compile | On: first compile | On-driver | Off: step | On: step |
 |---|---:|---:|---:|---:|---:|
-| transformer step, C | 0.72 | 27.6 | | 0.415, 0.406 ms | 0.360, 0.348 ms |
-| transformer step, LLVM | 21.4 | 93.2 | | 1.879, 1.872 ms | 1.765, 1.767 ms |
-| transformer step, CUDA | 1.99 | 138.7 | 117.8 | 0.965, 0.962 ms | 0.961, 0.957 ms |
-| MNIST step, C | 0.12 | 2.8 | | 0.339, 0.331 ms | 0.326, 0.327 ms |
-| MNIST step, LLVM | 0.54 | 6.1 | | 4.60, 4.70 ms | 4.44, 4.57 ms |
-| MNIST step, CUDA | 0.46 | 19.4 | 14.7 | 0.357, 0.357 ms | 0.356, 0.354 ms |
-| GPT-2 decode, C | 1.42 | 81.2 | | 60.1, 58.5 ms | 57.9, 58.0 ms |
-| GPT-2 decode, LLVM | 3.81 | 241.8 | | 644, 648 ms | 561, 558 ms |
-| GPT-2 decode, CUDA | 8.22 | 229.5 | 177.4 | 5.62, 5.64 ms | 5.60, 5.60 ms |
+| transformer step, C | 0.72, 0.68 | 27.6, 25.9 | | 0.415, 0.406, 0.373, 0.381 ms | 0.360, 0.348, 0.320, 0.318 ms |
+| transformer step, LLVM | 21.4, 21.1 | 93.2, 90.7 | | 1.879, 1.872, 1.865, 1.871 ms | 1.765, 1.767, 1.757, 1.755 ms |
+| transformer step, CUDA | 1.99, 2.00 | 138.7, 152.1 | 117.8, 118.3 | 0.965, 0.962, 0.982, 0.968 ms | 0.961, 0.957, 0.971, 0.964 ms |
+| MNIST step, C | 0.12, 0.13 | 2.79, 2.75 | | 0.339, 0.331, 0.350, 0.355 ms | 0.326, 0.327, 0.348, 0.344 ms |
+| MNIST step, LLVM | 0.54, 0.51 | 6.1, 5.9 | | 4.60, 4.70, 4.70, 4.75 ms | 4.44, 4.57, 4.39, 4.57 ms |
+| MNIST step, CUDA | 0.46, 0.37 | 19.4, 19.3 | 14.7, 16.9 | 0.357, 0.357, 0.356, 0.362 ms | 0.356, 0.354, 0.355, 0.357 ms |
+| GPT-2 decode, C | 1.42, 1.37 | 81.2, 80.4 | | 60.1, 58.5, 57.6, 57.7 ms | 57.9, 58.0, 57.4, 57.5 ms |
+| GPT-2 decode, LLVM | 3.81, 3.72 | 241.8, 246.0 | | 644, 648, 635, 643 ms | 561, 558, 548, 551 ms |
+| GPT-2 decode, CUDA | 8.22, 8.07 | 229.5, 216.7 | 177.4, 174.5 | 5.62, 5.64, 5.64, 5.63 ms | 5.60, 5.60, 5.61, 5.60 ms |
+| SmolLM2 decode, C | 1.14, 1.16 | 89.4, 78.6 | | 15.81, 15.80, 15.81, 15.75 ms | 15.92, 15.82, 15.84, 16.18 ms |
+| SmolLM2 decode, CUDA | 9.41, 9.45 | 313.4, 313.3 | 267.0, 267.2 | 2.904, 2.906, 2.905, 2.906 ms | 2.840, 2.842, 2.846, 2.841 ms |
 
 The documented command, `BEAM=2 intellect examples/training/transformer.cpp`,
-in process seconds: CPU 2.0 cold and 1.03 to 1.05 warm with the switch off,
-44.5 first and 1.08 to 1.10 later with it on; CUDA 5.7 and 4.17 to 4.18 off,
-215 first, 187 with the driver's cache filled, and 4.19 to 4.20 later.
+in process seconds: CPU 1.96 and 1.97 cold and 1.03 to 1.09 warm with the
+switch off, 44.5 and 45.0 first and 1.08 to 1.15 later with it on; CUDA 5.7 and
+5.5 cold and 4.05 to 4.18 warm off, 215 and 218 first, 187 and 202 with the
+driver's cache filled, and 4.10 to 4.20 later. Its mean loss at the end (the
+`check` column): 0.443 off on the CPU, 0.445 and 0.411 searched; 0.421 off on
+CUDA, 0.432 and 0.448 searched.
 
-GPT-2 on C gains nothing: its cold row with the switch off ran at 57.95 ms, as
-fast as the searched rows. Every row's first result (`check`) agrees between
-the switch off and on to within 3e-7 relative on every workload.
+GPT-2 and SmolLM2 on C gain nothing: GPT-2's cold row with the switch off ran
+at 57.95 and 57.96 ms, as fast as the searched rows. Every row's first result
+(`check`) agrees between the switch off and on to within 3e-7 relative on every
+workload.
 
-SmolLM2-360M decode and a second pass were stopped when the machines were
-needed for other work; they are listed on card #109.
+## A later run's compile
+
+A later run with the switch on takes every selection from the cache, and its
+compile still costs more than with the switch off: 0.05 s for the C transformer
+step, 0.05 to 0.07 s for SmolLM2 on C, 0.57 s for GPT-2 on C. `later_run.cpp`
+splits GPT-2's, run in an exclusive hold on that pass's caches (`later-run.txt`,
+median of 5): `generate` 119 ms; with the switch off `Kernel::compile` 211 ms,
+with it on 617 ms. Of the 406 ms between, `kernel_program`, which renders each
+of the 402 stages as a kernel of its own because a stage's record is keyed by
+that source, takes 120 ms; rendering the kernel with the selections takes
+110 ms; the rest reads and checks the 222 records of the stages that have
+moves. A record of the whole kernel would save most of it, for a cost paid
+once a process; it is not worth a second kind of record.
 
 ## The CUDA tuner against the search
 

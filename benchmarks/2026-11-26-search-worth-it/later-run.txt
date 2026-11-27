@@ -1,0 +1,2 @@
+load 9.48 4.74 2.80
+stages 402, generate 118.896 ms, kernel_program 120.024 ms, render 110 ms, compile off 211.193 ms, compile on 617.135 ms, searched 1110, cache hits 1110, measured 0

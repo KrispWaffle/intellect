@@ -3130,49 +3130,51 @@ nothing to find its schedules. Partition and fusion are the program's.
 #### Is it worth turning on?
 
 Rarely. On C it makes a training step 2 to 18% faster, for a first compile
-of 3 to 30 s instead of under 1 s. On CUDA it gains 0.5 to 2%, for a first
-compile of 15 s to 4.5 minutes instead of 0.5 to 8 s. A later run on the same
-machine takes every selection from the cache and compiles in about the time it
-does with the switch off. So turn it on for a CPU program that will run for a
-long time or be started many times on one machine with the same shapes, such as
-a long training job or a sweep over its hyperparameters, and leave it off on
-CUDA and for anything you run a few times.
+of 3 to 30 s instead of under 1 s, and decoding no faster. On CUDA it gains 0.3
+to 2%, for a first compile of 17 s to 5 minutes instead of 0.4 to 9 s. A later
+run on the same machine takes every selection from the cache and compiles in
+about the time it does with the switch off. So turn it on for a CPU training
+program that will run for a long time or be started many times on one machine
+with the same shapes, such as a long training job or a sweep over its
+hyperparameters, and leave it off on CUDA and for anything you run a few times.
 
 Measured on the four models of [the benchmark suite](benchmarks.md#benchmark-suite)
-at its shapes, on main after #185, #272, #280, #291 and #303, beam 2:
-[benchmarks/2026-11-26-search-worth-it](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-search-worth-it).
-A Ryzen 7 7800X3D (16 threads, clang 21) and an RTX 5070, Release builds. A
-first compile starts from empty caches, the CUDA driver's included; "step" is
-the median of 15 samples, two with the switch off and two on, alternated in one
-exclusive hold:
+at its shapes, beam 2, on a Ryzen 7 7800X3D (16 threads, clang 21) and an RTX
+5070, Release builds, two passes
+([benchmarks/2026-11-26-search-worth-it](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-search-worth-it)).
+The first three were measured at main `e4c7480a`, whose CUDA plans for them are
+those of the later main this shipped on; SmolLM2 on this change. A first compile
+starts from empty caches, the CUDA driver's included; "step" is the median of
+15 samples, and each pass times two with the switch off and two on, alternated
+in one exclusive hold:
 
 | Program, backend | Off: first compile | On: first compile | Off: step | On: step | Gain |
 |---|---:|---:|---:|---:|---:|
-| transformer training step, C | 0.72 s | 27.6 s | 0.406 to 0.415 ms | 0.348 to 0.360 ms | 13% |
-| the same, LLVM | 21.4 s | 93.2 s | 1.872 to 1.879 ms | 1.765 to 1.767 ms | 6% |
-| the same, CUDA | 1.99 s | 139 s | 0.962 to 0.965 ms | 0.957 to 0.961 ms | 0.5% |
-| MNIST training step, C | 0.12 s | 2.8 s | 0.331 to 0.339 ms | 0.326 to 0.327 ms | 2.5% |
-| the same, LLVM | 0.54 s | 6.1 s | 4.60 to 4.70 ms | 4.44 to 4.57 ms | 3% |
-| the same, CUDA | 0.46 s | 19.4 s | 0.357 ms | 0.354 to 0.356 ms | 0.5% |
-| GPT-2 124M decode at context 64, C | 1.4 s | 81 s | 58.5 to 60.1 ms | 57.9 to 58.0 ms | none: 58.0 ms off and cold |
-| the same, LLVM | 3.8 s | 242 s | 644 to 648 ms | 558 to 561 ms | 13% |
-| the same, CUDA | 8.2 s | 230 s | 5.62 to 5.64 ms | 5.60 ms | 0.5% |
+| transformer training step, C | 0.68 to 0.72 s | 26 to 28 s | 0.373 to 0.415 ms | 0.319 to 0.360 ms | 15% |
+| the same, CUDA | 2.0 s | 139 to 152 s | 0.962 to 0.982 ms | 0.957 to 0.972 ms | 0.4% |
+| MNIST training step, C | 0.12 to 0.13 s | 2.8 s | 0.331 to 0.355 ms | 0.326 to 0.348 ms | 2.5% |
+| the same, CUDA | 0.37 to 0.46 s | 19.3 to 19.4 s | 0.356 to 0.362 ms | 0.354 to 0.357 ms | 0.3% |
+| GPT-2 124M decode at context 64, C | 1.4 s | 80 to 81 s | 57.6 to 60.1 ms | 57.4 to 58.0 ms | none: 58.0 ms off and cold |
+| the same, CUDA | 8.1 to 8.2 s | 217 to 230 s | 5.62 to 5.64 ms | 5.60 to 5.61 ms | 0.5% |
+| SmolLM2-360M decode at context 512, C | 1.1 to 1.2 s | 79 to 89 s | 15.75 to 15.81 ms | 15.82 to 16.18 ms | none |
+| the same, CUDA | 9.4 s | 313 s | 2.904 to 2.906 ms | 2.840 to 2.846 ms | 2.1% |
 
 `BEAM=2 intellect examples/training/transformer.cpp`, the documented command,
-takes 44.5 s instead of 2.0 s on the CPU and 215 s instead of 5.7 s on CUDA,
-and later runs as long as with the switch off: 1.08 to 1.10 s against 1.03 to
-1.05 s, and 4.19 to 4.20 s against 4.17 to 4.18 s. Its steps are too few to win
-back any of that.
+takes 44.5 to 45 s instead of 2.0 s on the CPU and 215 to 218 s instead of 5.5
+to 5.7 s on CUDA, and later runs take as long as with the switch off: 1.08 to
+1.15 s against 1.03 to 1.09 s, and 4.10 to 4.20 s against 4.05 to 4.18 s. Its
+steps are too few to win back any of that.
 
 A first search on CUDA also waits for the driver, which compiles each trial's
 PTX to the GPU's code when the trial's module loads. Every trial is new code,
 so its compile cannot be shared, and the driver's cache (`CUDA_CACHE_PATH`,
 `~/.nv/ComputeCache` by default) helps only a search it has seen before. With
 that cache already holding the trials, the first compile took 118 s instead of
-139 s for the transformer step, 177 s instead of 230 s for GPT-2 and 187 s
-instead of 215 s for the example: the driver is 13 to 24% of a first CUDA
-search. NVRTC takes more of it, a median of 20 ms a trial against the driver's
-8 ms in a search of the MNIST step.
+139 to 152 s for the transformer step, 175 to 177 s instead of 217 to 230 s for
+GPT-2, 267 s instead of 313 s for SmolLM2 and 187 to 202 s instead of 215 to
+218 s for the example: the driver is 7 to 24% of a first CUDA search. NVRTC
+takes more of it, a median of 20 ms a trial against the driver's 8 ms in a
+search of the MNIST step.
 
 On an Intel Core i7-12700 (20 threads, AVX2, clang 18) and an RTX 3060 Ti the
 pattern is the same: the transformer step on C took 0.269 to 0.274 ms searched
@@ -3183,22 +3185,28 @@ another, and on CUDA 1% less. The example's first run took 54 s on C and
 267 s on CUDA.
 
 The gain pays for the first compile only after many steps: the C transformer
-step saves about 0.055 ms a step, so its 27 s search pays back after about
+step saves about 0.06 ms a step, so its 26 s search pays back after about
 half a million steps, and the CUDA step's 0.004 ms after tens of millions.
-GPT-2 on LLVM saves 86 ms a token and pays back after about 2,800 tokens, but
-the same decode on C is ten times faster to begin with.
+
+A later run looks up every stage's selection, which takes time of its own: 0.4 s
+for GPT-2's 402 stages on C, of which 120 ms renders each stage as a kernel of
+its own for its cache key, 110 ms renders the kernel with the selections, and
+the rest reads and checks the 222 stages' records (`later_run.cpp`). That is
+0.05 s for the transformer step and 0.05 to 0.07 s for SmolLM2's program on C.
 
 A searched program can end a training run at another loss, because the
-selections add sums in another order, as `Default` and `Baseline` do. The
-documented example ends at a mean loss of 0.445 with the search on against
-0.443 off on the CPU, and 0.432 against 0.421 on CUDA. Trained the same way, the
-first step's loss matched a double-precision reference within 3e-8 under
-`Default`, under `Baseline` and searched; after it, the searched parameters
-differed from `Default`'s by at most 4.4e-5 of the largest parameter, less than
-`Default`'s and `Baseline`'s differ from each other (6.8e-5). The losses then
-agree to three digits for 500 steps and drift apart, `Baseline`'s as far from
-`Default`'s as the searched program's: 0.412 and 0.395 against 0.443, on the
-CPU (`drift.cpp` in the benchmark).
+selections add sums in another order, as `Default` and `Baseline` do, and two
+searches can select differently between plans within the confirmation's 2%.
+The documented example ends at a mean loss of 0.443 with the search off on the
+CPU, and at 0.445 and 0.411 in two searched passes; on CUDA 0.421 off, and 0.432
+and 0.448 searched. Trained the same way, the first step's loss matched a
+double-precision reference within 3e-8 under `Default`, under `Baseline` and
+searched; after it, the searched parameters differed from `Default`'s by at
+most 4.4e-5 of the largest parameter, less than `Default`'s and `Baseline`'s
+differ from each other (6.8e-5). The losses then agree to three digits for 500
+steps and drift apart, `Baseline`'s as far from `Default`'s as the searched
+program's: 0.412 and 0.395 against 0.443, on the CPU (`drift.cpp` in the
+benchmark).
 
 `compile_search_tally()` counts what the switch has done in the process:
 kernels with moves that it searched, how many of those the cache answered,
