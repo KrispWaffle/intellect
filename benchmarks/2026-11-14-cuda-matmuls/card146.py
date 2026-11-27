@@ -153,9 +153,14 @@ def cuda_matmul(b, m, k, n, left_view, right_view, rule={}, left_copied=False):
     if "left_copy3" in rule:
         # The copy tiles at the size threshold, or where 16 divides M, N and K
         # with M of 32 or more and K of 1,024 or more; it is taken where M is
-        # 64 or less, or K is 1,024 or more and N is M or more.
+        # 64 or less (with copy_max_elements, M * K that many or fewer), or
+        # M is larger, K is 1,024 or more and N is M or more.
         tiles = sized(b, m, k, n) or (m % 16 == 0 and n % 16 == 0 and k % 16 == 0 and m >= 32 and k >= 1024)
-        copy_shape = not batched and tiles and (m <= 64 or (k >= 1024 and n >= m))
+        if "copy_max_elements" in rule:
+            shape = m * k <= rule["copy_max_elements"] if m <= 64 else (k >= 1024 and n >= m)
+        else:
+            shape = m <= 64 or (k >= 1024 and n >= m)
+        copy_shape = not batched and tiles and shape
     if ("left_copy2" in rule or "left_copy3" in rule) and left_copied and copy_shape:
         ok = True
     in_place = left_view or right_view
@@ -281,13 +286,13 @@ RULES = {
     "wide_left_views": {"wide_left_views": True},
     # The rules adopted, one per pull request, and all three together.
     "rule1": {"aligned": True, "aligned_min_outputs": 16384},
-    "rule2": {"left_copy3": True},
+    "rule2": {"left_copy3": True, "copy_max_elements": 1 << 21},
     "rule3": {"wide_left_views": True},
-    "rules12": {"aligned": True, "aligned_min_outputs": 16384, "left_copy3": True},
+    "rules12": {"aligned": True, "aligned_min_outputs": 16384, "left_copy3": True, "copy_max_elements": 1 << 21},
     "rule4": {"batched_views_not_left": True},
-    "rules4": {"aligned": True, "aligned_min_outputs": 16384, "left_copy3": True, "wide_left_views": True,
-               "batched_views_not_left": True},
-    "rules": {"aligned": True, "aligned_min_outputs": 16384, "left_copy3": True,
+    "rules4": {"aligned": True, "aligned_min_outputs": 16384, "left_copy3": True, "copy_max_elements": 1 << 21,
+               "wide_left_views": True, "batched_views_not_left": True},
+    "rules": {"aligned": True, "aligned_min_outputs": 16384, "left_copy3": True, "copy_max_elements": 1 << 21,
               "wide_left_views": True},
 }
 
