@@ -1,0 +1,8 @@
+rejected no runs: usage: compare.py MODEL_DIR POSITIONS DEVICE:PATH:LOGITS [...]
+rejected no Nerve run: AssertionError: no Nerve run to compare
+rejected a Nerve path with no CUDA run: AssertionError: Nerve's cached run has no CUDA run to compare with
+rejected a file with a position missing: AssertionError: short.logits holds (60, 49152), not 61 positions
+rejected one Nerve logit off by one bit: AssertionError: Nerve's cached logits are not CUDA's bit for bit
+rejected a NaN logit: AssertionError: nan.logits has a non-finite logit
+rejected a run that decoded another token: AssertionError: every run decoded the same tokens
+accepted the good pair: compared 2 runs with PyTorch and 1 Nerve runs with CUDA

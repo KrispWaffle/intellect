@@ -1,0 +1,14 @@
+diff --git a/src/backends/nerve/device.cpp b/src/backends/nerve/device.cpp
+index 9cb88456..6aff1a41 100644
+--- a/src/backends/nerve/device.cpp
++++ b/src/backends/nerve/device.cpp
+@@ -712,8 +712,8 @@ void Gpu::queue(const Commands &body, std::shared_ptr<const Work> work) {
+         {low(sequence_word), high(sequence_word), sequence, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
+   const std::uint64_t at = (sequence % command_slots) * command_slot_bytes;
+   std::memcpy(compute.commands.host + at, c.words, c.count * 4);
+-  submissions[sequence % command_slots] = std::move(work);
+   submit(compute, compute.commands.address + at, c.count);
++  submissions[sequence % command_slots] = std::move(work);
+   submitted = sequence;
+   ++compute_submissions;
+ }

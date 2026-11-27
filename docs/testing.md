@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs; functions with placed tensors | `nerve.unit`, `nerve.hardware`, `nerve.storage`, `nerve.placement` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, page and access in any launch of a kernel or program; f16 and bf16 inputs; functions with placed tensors | `nerve.unit`, `nerve.hardware`, `nerve.storage`, `nerve.placement` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |

@@ -4,6 +4,7 @@
 #include "backends/nerve/device.hpp"
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -57,6 +58,15 @@ struct Control {
 
 struct Commands;
 
+struct Work {
+  struct Stage {
+    std::string name;
+    std::uint64_t code_address = 0, code_bytes = 0;
+  };
+  std::string what;
+  std::vector<Stage> stages;
+};
+
 struct Gpu {
   explicit Gpu(int ordinal, bool identify_only = false);
   ~Gpu() noexcept;
@@ -88,9 +98,9 @@ struct Gpu {
   void download(void *data, std::uint64_t address, std::uint64_t bytes);
   void need_stack(std::uint32_t bytes_per_thread);
   static constexpr std::uint32_t start_stamp_payload = 1;
-  void launch(std::uint64_t descriptor, const std::string &what, std::span<const std::string> stages,
-              std::uint64_t start_stamp = 0);
+  void launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp = 0);
   void drain();
+  std::string warp_error(const Work &running, size_t stage);
   std::uint64_t finished_stages_signal() const;
   static constexpr std::uint64_t shared_window = 0x729400000000ull, stack_window = 0x729300000000ull;
 
@@ -117,15 +127,14 @@ private:
   std::vector<Slab> slabs;
   Channel compute, copy;
   Memory signal, staging, stack;
+  // In GPU memory: the channel polls it, and polling pinned host memory cost
+  // a run about 0.7 us on the RTX 3060 Ti.
+  Control finished_stages;
   bool poisoned = false;
   std::string poison;
   static constexpr std::uint32_t command_slots = 64;
   std::uint32_t submitted = 0, finished = 0, copies = 0;
-  struct Submission {
-    const std::string *what = nullptr;
-    std::span<const std::string> stages;
-  };
-  Submission submissions[command_slots];
+  std::shared_ptr<const Work> submissions[command_slots];
 
   void identify();
   void bring_up();
@@ -140,9 +149,9 @@ private:
   void map_gpu(Memory &);
   void add_slab(std::uint64_t bytes);
   void unmap_gpu(std::uint64_t address, std::uint64_t bytes) noexcept;
-  void open_channel(Channel &, std::uint32_t engine_class);
+  void open_channel(Channel &, std::uint32_t engine_class, std::uint32_t slots);
   void submit(Channel &, std::uint64_t address, std::uint32_t words);
-  void queue(const Commands &, const std::string &what, std::span<const std::string> stages);
+  void queue(const Commands &, const std::shared_ptr<const Work> &, bool wait_for_idle);
   void finish(std::uint32_t sequence);
   void drain_before_free() noexcept;
   void wait(unsigned slot, std::uint32_t sequence);

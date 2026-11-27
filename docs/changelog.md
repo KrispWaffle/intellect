@@ -441,6 +441,21 @@ collapsed. -->
 
     ### Fixed
 
+    - On an RTX 50 series GPU, a Nerve run whose kernel raised a warp error,
+      such as a trap or a misaligned access, reported success with a wrong
+      result, and the error reached the next run about 17 ms later. The
+      channel now waits for the launches' own releases before a run
+      completes, as libcuda's does, instead of for the GPU to go idle, and
+      the run reports its own error. A one-launch run takes about 0.6 µs less
+      on the RTX 3060 Ti and 0.7 to 0.9 µs more on the RTX 5070.
+    - A Nerve error an SM raises, error 13, such as `__trap()`, a misaligned
+      access, or a shared or local access out of range, names the warp error,
+      the offset of the instruction that raised it in its stage's code and the
+      address it accessed, from the SM error state RM keeps. Before, it named
+      only the stage.
+    - A Nerve error for an access to an unmapped address says it hit "the page
+      at" the address the GPU reports, since the MMU records the 4 KiB page,
+      not the address the kernel used.
     - `CudaJitKernel::availability()` reports a driver that rejects NVRTC's PTX as
       unavailable, naming both versions, so CUDA tests skip with 77 instead of failing
       every compile. A driver older than NVRTC is checked with one load, because some

@@ -1,0 +1,119 @@
+/tmp/tmp.wlcZvVRehc/no-finished-stages/device.cpp: In member function ‘void nerve_detail::Gpu::queue(const nerve_detail::Commands&, const std::shared_ptr<const nerve_detail::Work>&, bool)’:
+/tmp/tmp.wlcZvVRehc/no-finished-stages/device.cpp:772:23: warning: unused variable ‘stages_word’ [-Wunused-variable]
+  772 |   const std::uint64_t stages_word = finished_stages_signal(), sequence_word = signal.address + compute_slot * 4;
+      |                       ^~~~~~~~~~~
+/tmp/tmp.wlcZvVRehc/no-finished-stages/device.cpp:769:85: warning: unused parameter ‘wait_for_idle’ [-Wunused-parameter]
+  769 | void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work, bool wait_for_idle) {
+      |                                                                                ~~~~~^~~~~~~~~~~~~
+/tmp/tmp.wlcZvVRehc/no-finished-stages/device.cpp: In member function ‘void nerve_detail::Gpu::launch(uint64_t, const std::shared_ptr<const nerve_detail::Work>&, uint64_t)’:
+/tmp/tmp.wlcZvVRehc/no-finished-stages/device.cpp:811:23: warning: unused variable ‘stages_word’ [-Wunused-variable]
+  811 |   const std::uint64_t stages_word = finished_stages_signal();
+      |                       ^~~~~~~~~~~
+/tmp/tmp.wlcZvVRehc/no-finished-stages/jit.cpp: In static member function ‘static void nerve_detail::ProgramAccess::link(NerveKernel&, uint32_t, const NerveKernel*)’:
+/tmp/tmp.wlcZvVRehc/no-finished-stages/jit.cpp:570:61: warning: unused parameter ‘offset’ [-Wunused-parameter]
+  570 | void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveKernel *next) {
+      |                                               ~~~~~~~~~~~~~~^~~~~~
+/tmp/tmp.wlcZvVRehc/no-acquire/device.cpp: In member function ‘void nerve_detail::Gpu::queue(const nerve_detail::Commands&, const std::shared_ptr<const nerve_detail::Work>&, bool)’:
+/tmp/tmp.wlcZvVRehc/no-acquire/device.cpp:769:85: warning: unused parameter ‘wait_for_idle’ [-Wunused-parameter]
+  769 | void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work, bool wait_for_idle) {
+      |                                                                                ~~~~~^~~~~~~~~~~~~
+/tmp/tmp.wlcZvVRehc/no-acquire/device.cpp: In member function ‘void nerve_detail::Gpu::launch(uint64_t, const std::shared_ptr<const nerve_detail::Work>&, uint64_t)’:
+/tmp/tmp.wlcZvVRehc/no-acquire/device.cpp:812:23: warning: unused variable ‘stages_word’ [-Wunused-variable]
+  812 |   const std::uint64_t stages_word = finished_stages_signal();
+      |                       ^~~~~~~~~~~
+chain add 1    head               libcuda graph, waits                                       median of passes     4.43 us  passes 4.41 4.44
+chain add 1    head               nerve, queued                                              median of passes     2.05 us  passes 2.05 2.05
+chain add 1    head               nerve, waits                                               median of passes     5.12 us  passes 5.10 5.14
+chain add 1    main               libcuda graph, waits                                       median of passes     4.42 us  passes 4.38 4.46
+chain add 1    main               nerve, queued                                              median of passes     1.34 us  passes 1.34 1.34
+chain add 1    main               nerve, waits                                               median of passes     4.25 us  passes 4.27 4.24
+chain add 1    no-acquire         libcuda graph, waits                                       median of passes     4.45 us  passes 4.45 4.44
+chain add 1    no-acquire         nerve, queued                                              median of passes     1.35 us  passes 1.35 1.35
+chain add 1    no-acquire         nerve, waits                                               median of passes     4.21 us  passes 4.21 4.21
+chain add 1    no-finished-stages libcuda graph, waits                                       median of passes     4.42 us  passes 4.43 4.42
+chain add 1    no-finished-stages nerve, queued                                              median of passes     1.31 us  passes 1.31 1.30
+chain add 1    no-finished-stages nerve, waits                                               median of passes     4.15 us  passes 4.18 4.13
+chain add 1    program-queued     libcuda graph, waits                                       median of passes     4.43 us  passes 4.44 4.42
+chain add 1    program-queued     nerve, queued                                              median of passes     2.05 us  passes 2.05 2.05
+chain add 1    program-queued     nerve, waits                                               median of passes     5.10 us  passes 5.12 5.08
+chain add 64   head               libcuda graph, waits                                       median of passes    42.96 us  passes 43.07 42.85
+chain add 64   head               nerve, queued                                              median of passes    40.96 us  passes 41.00 40.92
+chain add 64   head               nerve, waits                                               median of passes    44.03 us  passes 44.02 44.03
+chain add 64   main               libcuda graph, waits                                       median of passes    42.99 us  passes 43.08 42.90
+chain add 64   main               nerve, queued                                              median of passes    40.08 us  passes 40.18 39.97
+chain add 64   main               nerve, waits                                               median of passes    43.14 us  passes 43.24 43.03
+chain add 64   no-acquire         libcuda graph, waits                                       median of passes    42.90 us  passes 42.89 42.91
+chain add 64   no-acquire         nerve, queued                                              median of passes    39.99 us  passes 40.01 39.98
+chain add 64   no-acquire         nerve, waits                                               median of passes    43.04 us  passes 43.06 43.02
+chain add 64   no-finished-stages libcuda graph, waits                                       median of passes    42.89 us  passes 43.00 42.78
+chain add 64   no-finished-stages nerve, queued                                              median of passes    39.97 us  passes 40.06 39.87
+chain add 64   no-finished-stages nerve, waits                                               median of passes    43.04 us  passes 43.14 42.94
+chain add 64   program-queued     libcuda graph, waits                                       median of passes    42.90 us  passes 42.92 42.88
+chain add 64   program-queued     nerve, queued                                              median of passes    40.92 us  passes 40.92 40.92
+chain add 64   program-queued     nerve, waits                                               median of passes    44.02 us  passes 44.02 44.02
+chain mean 64  head               libcuda graph, waits                                       median of passes    94.97 us  passes 95.15 94.78
+chain mean 64  head               nerve, queued                                              median of passes    92.22 us  passes 92.25 92.20
+chain mean 64  head               nerve, waits                                               median of passes    96.00 us  passes 96.75 95.25
+chain mean 64  main               libcuda graph, waits                                       median of passes    95.00 us  passes 95.22 94.79
+chain mean 64  main               nerve, queued                                              median of passes    91.77 us  passes 91.98 91.55
+chain mean 64  main               nerve, waits                                               median of passes    95.28 us  passes 95.49 95.07
+chain mean 64  no-acquire         libcuda graph, waits                                       median of passes    94.85 us  passes 94.87 94.83
+chain mean 64  no-acquire         nerve, queued                                              median of passes    91.59 us  passes 91.61 91.58
+chain mean 64  no-acquire         nerve, waits                                               median of passes    95.12 us  passes 95.15 95.10
+chain mean 64  no-finished-stages libcuda graph, waits                                       median of passes    94.87 us  passes 94.95 94.79
+chain mean 64  no-finished-stages nerve, queued                                              median of passes    91.61 us  passes 91.68 91.53
+chain mean 64  no-finished-stages nerve, waits                                               median of passes    95.14 us  passes 95.22 95.07
+chain mean 64  program-queued     libcuda graph, waits                                       median of passes    94.81 us  passes 94.79 94.84
+chain mean 64  program-queued     nerve, queued                                              median of passes    92.25 us  passes 92.25 92.25
+chain mean 64  program-queued     nerve, waits                                               median of passes    95.26 us  passes 95.26 95.26
+step           head               cuda backend, direct                                       median of passes    64.19 us  passes 64.13 64.26
+step           head               cuda backend, direct, function call                        median of passes    63.17 us  passes 63.10 63.25
+step           head               cuda backend, direct, program run()                        median of passes    54.71 us  passes 54.62 54.80
+step           head               cuda backend, graphs                                       median of passes    59.73 us  passes 59.75 59.71
+step           head               cuda backend, graphs, function call                        median of passes    58.71 us  passes 58.74 58.68
+step           head               cuda backend, graphs, program run()                        median of passes    50.28 us  passes 50.32 50.24
+step           head               nerve                                                      median of passes    53.27 us  passes 54.00 52.54
+step           head               nerve, function call                                       median of passes    52.40 us  passes 53.13 51.67
+step           head               nerve, program run()                                       median of passes    51.89 us  passes 52.63 51.14
+step           main               cuda backend, direct                                       median of passes    64.12 us  passes 64.08 64.15
+step           main               cuda backend, direct, function call                        median of passes    63.09 us  passes 63.04 63.13
+step           main               cuda backend, direct, program run()                        median of passes    54.58 us  passes 54.50 54.65
+step           main               cuda backend, graphs                                       median of passes    59.77 us  passes 59.76 59.77
+step           main               cuda backend, graphs, function call                        median of passes    58.73 us  passes 58.71 58.76
+step           main               cuda backend, graphs, program run()                        median of passes    50.28 us  passes 50.29 50.27
+step           main               nerve                                                      median of passes    52.44 us  passes 52.55 52.32
+step           main               nerve, function call                                       median of passes    51.54 us  passes 51.63 51.45
+step           main               nerve, program run()                                       median of passes    51.04 us  passes 51.13 50.95
+step           no-acquire         cuda backend, direct                                       median of passes    64.00 us  passes 63.97 64.03
+step           no-acquire         cuda backend, direct, function call                        median of passes    62.97 us  passes 62.95 62.99
+step           no-acquire         cuda backend, direct, program run()                        median of passes    54.53 us  passes 54.51 54.55
+step           no-acquire         cuda backend, graphs                                       median of passes    59.73 us  passes 59.74 59.71
+step           no-acquire         cuda backend, graphs, function call                        median of passes    58.72 us  passes 58.75 58.68
+step           no-acquire         cuda backend, graphs, program run()                        median of passes    50.27 us  passes 50.27 50.26
+step           no-acquire         nerve                                                      median of passes    52.62 us  passes 52.66 52.59
+step           no-acquire         nerve, function call                                       median of passes    51.73 us  passes 51.78 51.69
+step           no-acquire         nerve, program run()                                       median of passes    51.25 us  passes 51.29 51.20
+step           no-finished-stages cuda backend, direct                                       median of passes    64.36 us  passes 64.23 64.48
+step           no-finished-stages cuda backend, direct, function call                        median of passes    63.30 us  passes 63.20 63.40
+step           no-finished-stages cuda backend, direct, program run()                        median of passes    54.77 us  passes 54.65 54.89
+step           no-finished-stages cuda backend, graphs                                       median of passes    59.75 us  passes 59.74 59.75
+step           no-finished-stages cuda backend, graphs, function call                        median of passes    58.69 us  passes 58.67 58.70
+step           no-finished-stages cuda backend, graphs, program run()                        median of passes    50.19 us  passes 50.18 50.20
+step           no-finished-stages nerve                                                      median of passes    52.58 us  passes 52.76 52.39
+step           no-finished-stages nerve, function call                                       median of passes    51.69 us  passes 51.89 51.49
+step           no-finished-stages nerve, program run()                                       median of passes    51.20 us  passes 51.40 51.00
+step           program-queued     cuda backend, direct                                       median of passes    64.06 us  passes 64.03 64.09
+step           program-queued     cuda backend, direct, function call                        median of passes    63.04 us  passes 63.02 63.06
+step           program-queued     cuda backend, direct, program run()                        median of passes    54.59 us  passes 54.56 54.62
+step           program-queued     cuda backend, graphs                                       median of passes    59.73 us  passes 59.74 59.73
+step           program-queued     cuda backend, graphs, function call                        median of passes    58.73 us  passes 58.73 58.73
+step           program-queued     cuda backend, graphs, program run()                        median of passes    50.27 us  passes 50.26 50.28
+step           program-queued     nerve                                                      median of passes    53.38 us  passes 53.08 53.68
+step           program-queued     nerve, function call                                       median of passes    52.49 us  passes 52.20 52.78
+step           program-queued     nerve, program run()                                       median of passes     2.47 us  passes 2.10 2.84
+waits          download-no-drain  4-byte download after 16 queued launches                   median of passes     2.38 us  passes 2.38 2.37
+waits          download-no-drain  4-byte download, nothing queued                            median of passes     2.95 us  passes 2.94 2.96
+waits          download-no-drain  waiting for 16 queued launches and downloading their result median of passes   190.69 us  passes 190.62 190.75
+waits          head               4-byte download after 16 queued launches                   median of passes   187.03 us  passes 187.03 187.02
+waits          head               4-byte download, nothing queued                            median of passes     3.67 us  passes 3.67 3.67
+waits          head               waiting for 16 queued launches and downloading their result median of passes   190.44 us  passes 190.68 190.21

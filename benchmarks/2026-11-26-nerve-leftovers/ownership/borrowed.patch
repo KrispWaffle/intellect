@@ -1,0 +1,26 @@
+diff --git a/src/backends/nerve/device.cpp b/src/backends/nerve/device.cpp
+index 9cb88456..f3f3a86e 100644
+--- a/src/backends/nerve/device.cpp
++++ b/src/backends/nerve/device.cpp
+@@ -712,7 +712,7 @@ void Gpu::queue(const Commands &body, std::shared_ptr<const Work> work) {
+         {low(sequence_word), high(sequence_word), sequence, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
+   const std::uint64_t at = (sequence % command_slots) * command_slot_bytes;
+   std::memcpy(compute.commands.host + at, c.words, c.count * 4);
+-  submissions[sequence % command_slots] = std::move(work);
++  submissions[sequence % command_slots] = work.get();
+   submit(compute, compute.commands.address + at, c.count);
+   submitted = sequence;
+   ++compute_submissions;
+diff --git a/src/backends/nerve/device_internal.hpp b/src/backends/nerve/device_internal.hpp
+index a74fd55f..b9620331 100644
+--- a/src/backends/nerve/device_internal.hpp
++++ b/src/backends/nerve/device_internal.hpp
+@@ -129,7 +129,7 @@ private:
+   std::string poison;
+   static constexpr std::uint32_t command_slots = 64;
+   std::uint32_t submitted = 0, finished = 0, copies = 0;
+-  std::shared_ptr<const Work> submissions[command_slots];
++  const Work *submissions[command_slots] = {};
+ 
+   void identify();
+   void bring_up();

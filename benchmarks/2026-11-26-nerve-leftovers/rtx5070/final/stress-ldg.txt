@@ -1,0 +1,1 @@
+2000 calls of 64 launches of 512 blocks, __ldg loads: 0 stale reads in 16777216000
