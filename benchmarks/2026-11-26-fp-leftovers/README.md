@@ -50,8 +50,9 @@ Over 27 programs and 68 optimized graphs:
   CUDA rows, measured in PR #213, costs no real program anything.
 - **Constant divisors that are not powers of two are rare.** As graph
   divisions: the suite's `attention-1024x8` divides 8.4M scores by
-  `sqrt(128)`, and `spiral` divides 4 scalars. The other constant division is
-  inside `mean`: SmolLM2's 960-wide RMS norm divides each row's sum by 960.
+  `sqrt(128)`, and `spiral` divides 4 scalars. The census does not see the
+  constant division inside `mean`, such as SmolLM2's 960-wide RMS norm
+  dividing each row's sum by 960 or GPT-2's 768-wide layer norm by 768.
 - **Divisions by a broadcast value are everywhere**: softmax rows divide by
   their sum and norms by `sqrt(variance + eps)`, in every model.
 - **Min and max reductions** appear in every softmax, `layer_norm` (its shift
@@ -68,8 +69,8 @@ Over 27 programs and 68 optimized graphs:
 |---|---|
 | `fmax` | Every min/max, elementwise and in trees and row groups, is plain `fminf`/`fmaxf`, with no step index |
 | `constmul` | A division by a constant that is not a power of two, `mean`'s included, multiplies by the constant's rounded reciprocal |
-| `recipmul` | Every other division is `__fmul_rn(a, __frcp_rn(b))`; NVRTC hoists the reciprocal of a row's value out of the row loop |
-| `divmul` | `constmul`, and every other division is `__fdividef`, one MUFU reciprocal and a multiply: the ceiling for any reciprocal scheme |
+| `recipmul` | Every division by a computed value is `__fmul_rn(a, __frcp_rn(b))`, written where the division was; whether NVRTC moves `__frcp_rn` of a row's value out of the row loop was not checked |
+| `divmul` | `constmul`, and every division by a computed value is `__fdividef(a, b)`, CUDA's approximate division (2 ulp) |
 | `normrecip` | `nn::layer_norm` and `nn::rms_norm` multiply by `1 / sqrt(...)`, one division per row (`src/frontend/nn.cpp`) |
 
 `stages_run.sh emit` prints every kernel under each variant, and
@@ -100,26 +101,32 @@ below are quoted from them. Ratios are variant / main. Three measures differ:
 - **as users run it** is the suite's own result, with no stage timing.
 
 **Plain `fmaxf` trees are not adopted.** The bar is met: single real stages
-and some classes run more than 5% faster on both GPUs. On the RTX 5070 the
-training programs' `reduce_max_2x16x1` class runs at 0.935 to 0.963 and
-single stages of it down to 0.835; on the RTX 3060 Ti `sub_16x32`
+run more than 5% faster on both GPUs, some to under half their time (the suite
+training program's once-called `reduce_max_4x1` stage, 3.7 to 4.1 us, ran in
+1.7 us on the RTX 5070), and some classes do too. On the RTX 5070 the
+training programs' `reduce_max_2x16x1` class runs at 0.935 to 0.963; on the
+RTX 3060 Ti `sub_16x32`
 (`layer_norm`'s shift by the row maximum) runs at 0.829 to 0.857 and the
 decode softmax `div_5x3x512` at 0.915 to 0.932. `kernel_analysis`'s
 synthetic rows gain more (the 1024-class loss row group 0.875 and 0.879,
 attention's softmax 0.936 to 0.945 and 0.864 to 0.869). But the stages it
-changes are a few percent of a step: their contribution is -0.08% to +0.04% on
-the RTX 5070 and -0.26% to -0.45% on the RTX 3060 Ti, and as users run the
+changes are a few percent of a step: in the stage-timed programs their
+contribution is -0.08% to +0.04% on the RTX 5070 and -0.26% to -0.45% on the
+RTX 3060 Ti, and as users run the
 suite SmolLM2 decoding reads 1.003 to 1.004 and 0.999 to 1.003. That does not
 pay for the contract: `fmaxf(NaN, x)` is `x`, so `max`, `relu` and `clamp`
 would drop a NaN where today they propagate it, hiding a diverging loss the
 way `x * 0 -> 0` would, and `argmax` of `[1, NaN]` could return 0 where it
 returns the NaN's index 1 today.
 
-**Constant reciprocals are not adopted.** `constmul` changes one class in
-these programs, SmolLM2's `mul_1x960`, which runs at 0.976 to 0.989 on the
+**Constant reciprocals are not adopted.** Among the timed Program stages,
+`constmul` changes one class, SmolLM2's `mul_1x960`, which runs at 0.976 to 0.989 on the
 RTX 5070 and 0.990 to 1.006 on the RTX 3060 Ti (single stages of it, a few
-microseconds each, read from 0.762 to 1.228 across both GPUs); its contribution is under 0.2%, and the suite's `attention-1024x8`,
-which divides by `sqrt(128)`, reads 0.993 to 1.003.
+microseconds each, read from 0.762 to 1.228 across both GPUs); its
+contribution is under 0.2%. It also changes kernels that run as one `Kernel`
+with no stage rows: the suite's `attention-1024x8`, which divides by
+`sqrt(128)`, reads 0.993 to 1.003, and GPT-2 decoding, whose layer norms
+divide by 768, 0.995 to 1.001 as users run it.
 
 **A reciprocal per division gains on stages and about 1% of a decode step.**
 
@@ -139,8 +146,8 @@ The suite `llm` program's stage rows are SmolLM2's: the 678 stages of its
 timed decode call and 111 of its correctness checks. GPT-2 runs as one
 `Kernel` there, which has no stage rows, so its change shows only as users
 run it. `divmul` also multiplies by constants' reciprocals, so its numbers are those
-of both changes together. The SmolLM2 results have a noise band of about 0.3%
-on anja. The training steps cannot tell the variants apart: across all four
+of both changes together. Main's own SmolLM2 results in `suite/` differ by
+0.1% between the two passes (346.58 and 346.81 tok/s). The training steps cannot tell the variants apart: across all four
 variants the mnist step reads 0.969 to 1.057 of main on the RTX 5070 and 0.883
 to 1.165 on the RTX 3060 Ti, and the transformer step 0.972 to 1.004 and
 0.992 to 1.018. `recipmul` is not safe as a compiler rule: below `2^-128`
@@ -166,19 +173,21 @@ per-element divisions turned into per-row ones and multiplies.
 | all stages, transformer example | 0.987 to 0.988 | 0.997 to 1.002 |
 | SmolLM2-360M decoding, as users run the suite | 1.009 to 1.010 | 1.005 to 1.007 |
 | GPT-2 decoding | 0.998 to 0.999 | 0.989 to 0.996 |
-| transformer training step | 0.982 to 1.024, by run order (8 passes) | 1.009 to 1.013 |
+| transformer training step | 0.982 to 1.024 (8 passes) | 1.009 to 1.013 |
 | mnist training step | 0.950 to 1.035 | 1.009 to 1.028 |
 
 (`stages-normrecip/`, `suite-normrecip/`, `suite-normrecip-training/`, and
 `*-normrecip-3060ti/` from user1pc at `bcd9c48e`.) On the RTX 5070 six extra
-passes of the training program alone show its step's change is run order:
-`normrecip` reads 0.982, 0.983 and 0.996 of main where it runs second in its
-pass and 1.023, 1.016 and 1.024 where it runs first. The change reaches every
+passes of the training program alone follow the run order: `normrecip` reads
+0.982, 0.983 and 0.996 of main where it runs second in its pass and 1.023,
+1.016 and 1.024 where it runs first. The first two passes (1.013 running
+second, 1.006 running first) do not follow it; over all eight the step reads
+0.982 to 1.024. The change reaches every
 backend. On anja's CPU (`suite-normrecip-cpu/`) SmolLM2 decoding reads 0.997
 of main, GPT-2 1.004 to 1.006 and the training steps 0.992 to 1.042; on
 WebGPU (`suite-normrecip-webgpu/`) SmolLM2 decoding reads 0.979 and 1.037 and
-GPT-2 1.022 and 0.921, flipping with the run order; SmolLM2's result has
-spread from 186 to 201 tok/s over main's recorded runs here. On the i7-12700 (`suite-normrecip-cpu-12700/`) the
+GPT-2 1.022 and 0.921, flipping with the run order, while main's own SmolLM2
+result moved from 193 to 186 tok/s between the two passes. On the i7-12700 (`suite-normrecip-cpu-12700/`) the
 passes answer nothing: main's own mnist step read 0.41 ms in one pass and
 0.82 ms in the other (#192).
 
@@ -219,9 +228,11 @@ generated kernels (`schedule-group/`):
 | `llvm` | 10.5 s, 1,934 kernels | 10.2 s, 1,934 kernels | 534 |
 | `asm-sysv` | 1.1 s, 1,236 kernels | 1.1 s, 1,236 kernels | 150 |
 
-The differing kernels are the `Default` plans users run (split sums, lanes,
-fused stages), and no other test compiles them for every numeric case; the
-rest are byte-identical to the Baseline groups' and check the same bits
+Of the 534 differing C kernels (and LLVM's), 184 are the group's forced-block
+and forced-lane variants (`_b4`, `_b8`, `_l4`, `_l8`) and 350 the `Default`
+plans users get (split sums, lanes, fused stages); no other test compiles the
+`Default` plan of every numeric case on C, LLVM or assembly, while the CUDA
+and WebGPU tests compile theirs. The rest are byte-identical to the Baseline groups' and check the same bits
 twice. Each backend group compiles its kernels as one file, so this is an
 estimate from their share of the files, not a timed skip: skipping them would
 save roughly 19 s of `schedule.c`, 7 s of `schedule.llvm` and a second of
@@ -257,7 +268,8 @@ $B/stages_run.sh emit EMIT
 python3 $B/affected.py EMIT > affected.txt
 for p in 1 2; do $B/timed_pass.sh stages $p; done            # stage-timed, all variants
 for p in 1 2; do $B/timed_pass.sh suite $p suite; done       # as users run the suite
-python3 $B/stages_table.py stages affected.txt 0.005; python3 $B/ka_table.py stages
+python3 $B/stages_table.py stages affected.txt 0.005
+python3 $B/ka_table.py stages
 python3 $B/suite_table.py suite
 export VARIANTS="main normrecip"
 for p in 1 2; do ONLY="transformer suite_training suite_llm" $B/timed_pass.sh stages-normrecip $p; done
@@ -271,7 +283,8 @@ for d in suite-normrecip suite-normrecip-training suite-normrecip-cpu suite-norm
 git apply -R $B/experiment.patch
 cmake --build --preset release
 build/release/intellect $B/cumsum_scratch.cpp --cuda
-$B/schedule_group.sh schedule-group                           # debug preset
+cmake --build --preset debug
+$B/schedule_group.sh schedule-group
 ```
 
 Every script exits non-zero when a run in it failed, so `set -e` stops the
