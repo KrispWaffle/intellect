@@ -8,14 +8,14 @@ on today's main against the switch off, on the four models of
 `benchmarks/suite`, and the other costs the card named.
 
 The answer, with the numbers, is in `docs/performance.md`, "Is it worth
-turning on?": rarely. On C a training step gets 2 to 18% faster for a first
-compile of 3 to 30 s, and decoding no faster; on CUDA steps gain 0.3 to 2% for
-a first compile of 17 s to 5 minutes.
+turning on?": rarely. On anja's C a training step gets 2.5 to 15% faster for a
+first compile of 3 to 28 s, and decoding no faster; on the RTX 5070 steps gain
+0.3 to 2.2% for a first compile of 19 s to 5 minutes.
 
 | File | Holds |
 |---|---|
 | `worth_it.cpp` | one row per process: a workload at the suite's shapes (the example transformer's Adam step, the MNIST step at batch 128, GPT-2 124M decode at context 64, SmolLM2-360M decode at context 512, random weights), on C, LLVM or CUDA, with the switch off or on (beam 2) |
-| `run_passes.sh` | each workload and backend in three exclusive holds of the quiet lock (and the GPU lock on CUDA): the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Caches are per row, through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv` is never read. `LIMIT` (570 s) stops a row before a hold passes 10 minutes; `GAP` (30 s) is the pause after each hold, in which other agents' builds take the lock |
+| `run_passes.sh` | each workload and backend in three exclusive holds of the quiet lock (and the GPU lock on CUDA): the first search alone; the switch off cold, then off and on twice alternated for the step times; then, on CUDA, a first search with the driver's cache already filled. Caches are per row, through `XDG_CACHE_HOME` and `CUDA_CACHE_PATH`, so the machine's `~/.nv` is never read. `LIMIT` (570 s) stops one process; the middle hold runs five, so a hold can last longer (the middle holds here took at most 2 minutes, the `seconds` column). A CPU workload takes two holds and a CUDA one three. `GAP` (30 s) is the pause after each hold, in which other agents' builds take the lock |
 | `results.csv`, `results-smollm.csv` | anja, two passes (see below for the commits) |
 | `user1pc/results-run1.csv`, `user1pc/results-run2.csv` | user1pc, two runs of part of a pass (the example and MNIST, then MNIST and the transformer) |
 | `tune_vs_search.cpp`, `tune-vs-search.txt` | the CUDA first-run tuner (`CudaTuneOptions`) against the search on six matmul kernels; it builds only on a main that still has the tuner, such as `e4c7480a` |
@@ -75,7 +75,7 @@ CUDA, 0.432 and 0.448 searched.
 
 GPT-2 and SmolLM2 on C gain nothing: GPT-2's cold row with the switch off ran
 at 57.95 and 57.96 ms, as fast as the searched rows. Each row's `check` is one
-scalar of its first result, a loss or a sum of logits; between the switch off
+scalar of its first result that `worth_it` prints, the first step's loss or a weighted checksum of the first token's output; between the switch off
 and on it agrees within 7.6e-7 relative, and within 1.3e-6 counting the
 on-driver rows, which ran another search.
 
@@ -103,12 +103,13 @@ kind of record.
 GPU time of 21 launches of the `Default` kernel, the tuner's selection and the
 search's, timed in rotation in one process. The tuner reached `Measured` on all
 six. Its selection ran within 0.7% of the `Default` kernel's time on five, and
-1.8% slower on 16x32x128 (3.58 against 3.52 us, where the search's selection
-also ran 3.58): on these shapes its tiled candidate is the tile `Default`
-already plans. The tuner's first call took 29 to 65 ms of wall time after the
-compile. The search took 1.4 to 4.3 s and found 11.26 against 13.31 us at
-256^3 and 224.7 against 230.9 us at 1024^3. Programs refuse the tuner, so of
-the models here only GPT-2's decode, one kernel, could use it. So the tuner is
+1.8% slower on 16x32x128 (3.58 against 3.52 us), where the search's selection
+also ran 3.58. Its tiled candidate keeps the tile a `Default` stage has, so it
+can gain only where `Default` plans none. The tuner's first call took 29 to
+65 ms of wall time after the compile. The search took 1.4 to 4.3 s and found
+11.26 against 13.31 us at 256^3 and 224.7 against 230.9 us at 1024^3. None of
+the four models could use the tuner: programs refuse it, and GPT-2's decode,
+one kernel, has 191 launches, past the 64 the tuner admits. So the tuner is
 removed (`CudaTuneOptions`, the second pull request of #109).
 
 ## The example's loss with the search on
@@ -117,17 +118,18 @@ The example ends at a mean loss of 0.445 with the search on against 0.443 off
 on anja's CPU, 0.461 against 0.443 on user1pc's, and 0.432 against 0.421 on
 CUDA. `drift.cpp` trains the example's model the example's way under `Default`,
 `Baseline` and the search on the CPU. The first step's loss matches a
-double-precision host reference within 3e-8 under all three, and after it 979
+double-precision host reference within 5e-8 under all three, and after it 979
 of 27,284 parameters differ between the searched and the `Default` step, by at
 most 4.4e-5 of the largest parameter, against 6.8e-5 between `Default` and
-`Baseline`, which add every sum in a different order. The losses agree to three
-digits through step 500 and then drift: the mean loss ends at 0.443 under
-`Default`, 0.412 under `Baseline` and 0.395 searched. That is rounding carried
-through 2,000 Adam steps, as large between two valid sum orders as with the
-search.
+`Baseline`, which add every sum in a different order. At step 500 the losses
+are within 0.11% of each other (0.967231 under `Default` and searched,
+0.968281 under `Baseline`), and then they drift: the mean loss ends at 0.443
+under `Default`, 0.412 under `Baseline` and 0.395 searched. That is consistent
+with rounding carried through 2,000 Adam steps: two valid sum orders end
+0.031 apart, the search 0.048 from `Default`.
 
 On CUDA (`drift-cuda.txt`) the first step's loss matches the reference within
-1.2e-7 under all three, and the searched parameters differ from `Default`'s by
+1.3e-7 under all three, and the searched parameters differ from `Default`'s by
 at most 4.2e-5 of the largest after it, against 7.5e-5 between `Default` and
 `Baseline`. All three losses are 0.967231 at step 500 and then drift: the mean
 loss ends at 0.421 under `Default`, 0.424 under `Baseline` and 0.374 searched.
@@ -136,9 +138,10 @@ loss ends at 0.421 under `Default`, 0.424 under `Baseline` and 0.374 searched.
 
 `compile_shim.c` preloaded into `worth_it mnist cuda on`: 314 NVRTC compiles took
 9.3 s (median 20 ms, at most 225 ms) and 314 module loads 3.7 s (median 8 ms, at
-most 117 ms) with the driver's cache empty, of a 19.1 s search; with its cache
-filled the loads took 0.3 s. Those loads are the driver's compile, measured
-directly. A first search run with the driver's cache already holding a first
+most 117 ms) with the driver's cache empty, of a 19.1 s search; in a second
+search with that cache filled, 297 loads took 0.3 s. That is the time inside
+`cuModuleLoadDataEx`, where the driver compiles the PTX or finds it in its
+cache; the shim does not split the two. A first search run with the driver's cache already holding a first
 search's trials (the on-driver rows; the two searches need not try the same
 plans) took 7 to 24% less time on the RTX 5070, and 45 to 53% less on the RTX
 3060 Ti (`user1pc/`). The card's 720 s against 98 s was the example with

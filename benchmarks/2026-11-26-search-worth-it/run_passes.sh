@@ -48,11 +48,13 @@ if [ -f "$WORK/intellect.txt" ] && [ "$(cat "$WORK/intellect.txt")" != "$INTELLE
   echo "WORK holds programs built by $(cat "$WORK/intellect.txt"), not $INTELLECT; use another WORK" >&2
   exit 1
 fi
-if [ ! -x "$WORK/worth_it" ]; then
+if [ ! -x "$WORK/worth_it" ] || [ ! -x "$WORK/example_program" ] || [ ! -f "$WORK/intellect.txt" ]; then
+  rm -f "$WORK/worth_it" "$WORK/example_program" "$WORK/intellect.txt"
   flock -s /tmp/intellect-quiet.lock "$INTELLECT" --cache-dir "$WORK/program" worth_it.cpp > "$WORK/compile.log" 2>&1
-  cp "$WORK/program"/*/program "$WORK/worth_it" || { cat "$WORK/compile.log"; exit 1; }
+  [ $? -eq 2 ] || { cat "$WORK/compile.log"; echo "worth_it.cpp did not build" >&2; exit 1; }
+  cp "$WORK/program"/*/program "$WORK/worth_it" || exit 1
   flock -s /tmp/intellect-quiet.lock "$INTELLECT" --cache-dir "$WORK/example" \
-    ../../examples/training/transformer.cpp --help > /dev/null 2>&1
+    ../../examples/training/transformer.cpp --help > "$WORK/example.log" 2>&1 || { cat "$WORK/example.log"; exit 1; }
   cp "$WORK/example"/*/program "$WORK/example_program" || exit 1
   echo "$INTELLECT" > "$WORK/intellect.txt"
 fi
@@ -131,6 +133,11 @@ row() {
     echo "$pass,$workload,$backend,$run,$seconds,,,$loss,,,,$load,$gpu" >> "$OUT"
   else
     IFS=, read -r _ _ _ compile step check searched hits measured < "$WORK/out"
+    if [ -z "$measured" ]; then
+      echo "pass $pass $workload $backend $run: no result row" >&2
+      echo "$pass,$workload,$backend,$run,$seconds,failed,,,,,,$load,$gpu" >> "$OUT"
+      return 1
+    fi
     echo "$pass,$workload,$backend,$run,$seconds,$compile,$step,$check,$searched,$hits,$measured,$load,$gpu" >> "$OUT"
   fi
 }
@@ -161,7 +168,13 @@ for pass in $PASSES; do
   for workload in $WORKLOADS; do
     for backend in $BACKENDS; do
       [ "$workload" = example ] && [ "$backend" = llvm ] && continue
-      group "$pass" "$workload" "$backend" on-first
+      # on-later and on-driver read the caches on-first fills, so a new
+      # on-first drops them, and a failed one skips them.
+      if ! recorded "$pass" "$workload" "$backend" on-first; then
+        forget "$pass" "$workload" "$backend" "off-cold off-warm on-later on-driver"
+        group "$pass" "$workload" "$backend" on-first
+        recorded "$pass" "$workload" "$backend" on-first || { failed=1; continue; }
+      fi
       group "$pass" "$workload" "$backend" "off-cold off-warm on-later off-warm on-later"
       [ "$backend" = cuda ] && group "$pass" "$workload" "$backend" on-driver
     done

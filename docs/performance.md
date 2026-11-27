@@ -3133,7 +3133,7 @@ Rarely. On C it makes a training step 2.5 to 15% faster on a Ryzen 7 7800X3D,
 for a first compile of 3 to 28 s instead of under 1 s, and decoding no faster.
 On an RTX 5070 it gains 0.3 to 2.2%, for a first compile of 19 s to 5 minutes
 instead of 0.4 to 9 s. A later run on the same machine takes every selection from the
-cache and adds 0.05 to 0.6 s to the compile on C (below). So turn it on for a
+cache and adds 1 ms to 0.6 s to the compile on C (below). So turn it on for a
 CPU training program that will run for a long time or be started many times on
 one machine with the same shapes, such as a long training job or a sweep over
 its hyperparameters, and leave it off on CUDA and for anything you run a few
@@ -3144,8 +3144,8 @@ at its shapes, beam 2, on a Ryzen 7 7800X3D (16 threads, clang 21) and an RTX
 5070, Release builds, two passes
 ([benchmarks/2026-11-26-search-worth-it](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-search-worth-it)).
 The first three ran at main `e4c7480a`; their CUDA programs' `Default` stage
-schedules are the same at main `3d6d8fa0`, which this shipped on
-(`cuda-plans.txt` in the benchmark). SmolLM2 ran at `51b1d5af`, this change's
+schedules are the same in a build of `51b1d5af`, this change's stack on main
+`3d6d8fa0` (`cuda-plans.txt` in the benchmark). SmolLM2 ran at `51b1d5af`, this change's
 stack on `3d6d8fa0`. A first compile starts from empty caches, the CUDA
 driver's included; "step" is the median of 15 samples, and each pass times two
 with the switch off and two on, alternated in one exclusive hold. The gain is
@@ -3157,9 +3157,9 @@ between the medians of the four samples off and the four on:
 | the same, CUDA | 2.0 s | 139 to 152 s | 0.962 to 0.982 ms | 0.957 to 0.971 ms | 0.4% |
 | MNIST training step, C | 0.12 to 0.13 s | 2.8 s | 0.331 to 0.355 ms | 0.326 to 0.348 ms | 2.5% |
 | the same, CUDA | 0.37 to 0.46 s | 19.3 to 19.4 s | 0.356 to 0.362 ms | 0.354 to 0.357 ms | 0.3% |
-| GPT-2 124M decode at context 64, C | 1.4 s | 80 to 81 s | 57.6 to 60.1 ms | 57.4 to 58.0 ms | none: 58.0 ms off and cold |
+| GPT-2 124M decode at context 64, C | 1.4 s | 80 to 81 s | 57.6 to 60.1 ms | 57.4 to 58.0 ms | 0.7%, within the spread: 58.0 ms off and cold |
 | the same, CUDA | 8.1 to 8.2 s | 217 to 230 s | 5.62 to 5.64 ms | 5.60 to 5.61 ms | 0.5% |
-| SmolLM2-360M decode at context 512, C | 1.1 to 1.2 s | 79 to 89 s | 15.75 to 15.81 ms | 15.82 to 16.18 ms | none |
+| SmolLM2-360M decode at context 512, C | 1.1 to 1.2 s | 79 to 89 s | 15.75 to 15.81 ms | 15.82 to 16.18 ms | -0.5% |
 | the same, CUDA | 9.4 s | 313 s | 2.904 to 2.906 ms | 2.840 to 2.846 ms | 2.2% |
 
 At `e4c7480a` LLVM ran a training step as a kernel per output: there the
@@ -3176,9 +3176,9 @@ steps are too few to win back any of that.
 A first search on CUDA also waits for the driver, which compiles each trial's
 PTX to the GPU's code when the trial's module loads. Every trial is new code,
 so the driver's cache (`CUDA_CACHE_PATH`, `~/.nv/ComputeCache` by default) helps
-only trials it has compiled before. In a first search of the MNIST step, the
-314 module loads took 3.7 s with that cache empty and 0.3 s with it filled, and
-NVRTC took 9.3 s, of a 19 s search. Run again with the driver's cache already
+only trials it has compiled before. In a first search of the MNIST step, 314
+module loads took 3.7 s with that cache empty, and NVRTC 9.3 s, of a 19 s search;
+in a second search with the cache filled, 297 loads took 0.3 s. Run again with the driver's cache already
 holding a first search's trials, a first search took 7 to 24% less time on the
 RTX 5070: 118 s instead of 139 to 152 s for the transformer step, 175 to 177 s
 instead of 217 to 230 s for GPT-2, 267 s instead of 313 s for SmolLM2. On the
@@ -3211,7 +3211,7 @@ searches can select differently among plans that each beat the requested one.
 The documented example ends at a mean loss of 0.443 with the search off on the
 CPU, and at 0.445 and 0.411 in two searched passes; on CUDA 0.421 off, and
 0.432 and 0.448 searched. Trained the same way, the first step's loss matched a
-double-precision reference within 5e-8 on the CPU and 1.2e-7 on CUDA under
+double-precision reference within 5e-8 on the CPU and 1.3e-7 on CUDA under
 `Default`, under `Baseline` and searched. After it, the searched parameters
 differed from `Default`'s by at most 4.4e-5 of the largest parameter on the CPU
 and 4.2e-5 on CUDA, less than `Default`'s and `Baseline`'s differ from each

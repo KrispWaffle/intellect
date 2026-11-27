@@ -15,6 +15,8 @@
 #include "../../examples/training/mnist.hpp"
 #include "../../examples/webgpu/gpt2.hpp"
 #include "../../examples/webgpu/smollm.hpp"
+#include "backends/cuda/runtime_internal.hpp"
+#include <optional>
 #include <chrono>
 #include <iostream>
 
@@ -25,9 +27,10 @@ constexpr std::uint32_t poison = 0x7fc0deadu;
 
 double since(Clock::time_point start) { return std::chrono::duration<double>(Clock::now() - start).count(); }
 
-template <class Sample> double median_ms(Sample &&sample) {
+template <class Sample, class Measuring> double median_ms(Sample &&sample, Measuring &&measuring) {
   std::vector<double> times;
   for (int i = 0; i < 18; ++i) {
+    if (i == 3) measuring();
     const auto start = Clock::now();
     sample();
     if (i >= 3) times.push_back(1e3 * since(start));
@@ -113,11 +116,11 @@ template <class Step> Row train(const bench::Parameters &parameters, Step &&comp
   auto step = compile();
   row.check = step();
   row.compile_s = since(start);
-  const auto before = bench::snapshot(parameters);
+  std::vector<std::vector<float>> before;
   float loss = 0;
   row.step_ms = median_ms([&] {
                   for (int i = 0; i < 10; ++i) loss = step();
-                }) /
+                }, [&] { before = bench::snapshot(parameters); }) /
                 10;
   require_written({&loss, 1}, "training step");
   bench::require_updated(before, parameters, "the timed steps");
@@ -162,7 +165,15 @@ Row gpt2_decode(const CompileOptions &options) {
     advance();
     kernel.run_into(out);
     require_written(out, "gpt2 token");
-  });
+  }, [] {});
+  {
+    std::fill(out.begin(), out.end(), std::bit_cast<float>(poison));
+    std::optional<cuda_detail::OutputFill> device;
+    if (kernel.device().kind() == Device::Kind::CUDA) device.emplace(poison);
+    advance();
+    kernel.run_into(out);
+    require_written(out, "gpt2 token with its device output poisoned");
+  }
   return row;
 }
 
@@ -185,7 +196,7 @@ Row smollm_decode(const CompileOptions &options) {
     if (logits == previous) throw std::runtime_error("smollm token: logits repeat the previous token's");
     require_written(logits, "smollm token");
     previous = logits;
-  });
+  }, [] {});
   return row;
 }
 } // namespace

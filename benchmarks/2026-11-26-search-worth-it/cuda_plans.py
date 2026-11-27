@@ -2,7 +2,7 @@
 
 Each trace is `VIZ=1 VIZ_PATH=<file>` of `worth_it <workload> cuda off` from one
 build, with empty caches. Prints, for each workload, the stage count of both
-and how many stages differ in summary, schedule or reason.
+and how many stages differ in summary, schedule, chunk, transformations or reason.
     python3 cuda_plans.py DIR mnist transformer gpt2
 reads DIR/<workload>-main.json and DIR/<workload>-top.json.
 """
@@ -17,12 +17,17 @@ def stages(path):
     for kernel in trace["kernels"]:
         for step in kernel["steps"]:
             if step.get("kind") == "schedule":
-                found += [(s.get("summary"), s.get("schedule"), s.get("reason")) for s in step["stages"]]
+                found += [(s.get("summary"), s.get("schedule"), s.get("chunk"), json.dumps(s.get("transforms")), s.get("reason"))
+                          for s in step["stages"]]
+    if not found:
+        raise SystemExit(f"{path} holds no scheduled stages")
     return found
 
 
 def main():
     directory, workloads = sys.argv[1], sys.argv[2:]
+    if not workloads:
+        raise SystemExit("usage: cuda_plans.py DIR WORKLOAD...")
     differing = 0
     for workload in workloads:
         a = stages(f"{directory}/{workload}-main.json")

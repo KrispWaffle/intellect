@@ -2,7 +2,8 @@
 // costs a compile it does not stop, and how late it stops one it does.
 //   c++ -O2 -std=c++20 flow_cost.cpp -I$CUDA/include -L$CUDA/lib64 -lnvrtc -o flow_cost
 //   flow_cost LINES ROUNDS     alternate ROUNDS compiles with and without it
-//   flow_cost LINES 0 LIMIT_S  one compile with a limit of LIMIT_S seconds
+//   flow_cost LINES 0 LIMIT_S  one compile with a limit of LIMIT_S seconds, which
+//                              fails unless NVRTC cancels it
 #include <nvrtc.h>
 #include <algorithm>
 #include <chrono>
@@ -43,7 +44,7 @@ int main(int argc, char **argv) {
     const double limit = std::stod(argv[3]);
     const double seconds = compile(source, true, limit, result);
     std::printf("lines=%d limit_s=%g seconds=%.3f result=%s\n", lines, limit, seconds, nvrtcGetErrorString(result));
-    return result == NVRTC_ERROR_CANCELLED || result == NVRTC_SUCCESS ? 0 : 1;
+    return result == NVRTC_ERROR_CANCELLED ? 0 : 1;
   }
   std::vector<double> with, without;
   for (int r = 0; r < rounds; ++r) {

@@ -1,4 +1,4 @@
-# worth_it <workload> cuda off, VIZ traces: main = build of e4c7480a, top = build of 51b1d5af (this stack on 3d6d8fa0)
+# worth_it <workload> cuda off, VIZ traces: main = build of e4c7480a, top = build of 51b1d5af (this stack on main 3d6d8fa0)
 mnist: 34 and 34 stages, 0 differ
 transformer: 302 and 302 stages, 0 differ
 gpt2: 191 and 191 stages, 0 differ
