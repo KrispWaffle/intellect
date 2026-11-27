@@ -8,12 +8,15 @@
 #   aligned               --set aligned
 #   transposed            --set transposed (card #107's set)
 #   selftest              --self-test, written to <gpu>-146-selftest.log
+#   inventory             every part's rows from --list, written to
+#                         card146-inventory.txt (no GPU; card146.py checks
+#                         the timed rows against it)
 # Each part runs alone and replaces its own files. While it runs it holds
 # /tmp/intellect-quiet.wanted, so builds and tests wait for the sweep; it
 # waits for another timer's file first. matmuls.cpp takes the quiet and GPU
 # locks itself, so do not wrap this in flock.
 set -u
-[ $# -eq 3 ] || [ "${2:-}" = selftest ] || { echo "usage: card146.sh GPU PART PASS"; exit 2; }
+[ $# -eq 3 ] || [ "${2:-}" = selftest ] || [ "${2:-}" = inventory ] || { echo "usage: card146.sh GPU PART PASS"; exit 2; }
 gpu=$1 part=$2 pass=${3:-}
 case $part in
   below[123]) args="--set below --part ${part#below}/3" ;;
@@ -23,9 +26,22 @@ case $part in
   aligned) args="--set aligned" ;;
   transposed) args="--set transposed" ;;
   selftest) args="--self-test" ;;
+  inventory) args="" ;;
   *) echo "unknown part $part"; exit 2 ;;
 esac
 cd "$(dirname "$0")"
+if [ "$part" = inventory ]; then
+  for p in below1 below2 below3 beyond wide1 wide2 wideviews aligned; do
+    case $p in
+      below[123]) a="--set below --part ${p#below}/3" ;;
+      wide[12]) a="--set wide --part ${p#wide}/2" ;;
+      *) a="--set $p" ;;
+    esac
+    "${INTELLECT:-intellect}" matmuls.cpp $a --list | sed '$d' | sed "s/^/$p /" || exit 1
+  done > card146-inventory.txt
+  wc -l < card146-inventory.txt
+  exit 0
+fi
 wanted=/tmp/intellect-quiet.wanted
 while :; do
   # A file older than 45 minutes is left over from a timer that died.

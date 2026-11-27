@@ -34,13 +34,37 @@ VIEWS = ("copy_scalar", "copy16", "copy32", "copy64", "inplace16", "inplace32", 
 PARTS = ("below1", "below2", "below3", "beyond", "wide1", "wide2", "wideviews", "aligned")
 
 
+def row_key(family, b, m, k, n):
+    """A row's key from the family matmuls.cpp names it by."""
+    kind, view = ("plain", "none")
+    for prefix in ("left", "right", "both", "qk", "pv"):
+        if family == prefix or family.startswith(prefix + "-"):
+            kind, view = "views", prefix
+    return (kind, view, int(b), int(m), int(k), int(n))
+
+
+def inventory():
+    """{part: [row key]} from card146-inventory.txt, which card146.sh writes
+    from matmuls.cpp --list: the rows each part must have timed."""
+    parts = defaultdict(list)
+    with open("card146-inventory.txt") as f:
+        for line in f:
+            part, family, b, dims = line.split()
+            parts[part].append(row_key(family, b[1:], *dims.split("x")))
+    return parts
+
+
 def load(gpu, parts=PARTS, built="main"):
-    """{(kind, view, b, m, k, n): {variant: [pass1, pass2]}} and reasons."""
+    """{(kind, view, b, m, k, n): {variant: [pass1, pass2]}} and reasons.
+    Every requested part must have timed exactly its inventory's rows in
+    each pass."""
     rows = defaultdict(lambda: defaultdict(list))
     reasons = {}
     seen = defaultdict(set)
+    expected = inventory()
     for part in parts:
         for p in ("pass1", "pass2"):
+            timed = []
             for kind in ("plain", "views"):
                 path = f"{gpu}-146-{part}-{p}-{kind}.csv"
                 try:
@@ -50,6 +74,8 @@ def load(gpu, parts=PARTS, built="main"):
                 with f:
                     seen_here = set()
                     for r in csv.DictReader(f):
+                        timed.append(row_key(r.get("family", r.get("view")) if kind == "plain"
+                                             else r["view"], r["b"], r["m"], r["k"], r["n"]))
                         view = r.get("view", "none")
                         flat = r.get("family", "2d").endswith("2d") if kind == "plain" else None
                         b = int(r["b"])
@@ -71,6 +97,9 @@ def load(gpu, parts=PARTS, built="main"):
                         if kind == "plain" and schedule_variant(r["default_schedule"]) != plan(key, built_rule(built)):
                             sys.exit(f"{path}: {built} picks {plan(key, built_rule(built))} for {key}, "
                                      f"the sweep's Default {r['default_schedule']}")
+            if sorted(timed) != sorted(expected[part]):
+                sys.exit(f"{gpu} {part} {p}: {len(timed)} rows timed, the inventory has {len(expected[part])}"
+                         f" and they differ")
     missing = seen["pass1"] ^ seen["pass2"]
     if missing:
         sys.exit(f"{len(missing)} shapes are in one pass only, such as {sorted(missing)[0]}")
@@ -87,6 +116,8 @@ def schedule_variant(text):
     is the tile's lanes per axis, 2, 4 or 8, and none is the 16x16 tile."""
     if text == "scalar":
         return "scalar"
+    if "local(" not in text or "share(" not in text:
+        sys.exit(f"a schedule that is neither scalar nor a shared tile: {text}")
     match = re.search(r"unroll\(\d+,(\d+)\)", text)
     return f"shared{16 * int(match.group(1))}" if match else "shared16"
 
@@ -143,7 +174,8 @@ def cuda_matmul(b, m, k, n, left_view, right_view, rule={}, left_copied=False):
             extents = rule["left_extents"](m, k, n)
         if left_only and sized(b, m, k, n) and extents:
             return 0
-    view_floor = not batched or "batched_views" in rule
+    view_floor = not batched or "batched_views" in rule or \
+        ("batched_views_not_left" in rule and not (left_view and not right_view))
     if not (view_floor and in_place and m >= 32 and n >= 32) and not ok:
         return 0
     if register:
@@ -252,6 +284,9 @@ RULES = {
     "rule2": {"left_copy3": True},
     "rule3": {"wide_left_views": True},
     "rules12": {"aligned": True, "aligned_min_outputs": 16384, "left_copy3": True},
+    "rule4": {"batched_views_not_left": True},
+    "rules4": {"aligned": True, "aligned_min_outputs": 16384, "left_copy3": True, "wide_left_views": True,
+               "batched_views_not_left": True},
     "rules": {"aligned": True, "aligned_min_outputs": 16384, "left_copy3": True,
               "wide_left_views": True},
 }
@@ -337,14 +372,19 @@ def check_plans(path, rule_name):
     RULES[rule_name] ("main" for main's recipe): the mirror is the recipe."""
     rule = {} if rule_name == "main" else RULES[rule_name]
     count = 0
+    dumped = []
     with open(path, newline="") as f:
         for r in csv.DictReader(f):
             kind = "plain" if r["view"] == "plain" else "views"
             key = (kind, "none" if kind == "plain" else r["view"], int(r["b"]), int(r["m"]), int(r["k"]), int(r["n"]))
+            dumped.append(key)
             got = (schedule_variant if kind == "plain" else view_variant)(r["default_schedule"])
             if got != plan(key, rule):
                 sys.exit(f"{path}: {key} is {got} ({r['default_schedule']}), {rule_name} gives {plan(key, rule)}")
             count += 1
+    expected = sorted(key for keys in inventory().values() for key in keys)
+    if sorted(dumped) != expected:
+        sys.exit(f"{path}: {count} rows, the inventory has {len(expected)} and they differ")
     print(f"{path}: all {count} rows are {rule_name}'s plans")
 
 

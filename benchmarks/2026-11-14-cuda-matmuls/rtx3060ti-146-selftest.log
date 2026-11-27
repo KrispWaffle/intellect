@@ -1,19 +1,4 @@
-MISMATCH wrong_set left-2d b1 64x256x96
-MISMATCH doubled left-2d b1 64x256x96
-MISMATCH wrong_set left-2d b1 64x256x96
-MISMATCH doubled left-2d b1 64x256x96
-MISMATCH wrong_set left-2d b1 64x256x96
-MISMATCH doubled left-2d b1 64x256x96
-MISMATCH doubled left-2d b1 64x256x96
-MISMATCH wrong_set left-2d b1 64x256x96
-MISMATCH wrong_set left-2d b1 64x256x96
-MISMATCH doubled left-2d b1 64x256x96
-MISMATCH wrong_set left-2d b1 64x256x96
-MISMATCH doubled left-2d b1 64x256x96
-MISMATCH doubled left-2d b1 64x256x96
-MISMATCH wrong_set left-2d b1 64x256x96
-MISMATCH wrong_set left-2d b1 64x256x96
-MISMATCH doubled left-2d b1 64x256x96
-MISMATCH wrong_set left-2d b1 64x256x96
-MISMATCH doubled left-2d b1 64x256x96
-self-test: 18 mismatches, expected 18
+self-test doubled: 9 of 9 calls mismatched, expected 9 of 9
+self-test good: 0 of 9 calls mismatched, expected 0 of 9
+self-test wrong_set: 9 of 9 calls mismatched, expected 9 of 9
+self-test: passed

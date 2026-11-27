@@ -206,12 +206,17 @@ dropped, the views tiled in place), `lcopyR` (both operands views: only the
 left copied), and `default`. A plain row times the scalar stage and each tile.
 Every checked call must match the host's matmul bit for bit, with the device
 output poisoned by the runtime's test hook and two input sets alternating, and
-`--self-test` shows a variant bound to the wrong input set and one with a
-doubled output both fail (`<gpu>-146-selftest.log`). `--plans` prints each
+`--self-test` shows that a good variant matches on every checked call and that
+a variant bound to the wrong input set and one with a doubled output mismatch
+on every one (`<gpu>-146-selftest.log`; the RTX 5070's predates the per-variant
+counts and checks the total). `--plans` prints each
 row's `Default` schedule without running it, and `card146.py --check-plans`
 shows that its mirror of `cuda_matmul` gives exactly that plan on all 1,233
 rows, for main and for each rule, so a rule's score is the time of the plan the
-rule's build compiles.
+rule's build compiles. `card146-inventory.txt`, which `./card146.sh GPU
+inventory` writes from `--list`, holds every part's rows; `card146.py` stops
+when a part's pass timed other rows, and when a `--plans` dump lists other
+rows.
 
 ```sh
 export INTELLECT=../../build/release/intellect
@@ -281,12 +286,15 @@ How the rules were narrowed, on these passes:
 
 ### Classes that keep main's plan
 
-- Batched left views under the size threshold: `Default` copies them and runs
-  the matmul scalar. Reading them in place on the tile (`batched_views`, 58
-  shapes) runs 0.44 to 1.03 of main's time on the RTX 3060 Ti, slower at
-  4x64x512x64 and 4x32x1024x32, and 0.43 to 1.00 on the RTX 5070, so there is no
-  rule. Above the threshold they tile in place, and rule 3 gives them the 32x32
-  tile where it applies.
+- Batched left views alone under the size threshold: `Default` copies them and
+  runs the matmul scalar. Reading them in place on the tile (`batched_views`,
+  the 18 left rows of its 58) runs 0.77 to 1.03 of main's time on the RTX 3060
+  Ti, slower at 4x64x512x64 and 4x32x1024x32, and 0.77 to 1.00 on the RTX 5070,
+  so there is no rule for them. Above the threshold they tile in place, and
+  rule 3 gives them the 32x32 tile where it applies. The other 40 rows of
+  `batched_views`, batched right views, both operands transposed and
+  attention's QK^T and PV over head views, run 0.43 to 0.86 on both GPUs, which
+  a later rule takes.
 - Both operands transposed (26 2D shapes): copying both and tiling the copy
   takes 0.84 to 2.53 of the in-place tile's time on the RTX 3060 Ti and 0.67 to
   1.88 on the RTX 5070; copying only the left one, which view selection cannot

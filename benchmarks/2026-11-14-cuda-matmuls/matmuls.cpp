@@ -59,6 +59,7 @@
 //   intellect matmuls.cpp --set all --list          # the shapes, nothing run
 //   intellect matmuls.cpp --set below --part 1/3 --out below-p1
 //   intellect matmuls.cpp --set below --plans       # Default's plan per row, nothing run
+//   intellect matmuls.cpp --set beyond --only 64,65536,16 --samples 31 --out x   # those rows only
 // --set is all, plain, transposed, below, beyond, wide, wideviews, aligned, smoke or none; --part
 // P/N runs rows P, P + N, P + 2N, ... of the set (1-based), so a set splits
 // into N parts that each run alone; --samples (7), --target-ms (3).
@@ -72,6 +73,7 @@
 #include <cerrno>
 #include <chrono>
 #include <climits>
+#include <cstdio>
 #include <cstring>
 #include <cstdint>
 #include <ctime>
@@ -80,6 +82,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <set>
 #include <string>
 #include <sys/file.h>
@@ -463,9 +466,10 @@ struct Candidate {
   bool wrong_set = false, doubled = false;
 };
 
-// --self-test: a mismatch is counted instead of ending the program.
+// --self-test: a mismatch is counted instead of ending the program, and
+// every checked call is counted, per candidate.
 bool self_test = false;
-size_t self_test_mismatches = 0;
+std::map<std::string, std::pair<size_t, size_t>> self_test_counts; // name: {calls, mismatches}
 
 // CPU seconds every process has used since boot, from /proc/stat; 0 where
 // that file is missing.
@@ -561,10 +565,13 @@ Timed time_row(std::vector<Candidate> &candidates, const Operands &x, size_t cou
     candidates[c].kernel.run_batched_into(output, reps);
     if (candidates[c].doubled)
       for (float &v : output) v *= 2;
-    if (std::memcmp(output.data(), reference[set].data(), count * sizeof(float)) != 0) {
+    const bool mismatch = std::memcmp(output.data(), reference[set].data(), count * sizeof(float)) != 0;
+    if (self_test) {
+      ++self_test_counts[candidates[c].name].first;
+      self_test_counts[candidates[c].name].second += mismatch;
+    } else if (mismatch) {
       std::cerr << "MISMATCH " << candidates[c].name << ' ' << name(s) << '\n';
-      if (!self_test) std::exit(1);
-      ++self_test_mismatches;
+      std::exit(1);
     }
     return candidates[c].kernel.timings().execution_ms / double(reps);
   };
@@ -838,8 +845,9 @@ void view_row(const Shape &s, const Settings &settings, Sink &sink) {
             << " s" << std::endl;
 }
 
-// One view row with a variant bound to the wrong input set and one whose
-// output is doubled; both must mismatch on every checked call.
+// One view row with a good variant, one bound to the wrong input set and one
+// whose output is doubled: the good one must match on every checked call and
+// the other two must mismatch on every one.
 int run_self_test(const Settings &settings) {
   self_test = true;
   const Shape s{"left-2d", 1, 64, 256, 96, View::Left, true};
@@ -853,11 +861,18 @@ int run_self_test(const Settings &settings) {
   candidates.push_back({"wrong_set", CudaJitKernel::compile(without_copies(copy, true, false, 1)), true, false});
   candidates.push_back({"doubled", CudaJitKernel::compile(copy), false, true});
   time_row(candidates, x, size_t(s.m) * s.n, s, settings);
-  // Each of the two bad candidates is checked once per sample, warm-up
-  // and single run included.
-  const size_t expected = 2 * (size_t(settings.samples) + 2);
-  std::cout << "self-test: " << self_test_mismatches << " mismatches, expected " << expected << '\n';
-  return self_test_mismatches == expected ? 0 : 1;
+  // Each candidate is checked once per sample, warm-up and single run
+  // included.
+  const size_t calls = size_t(settings.samples) + 2;
+  bool ok = self_test_counts.size() == candidates.size();
+  for (const auto &[candidate, counts] : self_test_counts) {
+    const size_t expected = candidate == "good" ? 0 : calls;
+    std::cout << "self-test " << candidate << ": " << counts.second << " of " << counts.first
+              << " calls mismatched, expected " << expected << " of " << calls << '\n';
+    ok = ok && counts.first == calls && counts.second == expected;
+  }
+  std::cout << "self-test: " << (ok ? "passed" : "FAILED") << '\n';
+  return ok ? 0 : 1;
 }
 } // namespace
 
@@ -865,6 +880,7 @@ int main(int argc, char **argv) {
   std::string set = "all", out;
   bool list = false, test = false;
   int part = 1, parts = 1;
+  std::vector<std::tuple<int, int, int>> only; // --only M,K,N: keep those rows
   Settings settings;
   for (int i = 1; i < argc; ++i) {
     const std::string o = argv[i];
@@ -877,6 +893,11 @@ int main(int argc, char **argv) {
     else if (o == "--samples") settings.samples = std::stoi(value);
     else if (o == "--target-ms") settings.target_ms = std::stod(value);
     else if (o == "--out") out = value;
+    else if (o == "--only") {
+      int m = 0, k = 0, n = 0;
+      if (std::sscanf(value.c_str(), "%d,%d,%d", &m, &k, &n) != 3) { std::cerr << "--only takes M,K,N\n"; return 2; }
+      only.emplace_back(m, k, n);
+    }
     else if (o == "--part") {
       const auto slash = value.find('/');
       if (slash == std::string::npos) { std::cerr << "--part takes P/N\n"; return 2; }
@@ -888,6 +909,10 @@ int main(int argc, char **argv) {
   auto rows = shapes(set);
   for (size_t i = rows.size(); i-- > 0;)
     if (int(i % size_t(parts)) != part - 1) rows.erase(rows.begin() + std::ptrdiff_t(i));
+  if (!only.empty())
+    std::erase_if(rows, [&](const Shape &s) {
+      return std::find(only.begin(), only.end(), std::tuple{s.m, s.k, s.n}) == only.end();
+    });
   if (list) {
     size_t transposed = 0, views = 0;
     for (const auto &s : rows) {
