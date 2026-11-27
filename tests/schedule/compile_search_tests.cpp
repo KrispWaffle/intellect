@@ -208,7 +208,6 @@ void compiled_expression(CompileOptions options, int n, const fs::path &cache, c
   set_compile_search(std::nullopt);
 }
 
-// A jit() function, which runs as a program on C, LLVM and CUDA.
 void jit_function(CompileOptions options, int n, const fs::path &cache, const std::string &tag) {
   nn::manual_seed(13);
   auto x = uniform({n, n}), w = uniform({n, n}), b = uniform({n});

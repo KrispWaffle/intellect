@@ -1167,17 +1167,15 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
     outer *= node->shape[d];
   const int slice = numel / outer, inner = slice / rows;
   const bool in_place = plan.schedule.kind == ScheduleKind::ScatterInPlace;
-  // In place, a CPU iteration owns a slice, as a CPU scatter's does, and a GPU
-  // thread one column of a slice's rows, so it visits each id position once.
-  const bool columns = in_place && backend != genType::C && backend != genType::LLVM;
+  const bool thread_per_column = in_place && backend != genType::C && backend != genType::LLVM;
   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
                         ? std::optional<CudaWalkColumns>(cuda_walk_columns(*node))
                         : std::nullopt;
   const int iterations = walk ? walk->threads() : outer, owned = numel / iterations;
   const int apart = walk ? walk->threads() : 1;
   size_t begin = iops.size();
-  const int o = !columns || outer > 1 ? open_nest(iterations) : -1;
-  const int c = columns ? open_nest(inner) : -1;
+  const int o = !thread_per_column || outer > 1 ? open_nest(iterations) : -1;
+  const int c = thread_per_column ? open_nest(inner) : -1;
   std::vector<IOpPtr> loops;
   for (int var : {o, c})
     if (var >= 0)
@@ -1185,7 +1183,7 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
   while (iops[begin] != loops[0])
     begin++;
   const Index first = walk ? digit(o, 1, iterations)
-                      : columns ? add(o < 0 ? Index{} : times(digit(o, 1, outer), slice), digit(c, 1, inner))
+                      : thread_per_column ? add(o < 0 ? Index{} : times(digit(o, 1, outer), slice), digit(c, 1, inner))
                                 : times(digit(o, 1, outer), slice);
   if (!in_place) {
     const int t = open_nest(owned);
@@ -1249,7 +1247,7 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
       const Index value_start =
           add(o < 0 ? Index{} : times(digit(o, 1, outer), static_cast<long long>(count) * inner),
               times(position, inner));
-      if (columns) {
+      if (thread_per_column) {
         apply(valid, lower(row_start), add(value_start, digit(c, 1, inner)));
       } else {
         const int i = open_nest(inner);
@@ -1269,9 +1267,9 @@ void Linearizer::emit_scatter_stage(const StagePlan &plan, const IOpPtr &global)
     auto &owns = stage_specs.back().owned;
     if (o >= 0)
       owns.push_back(static_cast<size_t>(slice));
-    if (columns)
+    if (thread_per_column)
       owns.push_back(1);
-    owns.push_back(static_cast<size_t>(columns ? inner : 1));
+    owns.push_back(static_cast<size_t>(thread_per_column ? inner : 1));
   }
 }
 

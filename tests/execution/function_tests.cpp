@@ -345,8 +345,6 @@ void equal_outputs(const TensorList &actual, const std::vector<std::vector<float
 
 HostTensor host(const std::shared_ptr<Tensor> &t) { return {t->shape, values(t)}; }
 
-// C and LLVM run a function as one program, so a value two outputs share is
-// computed once.
 void shared_subexpression(Backend backend) {
   auto w = tensor({3, 4}, {0.5f, -1, 2, 0.25f, 1.5f, 3, -0.5f, 1, -2, 0.75f, 1, -1.25f});
   auto b = tensor({4}, {0.1f, -0.2f, 0.3f, 1});
@@ -382,26 +380,21 @@ void shared_subexpression(Backend backend) {
   rejects<std::logic_error>([&] { f.kernels({{2, 3}}); }, "a program has no per-output kernels");
 }
 
-// An LLVM program shares a file per CPU among its stages, each declaration
-// of a math function once in it, so a program of more than two stages a CPU,
-// each calling tanhf (exp is an intrinsic, which clang lets a file declare
-// twice), must compile, without the module cache, and give each output the
-// bits of that output compiled as a kernel of its own, with the cache.
-void llvm_program_files() {
-  const int outputs = 2 * int(std::max(1u, std::thread::hardware_concurrency())) + 1;
+void llvm_program_declares_tanhf_once_per_file() {
+  const int stages = 2 * int(std::max(1u, std::thread::hardware_concurrency())) + 1;
   auto options = cpu(Backend::LLVM);
   options.compile.native.compile_cache_directory.clear();
   auto x = tensor({4}, {0.5f, -1.25f, 2, 0.125f});
   auto build = [](const std::shared_ptr<Tensor> &in, int i) { return tanh(in * tensor(0.01f * float(i + 1))); };
   auto f = jit([&](const TensorList &in) {
     TensorList all;
-    for (int i = 0; i < outputs; ++i) all.push_back(build(in.at(0), i));
+    for (int i = 0; i < stages; ++i) all.push_back(build(in.at(0), i));
     return all;
   }, options);
   const auto results = f({x});
-  check(results.size() == size_t(outputs), "LLVM program of two stages a CPU: every output");
+  check(results.size() == size_t(stages), "LLVM program of two stages a CPU: every output");
   const CompileOptions reference = cpu(Backend::LLVM).compile;
-  for (int i = 0; i < outputs; ++i)
+  for (int i = 0; i < stages; ++i)
     equal_bits(values(results[i]), Kernel::compile(build(x, i), reference).run(),
                "LLVM program of two stages a CPU: output " + std::to_string(i) + " has its own kernel's bits");
 }
@@ -813,7 +806,7 @@ int main(int argc, char **argv) {
     cuda_construction();
     shared_subexpression(Backend::C);
     shared_subexpression(Backend::LLVM);
-    llvm_program_files();
+    llvm_program_declares_tanhf_once_per_file();
     per_output_kernels();
     program_failures();
     documented_write_back();

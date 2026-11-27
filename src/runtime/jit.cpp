@@ -1219,11 +1219,7 @@ private:
   NativeModule module;
 };
 
-// The IR intellect renders names nothing global but its kernel and the math
-// functions it declares, so stages concatenate into one file when each
-// declaration appears once in it. A program's stages share at most a file per
-// CPU, as SplitC's C does, so its compilers and link line stay that few.
-static ModuleSources llvm_files(const ModuleSources &stages) {
+static ModuleSources join_stage_ir_per_cpu(const ModuleSources &stages) {
   size_t total = 0;
   for (const auto &stage : stages)
     total += stage.text.size();
@@ -1272,8 +1268,6 @@ jit_detail::ProgramModule::ProgramModule(
     calls.push_back(stage_calls(*kernel));
   }
   if (backend == genType::LLVM) {
-    // IR cannot be renamed by the preprocessor, so each stage's kernel is
-    // renamed as a single LLVM kernel's is, and one C file holds every entry.
     ModuleSources sources;
     std::string entries_text;
     std::vector<std::string> entries;
@@ -1290,7 +1284,7 @@ jit_detail::ProgramModule::ProgramModule(
     }
     const SourceFile entries_file{"entries.c", entries_text};
     const Files files = [&, stage_ir = sources] {
-      auto grouped = llvm_files(stage_ir);
+      auto grouped = join_stage_ir_per_cpu(stage_ir);
       grouped.push_back(entries_file);
       return grouped;
     };
