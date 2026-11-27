@@ -359,7 +359,10 @@ StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, const St
   const bool tiles_copy = copy_shape && copied_views.count(left.get()) &&
                           !copied_views.count(stage.compute->src[1].get());
   const char *suffix = "";
-  if (!mm.batched && in_place &&
+  // Below the size threshold, a batched matmul whose only view is its left
+  // operand stays scalar: that copy and its scalar matmul were as fast as the
+  // tile in place.
+  if ((!mm.batched || right_view) && in_place &&
       mm.m >= cuda_transposed_tile_min_extent && mm.n >= cuda_transposed_tile_min_extent)
     suffix = " reads a transposed operand in place";
   else if (!sized && !aligned && !tiles_copy)

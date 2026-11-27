@@ -269,6 +269,12 @@ collapsed. -->
 
     ### Performance
 
+    - Below its size threshold, a batched CUDA matmul with 32 or more output rows and
+      columns whose right operand is a view, such as attention's per-head QK^T and PV
+      over head views, tiles the views in place instead of copying them for a scalar
+      matmul: 0.44 to 0.83 of main's time on an RTX 3060 Ti and 0.43 to 0.86 on an
+      RTX 5070. ([#348](https://github.com/KrispWaffle/intellect/pull/348))
+
     - A CUDA matmul that reads a transposed left view in place takes the 32x32 tile
       where the 32x32 rule picks it, instead of the 16x16 tile: 0.58 to 0.90 of
       main's time on an RTX 3060 Ti and 0.71 to 0.94 on an RTX 5070 on the 32 shapes

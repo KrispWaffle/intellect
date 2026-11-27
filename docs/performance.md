@@ -610,7 +610,7 @@ A CUDA matmul:
 | # | Condition | Transformations | Measured in |
 |---|---|---|---|
 | 1 | Both operands 2D, only the left read in place through a transposed view, rule 3's size threshold met or 16 dividing M, N and K with M of 32 or more and K of 1,024 or more, and either M of 64 or less with M x K of 2^21 or less, or M above 64 with K of 1,024 or more and N of M or more | scalar, so view selection copies the operand; the copy takes a tile | [Strict tiled matmul](#strict-tiled-matmul) |
-| 2 | Both operands 2D, one read in place through a transposed view, and M and N of 32 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
+| 2 | One operand read in place through a view, M and N of 32 or more, and either both operands 2D or the right operand among the views | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 | 3 | M and N of 16 or more, and batches x M x N x K of 2^24 or more or 24 or more blocks of the 64x64 tile; or, below that, both operands 2D and none read in place through a view, 16 dividing M, N and K, K of 128 or more and M x N of 16,384 or more | a tile | [Strict tiled matmul](#strict-tiled-matmul) |
 
 A tile is `shared_tile(stage, 4)`, the 64x64 register tile, where the output
@@ -1190,8 +1190,9 @@ instead. `matmul_sweep.cpp` in the same cuda-lanes directory ran it.
 `Default` tiles a CUDA matmul stage by the last two CUDA matmul rules of
 [the default recipe](#the-default-recipe):
 
-- Both operands are ordinary 2D matrices, M >= 32, N >= 32, and the matmul
-  can read a transposed operand in place.
+- M >= 32, N >= 32, the matmul can read an operand in place through a view,
+  and either both operands are ordinary 2D matrices or the right operand is
+  among its views.
 - M >= 16, N >= 16, and batches*M*N*K >= 2^24 (`cuda_tile_min_products`) or
   an output of 24 or more 64x64 tiles, where batches is the number of M x N
   matrices in the broadcast output, 1 for 2D operands. There is no minimum K.
@@ -1213,9 +1214,16 @@ square attention at N = 32 to 256 with K = N, on an RTX 5070, where it ran no
 slower; `cuda_transposed_tile_min_extent` keeps outputs of fewer than 32 rows
 or columns on the copy. A
 transpose that is copied anyway, such as one with two consumers, leaves its
-matmul under the size threshold. A 2D matmul of fewer than 32 output rows or
-columns, and a batched matmul such as attention's per-head `QK^T`, read a
-transposed or permuted view in place only from the size threshold.
+matmul under the size threshold. A matmul of fewer than 32 output rows or
+columns, and a batched one whose only view is its left operand, read a
+transposed or permuted view in place only from the size threshold. With 32 or
+more rows and columns, a batched matmul whose right operand is a view, such as
+attention's per-head `QK^T` and `PV` over head views, or a batch of
+`a @ transpose(b)`, is tiled in place below the threshold too: card #146 timed
+it against main's copy and scalar matmul on 40 shapes, two passes on each GPU,
+at 0.44 to 0.83 of the time on the RTX 3060 Ti and 0.43 to 0.86 on the RTX 5070.
+Its batched left views alone ran 0.77 to 1.03, slower on two shapes, and keep
+the copy.
 
 A transposed left operand is copied where its copy tiles and the copy was
 faster: a 2D matmul that would read only its left operand through a

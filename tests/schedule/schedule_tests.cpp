@@ -3878,6 +3878,19 @@ static void matmul_views() {
                                             " keeps the scalar matmul under the size threshold");
     }
   }
+  auto batched_right = plan_stages(graph.lower(matmul(input({4, 64, 256}), transpose(input({4, 64, 256})))),
+                                   genType::CUDA, ScheduleMode::Default);
+  check(batched_right.stages.size() == 1 && cuda_tile_of(batched_right.stages[0]) == 16,
+        "CUDA batched 4x64x256x64 right view is tiled in place under the size threshold");
+  auto batched_left = plan_stages(graph.lower(matmul(transpose(input({4, 512, 64})), input({4, 512, 64}))),
+                                  genType::CUDA, ScheduleMode::Default);
+  check(batched_left.stages.size() == 2 && copies(batched_left) == 1 && tiles(batched_left) == 0,
+        "CUDA batched 4x64x512x64 left view alone keeps the copy and the scalar matmul");
+  auto heads8 = [&](const std::shared_ptr<Tensor> &x) { return permute(reshape(x, {64, 8, 32}), {1, 0, 2}); };
+  auto small_qk = plan_stages(graph.lower(matmul(heads8(input({64, 256})), transpose(heads8(input({64, 256}))))),
+                              genType::CUDA, ScheduleMode::Default);
+  check(small_qk.stages.size() == 1 && cuda_tile_of(small_qk.stages[0]) == 32,
+        "CUDA 8x64x32x64 QK^T over head views takes the 32x32 tile in place under the size threshold");
   auto wide_left = plan_stages(graph.lower(matmul(transpose(input({512, 784})), input({512, 64}))),
                                genType::CUDA, ScheduleMode::Default);
   check(wide_left.stages.size() == 1 && cuda_tile_of(wide_left.stages[0]) == 32,

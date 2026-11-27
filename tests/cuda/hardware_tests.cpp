@@ -1467,6 +1467,35 @@ static void automatic_wide_left_views(bool reuse) {
     equal_bits(run_poisoned(kernel, tag), host_matmul(lhs, rhs).values, tag);
   }
 }
+static void automatic_batched_right_views(bool reuse) {
+  HostRandom rng(43);
+  const int h = 4, t = 128, d = 32, qh = 8, qt = 64;
+  const auto a = host_random(rng, {h, 64, 256}), b = host_random(rng, {h, 64, 256});
+  const auto probs = host_random(rng, {h, t, t}), v = host_random(rng, {t, h * d});
+  const auto q = host_random(rng, {qt, qh * d}), k = host_random(rng, {qt, qh * d});
+  auto input = [](const HostTensor &x) { return std::make_shared<Tensor>(x.shape, x.values); };
+  auto host_heads = [&](const HostTensor &x, int heads) {
+    const int rows = x.shape[0];
+    return host_permute({{rows, heads, d}, x.values}, {1, 0, 2});
+  };
+  auto heads = [&](const HostTensor &x, int heads) {
+    return permute(reshape(input(x), {x.shape[0], heads, d}), {1, 0, 2});
+  };
+  const std::tuple<const char *, std::shared_ptr<Tensor>, HostTensor, int> cases[] = {
+      {"a @ transpose(b)", matmul(input(a), transpose(input(b))), host_matmul(a, host_permute(b, {0, 2, 1})), 16},
+      {"PV", matmul(input(probs), heads(v, h)), host_matmul(probs, host_heads(v, h)), 16},
+      {"QK^T", matmul(heads(q, qh), transpose(heads(k, qh))),
+       host_matmul(host_heads(q, qh), host_permute(host_heads(k, qh), {0, 2, 1})), 32}};
+  for (const auto &[what, root, expected, tile] : cases) {
+    const std::string tag = std::string("automatic batched tile under the size threshold over ") + what;
+    GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+    auto generated = generate(root, go);
+    check(generated.launches.size() == 1 && cuda_tile_of(generated.plan.stages.at(0)) == tile,
+          tag + " reads the views in place");
+    auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+    equal_bits(run_poisoned(kernel, tag), expected.values, tag);
+  }
+}
 static void automatic_batched_tiles(bool reuse) {
   HostRandom rng(37);
   const int t = 260, h = 4, d = 64;
@@ -1960,6 +1989,7 @@ int main(int argc,char **argv) {
       for (int tile : {16, 64}) view_tiles(reuse, tile);
       automatic_view_tiles(reuse);
       automatic_wide_left_views(reuse);
+      automatic_batched_right_views(reuse);
       automatic_batched_tiles(reuse);
       small_view_tiles(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
