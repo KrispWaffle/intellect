@@ -510,11 +510,11 @@ collapsed. -->
       copy over a block's threads, which would race on one another's elements. ([#278](https://github.com/KrispWaffle/intellect/pull/278))
     - The viewer left out a schedule search's batch that the budget ended, though the
       plans it had compiled or rejected counted as measured or rejected. It now lists
-      them, untimed, under a batch marked as ended by the budget.
+      them, untimed, under a batch marked as ended by the budget. ([#335](https://github.com/KrispWaffle/intellect/pull/335))
     - A child that another thread started while viz uploaded to a relay kept that
       connection open. On Linux and the BSDs viz's sockets are now close-on-exec from
       the moment they are created. On Windows, viz initializes COM before it opens a
-      browser with `ShellExecuteW`, as Microsoft asks.
+      browser with `ShellExecuteW`, as Microsoft asks. ([#335](https://github.com/KrispWaffle/intellect/pull/335))
 
     ### Testing and CI
 
