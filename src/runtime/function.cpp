@@ -853,7 +853,7 @@ const std::vector<Kernel> *CompiledFunction::kernels(
     const std::vector<std::vector<int>> &input_shapes) const {
   const Impl &self = checked();
   if (self.program)
-    throw std::logic_error("function jit: C, CUDA and resident WebGPU functions run as one program, not kernels");
+    throw std::logic_error("function jit: C, LLVM, CUDA, Nerve and resident WebGPU functions run as one program, not kernels");
   const Plan *plan = self.find_float32(input_shapes);
   return plan ? &std::get<Kernels>(plan->execution).kernels : nullptr;
 }

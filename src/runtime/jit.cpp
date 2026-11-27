@@ -1024,18 +1024,10 @@ static void compile_objects(const fs::path &compiler, const ModuleSources &sourc
                             const JitOptions &options, const std::string &what, const StageNames &stages) {
   for (const auto &[name, text] : sources)
     write_file(dir / name, text);
-  // At most a compiler per CPU runs at once: an LLVM program has a source per
-  // stage.
-  const size_t wave = cpu_detail::available_cpus();
   std::vector<std::unique_ptr<process::Child>> children;
-  for (size_t first = 0; first < sources.size(); first += wave) {
-    std::vector<std::unique_ptr<process::Child>> running;
-    for (size_t i = first; i < std::min(sources.size(), first + wave); i++)
-      running.push_back(start_compiler(compiler, object_args(sources[i], dir), log_file(dir, sources[i]), options));
-    wait_all(running);
-    for (auto &child : running)
-      children.push_back(std::move(child));
-  }
+  for (const auto &source : sources)
+    children.push_back(start_compiler(compiler, object_args(source, dir), log_file(dir, source), options));
+  wait_all(children);
   // C sources first: only they hold the clang guard, and a compiler that is
   // not clang may write no object for the others without saying why.
   for (bool c : {true, false})
@@ -1227,6 +1219,32 @@ private:
   NativeModule module;
 };
 
+// The IR intellect renders names nothing global but its kernel and the math
+// functions it declares, so stages concatenate into one file when each
+// declaration appears once in it. A program's stages share at most a file per
+// CPU, as SplitC's C does, so its compilers and link line stay that few.
+static ModuleSources llvm_files(const ModuleSources &stages) {
+  size_t total = 0;
+  for (const auto &stage : stages)
+    total += stage.text.size();
+  const size_t parts = std::min<size_t>(cpu_detail::available_cpus(), stages.size());
+  ModuleSources files;
+  std::unordered_set<std::string> declared;
+  size_t done = 0;
+  for (const auto &stage : stages) {
+    if (files.empty() || (files.size() < parts && done * parts >= total * files.size())) {
+      files.push_back({"program-" + std::to_string(files.size()) + ".ll", {}});
+      declared.clear();
+    }
+    std::istringstream lines(stage.text);
+    for (std::string line; std::getline(lines, line);)
+      if (!line.starts_with("declare ") || declared.insert(line).second)
+        files.back().text += line + '\n';
+    done += stage.text.size();
+  }
+  return files;
+}
+
 struct jit_detail::ProgramModule::Impl {
   std::optional<CompiledModule> module;
   std::vector<std::vector<LoadedStage>> stages;
@@ -1254,9 +1272,8 @@ jit_detail::ProgramModule::ProgramModule(
     calls.push_back(stage_calls(*kernel));
   }
   if (backend == genType::LLVM) {
-    // IR cannot be renamed by the preprocessor, so each stage keeps a file of
-    // its own, its kernel renamed as a single LLVM kernel's is, and one C file
-    // holds every entry.
+    // IR cannot be renamed by the preprocessor, so each stage's kernel is
+    // renamed as a single LLVM kernel's is, and one C file holds every entry.
     ModuleSources sources;
     std::string entries_text;
     std::vector<std::string> entries;
@@ -1271,8 +1288,14 @@ jit_detail::ProgramModule::ProgramModule(
       sources.push_back({base + ".ll", module_source(kernel, calls[k][0].callee)});
       entries_text += entry_source(kernel, calls[k], {entries.back()});
     }
-    sources.push_back({"entries.c", entries_text});
-    impl->module.emplace(genType::LLVM, sources, [&] { return sources; }, options, "the LLVM program", stages);
+    const SourceFile entries_file{"entries.c", entries_text};
+    const Files files = [&, stage_ir = sources] {
+      auto grouped = llvm_files(stage_ir);
+      grouped.push_back(entries_file);
+      return grouped;
+    };
+    sources.push_back(entries_file);
+    impl->module.emplace(genType::LLVM, sources, files, options, "the LLVM program", stages);
     for (size_t k = 0; k < kernels.size(); k++)
       impl->stages.push_back({{impl->module->symbol(entries[k]), calls[k][0].iterations, calls[k][0].work}});
     for (const auto *kernel : kernels)

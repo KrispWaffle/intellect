@@ -381,6 +381,29 @@ void shared_subexpression(Backend backend) {
   rejects<std::logic_error>([&] { f.kernels({{2, 3}}); }, "a program has no per-output kernels");
 }
 
+// An LLVM program shares a file per CPU among its stages, each declaration
+// of a math function once in it, so a program of more stages than any
+// machine's CPUs, each calling tanhf (exp is an intrinsic, which clang lets a
+// file declare twice), must compile and give each output the bits of that
+// output compiled as a kernel of its own.
+void llvm_program_files() {
+  constexpr int outputs = 129;
+  auto x = tensor({4}, {0.5f, -1.25f, 2, 0.125f});
+  auto build = [](const std::shared_ptr<Tensor> &in, int i) { return tanh(in * tensor(0.01f * float(i + 1))); };
+  auto f = jit([&](const TensorList &in) {
+    TensorList all;
+    for (int i = 0; i < outputs; ++i) all.push_back(build(in.at(0), i));
+    return all;
+  }, cpu(Backend::LLVM));
+  const auto results = f({x});
+  check(results.size() == outputs, "LLVM program of 129 stages: every output");
+  for (int i = 0; i < outputs; ++i) {
+    CompileOptions one = cpu(Backend::LLVM).compile;
+    equal_bits(values(results[i]), Kernel::compile(build(x, i), one).run(),
+               "LLVM program of 129 stages: output " + std::to_string(i) + " has its own kernel's bits");
+  }
+}
+
 void per_output_kernels() {
 #if defined(__x86_64__) || defined(_M_X64)
   auto options = cpu();
@@ -788,6 +811,7 @@ int main(int argc, char **argv) {
     cuda_construction();
     shared_subexpression(Backend::C);
     shared_subexpression(Backend::LLVM);
+    llvm_program_files();
     per_output_kernels();
     program_failures();
     documented_write_back();
