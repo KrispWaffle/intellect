@@ -264,9 +264,11 @@ the mean of two passes (`<gpu>-146.txt`, "rule rule1" and so on):
 | All four | 165 | 0.38 to 0.97, median 0.75 | 0.42 to 0.98, median 0.79 |
 
 Every changed shape is faster by more than its spread on both GPUs, for each
-rule alone and on top of the ones before it. Rule 3 alone would also take the
-32x32 tile over the left view of 32x32768x1024, 1.01 on the RTX 5070, which
-rule 2 copies first. Rule 2's bound on the copy leaves M of 64 with K of
+rule on top of the ones before it, and for rules 1, 2 and 4 alone. Rule 3
+alone would also take the 32x32 tile over the left view of 32x32768x1024,
+1.01 on the RTX 5070, which rule 2 copies first. `<gpu>-146.txt` scores each
+rule alone ("rule rule1" to "rule rule4") and together ("rules12", "rules"
+for rules 1 to 3, "rules4" for all four). Rule 2's bound on the copy leaves M of 64 with K of
 65,536 in place: there the copy gained 1 to 2.5% on the RTX 3060 Ti, within
 the spread of a direct comparison of the two `Default`s (0.987 against a
 spread of 0.020 at 64x65536x16), though 11% on the RTX 5070. Below the size

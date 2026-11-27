@@ -50,7 +50,11 @@ def inventory():
     with open("card146-inventory.txt") as f:
         for line in f:
             part, family, b, dims = line.split()
+            if part not in PARTS:
+                sys.exit(f"card146-inventory.txt names an unknown part {part}")
             parts[part].append(row_key(family, b[1:], *dims.split("x")))
+    if set(parts) != set(PARTS):
+        sys.exit(f"card146-inventory.txt lacks the parts {sorted(set(PARTS) - set(parts))}")
     return parts
 
 
@@ -346,19 +350,20 @@ def report_rows(rows, reasons):
               f"{best} {best_ms:.5f} | {mean(t[base]) / best_ms:.2f} | {reasons[key]}")
 
 
-def confirm(gpu):
-    """Default with the rules (the <gpu>-rules-146-* passes, built at the top
-    of the stack) against main's Default (the <gpu>-146-* passes), on the
-    shapes the rules change. A view row times Default itself; a plain row
-    times every tile, so its Default is the variant its schedule names."""
+def confirm(gpu, rule="rules4"):
+    """Default with the rules (the <gpu>-rules-146-* passes, built with all
+    four rules) against main's Default (the <gpu>-146-* passes), on the shapes
+    the rules change. A view row times Default itself; a plain row times every
+    tile, so its Default is the variant its schedule names. Every row's
+    Default schedule must be RULES[rule]'s plan."""
     parts = ("below1", "below2", "below3", "beyond", "wideviews", "aligned")
     old, _ = load(gpu, parts)
-    new, _ = load(gpu + "-rules", parts, "rules")
+    new, _ = load(gpu + "-rules", parts, rule)
     if set(old) != set(new):
         sys.exit(f"the main and rules passes time different shapes: {len(set(old) ^ set(new))}")
     changed = []
     for key in old:
-        before, after = plan(key), plan(key, RULES["rules"])
+        before, after = plan(key), plan(key, RULES[rule])
         if before == after:
             continue
         a = new[key]["default" if key[0] == "views" else after]

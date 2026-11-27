@@ -295,17 +295,23 @@ rule wide_left_views: 35 shapes change
 rule rule1: 38 shapes change
   rule / main 0.62 to 0.90, median 0.77
 
-rule rule2: 58 shapes change
-  rule / main 0.47 to 0.98, median 0.86
+rule rule2: 55 shapes change
+  rule / main 0.47 to 0.98, median 0.85
 
 rule rule3: 35 shapes change
   rule / main 0.69 to 1.01, median 0.79
   not a win: ('views', 'left', 1, 32, 32768, 1024) inplace16 -> inplace32 1.013 (spread 0.005)
 
-rule rules12: 96 shapes change
+rule rules12: 93 shapes change
   rule / main 0.47 to 0.98, median 0.84
 
-rule rules: 128 shapes change
+rule rule4: 40 shapes change
+  rule / main 0.43 to 0.86, median 0.66
+
+rule rules4: 165 shapes change
+  rule / main 0.42 to 0.98, median 0.79
+
+rule rules: 125 shapes change
   rule / main 0.47 to 0.98, median 0.83
 
 32x32 tile blocks | shapes | 32x32 / 16x16: range, median | slower than 16x16 by more than 3%

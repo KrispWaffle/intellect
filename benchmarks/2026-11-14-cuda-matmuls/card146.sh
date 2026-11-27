@@ -37,8 +37,13 @@ if [ "$part" = inventory ]; then
       wide[12]) a="--set wide --part ${p#wide}/2" ;;
       *) a="--set $p" ;;
     esac
-    "${INTELLECT:-intellect}" matmuls.cpp $a --list | sed '$d' | sed "s/^/$p /" || exit 1
-  done > card146-inventory.txt
+    "${INTELLECT:-intellect}" matmuls.cpp $a --list > card146-inventory.part || { rm -f card146-inventory.part; exit 1; }
+    rows=$(sed '$d' card146-inventory.part | wc -l)
+    [ "$rows" -gt 0 ] || { echo "--list printed no rows for $p"; rm -f card146-inventory.part; exit 1; }
+    sed '$d' card146-inventory.part | sed "s/^/$p /"
+  done > card146-inventory.new || exit 1
+  rm -f card146-inventory.part
+  mv card146-inventory.new card146-inventory.txt
   wc -l < card146-inventory.txt
   exit 0
 fi

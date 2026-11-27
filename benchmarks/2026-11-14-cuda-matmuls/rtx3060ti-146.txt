@@ -304,17 +304,23 @@ rule wide_left_views: 35 shapes change
 rule rule1: 38 shapes change
   rule / main 0.39 to 0.87, median 0.66
 
-rule rule2: 58 shapes change
-  rule / main 0.49 to 0.98, median 0.87
+rule rule2: 55 shapes change
+  rule / main 0.49 to 0.97, median 0.87
 
 rule rule3: 35 shapes change
   rule / main 0.58 to 0.90, median 0.71
 
-rule rules12: 96 shapes change
-  rule / main 0.39 to 0.98, median 0.84
+rule rules12: 93 shapes change
+  rule / main 0.39 to 0.97, median 0.83
 
-rule rules: 128 shapes change
-  rule / main 0.39 to 0.98, median 0.81
+rule rule4: 40 shapes change
+  rule / main 0.44 to 0.83, median 0.70
+
+rule rules4: 165 shapes change
+  rule / main 0.38 to 0.97, median 0.75
+
+rule rules: 125 shapes change
+  rule / main 0.39 to 0.97, median 0.80
 
 32x32 tile blocks | shapes | 32x32 / 16x16: range, median | slower than 16x16 by more than 3%
 17 to 23 | 29 | 0.78 to 1.30, 1.05 | 16
