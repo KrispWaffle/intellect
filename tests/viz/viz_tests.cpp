@@ -373,8 +373,6 @@ int main(int argc, char **argv) {
       viz::save(out / "timeouts.json");
       viz::clear();
 
-      // The budget ends the first batch after it compiled its plans: timing
-      // the first moved plan sleeps past the budget, so the batch is never timed.
       const GeneratedKernel asked = generate(matmul(left, right), baseline);
       const auto moved = [&](const KernelPlan &plan) {
         for (size_t i = 0; i < plan.stages.size(); ++i)

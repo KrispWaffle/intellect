@@ -12,9 +12,6 @@ namespace schedule_search_detail {
 using Measure =
     std::function<std::vector<std::optional<double>>(const std::vector<KernelPlan> &)>;
 
-// Called after each batch the search measured. times is empty, and kept with
-// it, when the budget ended the batch after measuring had begun; the plans the
-// batch had compiled or rejected by then are in the bench's trials.
 using Observe = std::function<void(int round, size_t stage, const std::vector<KernelPlan> &plans,
                                    const std::vector<std::optional<double>> &times,
                                    const std::vector<size_t> &kept)>;
@@ -82,7 +79,6 @@ public:
     std::string source, rejected;
   };
   const Trial &trial(const KernelPlan &plan) const;
-  // Null when the last batch did not reach the plan before the budget ended it.
   const Trial *find(const KernelPlan &plan) const;
   std::function<GeneratedKernel(KernelPlan)> render;
 

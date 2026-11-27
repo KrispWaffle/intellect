@@ -93,9 +93,9 @@ static bool wait_writable(socket_t s, int milliseconds) {
 #endif
 
 // No child may get viz's sockets, and another thread may start one at any
-// time. Linux and the BSDs create a socket close-on-exec. macOS, which has no
-// flag for it, and Windows, which has none for accept, set it straight after,
-// so a child started in between still gets the socket.
+// time. Linux and the BSDs create them close-on-exec. macOS has no flag for
+// it and Windows none for accept, so there it is set straight after, and a
+// child started in between still gets the socket.
 static socket_t open_socket(int family, int type, int protocol) {
 #ifdef SOCK_CLOEXEC
   return ::socket(family, type | SOCK_CLOEXEC, protocol);

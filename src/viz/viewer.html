@@ -1986,7 +1986,6 @@ function searchBatches(search) {
   return batches;
 }
 
-// A batch the budget ended has no times, so the search's selection came from the batch before it.
 function lastTimed(batches) {
   return batches.filter(batch => !batch.interrupted).pop();
 }

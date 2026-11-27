@@ -900,8 +900,6 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
           const std::vector<std::optional<double>> &times, const std::vector<size_t> &kept) {
         if (!traced)
           return;
-        // A batch the budget ended still lists the plans it compiled or
-        // rejected, which the search's counts include, without times.
         const bool interrupted = times.empty();
         std::vector<viz::SearchPlan> rows;
         for (size_t i = 0; i < plans.size(); ++i) {

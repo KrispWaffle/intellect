@@ -253,7 +253,6 @@ def check_child_releases_port(exe, out):
 
 
 def check_child_releases_relay_connection(exe, out):
-    """A child the program starts while it uploads to a relay does not hold that connection."""
     if sys.platform == "win32":
         print("SKIP child_releases_relay_connection: the program starts its child with /bin/sh")
         return
@@ -277,7 +276,6 @@ def check_child_releases_relay_connection(exe, out):
         check(upload is not None, "the program uploads its trace to VIZ_RELAY at exit")
         if upload is None:
             return
-        # The program now waits for an answer that never comes.
         upload.settimeout(5)
         upload.recv(65536)
         gate.touch()
@@ -514,7 +512,6 @@ def check_timeouts(trace, said):
 
 
 def check_interrupted(trace, said):
-    """A search whose budget ended its first batch while timing it (viz_tests.cpp)."""
     measured, rejected = (int(word) for word in said)
     searches = trace.get("searches", [])
     check(len(searches) == 1, f"one schedule search is recorded: {len(searches)}")

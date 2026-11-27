@@ -82,11 +82,7 @@ struct SearchPlan {
 std::uint64_t search_begin(std::uint64_t kernel, std::optional<std::size_t> stage = std::nullopt);
 enum class Batch {
   Moves,
-  // Times the selection against the requested plan alone; its kept plan is
-  // the one selected.
   Confirms,
-  // Moves the budget ended before they were timed: the plans compiled or
-  // rejected by then, none timed or kept.
   Interrupted,
 };
 void search_batch(std::uint64_t search, int round, std::size_t stage, std::vector<SearchPlan> plans,
