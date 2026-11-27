@@ -2896,9 +2896,10 @@ holds the whole limit. A compile that runs longer or holds more is stopped and
 its plan is rejected like one that fails to compile, and the search goes on
 with the next plan. A compiler that catches SIGABRT, as GCC does, gets up to a
 second more to report where it was.
-A CUDA trial's NVRTC compile may take the same `compile_timeout`, or the
-`options.cuda.compile_timeout` the search was given if that is shorter, and
-is rejected past it. NVRTC checks the time at points through its compile, so
+With NVRTC 12.8 or later, a CUDA trial's NVRTC compile may take the same
+`compile_timeout`, or the `options.cuda.compile_timeout` the search was given
+if that is shorter, and is rejected past it; an older NVRTC cannot stop a
+compile, and its trials have no compile timeout. NVRTC checks the time at points through its compile, so
 it stops up to seconds late ([compile timeout](cuda.md#compile-once-run-repeatedly)).
 Two bounds stay absent on CUDA. The driver compiles a trial's PTX to the GPU's
 code when the search loads the module into its own context, which it must do to

@@ -24,6 +24,14 @@
 #include <nvrtc.h>
 #endif
 
+bool cuda_detail::nvrtc_stops_compiles() noexcept {
+#if INTELLECT_ENABLE_CUDA && CUDA_VERSION >= 12080
+  return true;
+#else
+  return false;
+#endif
+}
+
 #if INTELLECT_ENABLE_CUDA
 const std::string &cuda_detail::cache_fingerprint() {
   static const std::string build = std::string(cuda_host_build_fingerprint) + ';' + cuda_source_fingerprint;

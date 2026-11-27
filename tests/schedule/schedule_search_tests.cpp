@@ -8,6 +8,7 @@
 #include "compiler/moves.hpp"
 #include "runtime/module_cache.hpp"
 #include "runtime/schedule_search_internal.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -1680,6 +1681,10 @@ void cuda_compile_timeout() {
   search.cache_directory.clear();
   search.compile_timeout = std::chrono::milliseconds(1);
   const auto found = search_schedule(kernel, {}, search);
+  if (!cuda_detail::nvrtc_stops_compiles()) {
+    check(found.complete && found.rejected == 0, "CUDA: without NVRTC's flow callback the search sets no timeout");
+    return;
+  }
   check(found.complete && found.measured == 1 && found.rejected >= schedule_moves(kernel.plan, 0, Backend::CUDA).size() &&
             found.kernel.source == kernel.source,
         "CUDA: every trial past its compile_timeout is rejected and the requested kernel stays: " +

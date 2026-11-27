@@ -615,7 +615,7 @@ struct Bench::Impl {
     Built built;
     try {
       CompileOptions capped = options;
-      if (cuda)
+      if (cuda && cuda_detail::nvrtc_stops_compiles())
         capped.cuda.compile_timeout = std::min(capped.cuda.compile_timeout.value_or(compile_timeout), compile_timeout);
       else if (requested.backend != Backend::WGSL) {
         capped.native.compile_timeout = std::min(capped.native.compile_timeout, compile_timeout);

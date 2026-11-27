@@ -8,6 +8,7 @@
 #include "support/strict_sums.hpp"
 #include "support/cuda_contexts.hpp"
 #include "backends/cuda/runtime_test.hpp"
+#include "backends/cuda/runtime_internal.hpp"
 #include "compiler/kernel_internal.hpp"
 #include <algorithm>
 #include <bit>
@@ -1926,6 +1927,12 @@ static void tiled_metadata() {
 // 12.8 on a Ryzen 7 7800X3D, and came back in 1.5 s with a 200 ms one.
 static void compile_timeout() {
   const auto generated=generate(tensor({3},{1,2,3})+tensor(2.0f),{genType::CUDA});
+  if(!cuda_detail::nvrtc_stops_compiles()) {
+    CudaJitOptions options; options.compile_timeout=std::chrono::seconds(60);
+    rejects<std::invalid_argument>([&]{CudaJitKernel::compile(generated,options);},
+                                   "a compile_timeout NVRTC cannot keep");
+    return;
+  }
   std::string slow="extern \"C\" __global__ void intellect_slow(float *out, const float *in) {\n  float a = in[threadIdx.x];\n";
   for(int i=0;i<2000;++i)
     slow+="  a = a * "+std::to_string(1.0001+i*1e-7)+"f + in[(threadIdx.x + "+std::to_string(i)+") & 255] * sinf(a);\n";

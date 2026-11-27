@@ -14,6 +14,9 @@
 #endif
 
 namespace cuda_detail {
+// Whether NVRTC can stop a compile, so CudaJitOptions::compile_timeout works:
+// nvrtcSetFlowCallback, in NVRTC 12.8 and later.
+bool nvrtc_stops_compiles() noexcept;
 // While one lives on a thread, CudaJitKernel::run_into fills its device output
 // with pattern before each launch, so a check can tell which elements a kernel
 // left unwritten even when its inputs live on the host.
