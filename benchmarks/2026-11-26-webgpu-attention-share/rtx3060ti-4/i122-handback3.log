@@ -1,0 +1,28 @@
+/home/user1/i122-out/head/src/compiler/linearize.cpp: In member function ‘void Linearizer::emit_scatter_stage(const StagePlan&, const IOpPtr&)’:
+/home/user1/i122-out/head/src/compiler/linearize.cpp:1241:76: warning: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1241 |       apply(valid, lower(add(first, times(add(own, times(slice_index, rows / groups)), apart))),
+      |                                                                       ~~~~~^~~~~~~~
+/home/user1/i122-out/head/src/compiler/linearize.cpp:1173:14: note: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ was declared here
+ 1173 |   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
+      |              ^~~~
+Fri Nov 27 12:53:12 AM UTC 2026
+ 16:53:13 up 16 days, 17:55,  3 users,  load average: 1.56, 1.99, 2.51
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 253 MiB, 56 %
+Fri Nov 27 12:53:51 AM UTC 2026
+ 16:53:51 up 16 days, 17:55,  3 users,  load average: 1.45, 1.91, 2.46
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 253 MiB, 36 %
+==> /home/user1/i122-out/llm-head-1.txt <==
+result llm.gpt2-124m-decode tok/s 26.75 higher
+result llm.smollm2-360m-decode tok/s 65.7027 higher
+
+==> /home/user1/i122-out/llm-head-2.txt <==
+result llm.gpt2-124m-decode tok/s 28.3077 higher
+result llm.smollm2-360m-decode tok/s 65.063 higher
+
+==> /home/user1/i122-out/llm-main-1.txt <==
+result llm.gpt2-124m-decode tok/s 26.5378 higher
+result llm.smollm2-360m-decode tok/s 51.7268 higher
+
+==> /home/user1/i122-out/llm-main-2.txt <==
+result llm.gpt2-124m-decode tok/s 28.7253 higher
+result llm.smollm2-360m-decode tok/s 67.0671 higher

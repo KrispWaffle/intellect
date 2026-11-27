@@ -1,0 +1,52 @@
+/home/user1/i122-out/main/src/compiler/linearize.cpp: In member function ‘void Linearizer::emit_scatter_stage(const StagePlan&, const IOpPtr&)’:
+/home/user1/i122-out/main/src/compiler/linearize.cpp:1241:76: warning: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1241 |       apply(valid, lower(add(first, times(add(own, times(slice_index, rows / groups)), apart))),
+      |                                                                       ~~~~~^~~~~~~~
+/home/user1/i122-out/main/src/compiler/linearize.cpp:1173:14: note: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ was declared here
+ 1173 |   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
+      |              ^~~~
+/home/user1/i122-out/head/src/compiler/linearize.cpp: In member function ‘void Linearizer::emit_scatter_stage(const StagePlan&, const IOpPtr&)’:
+/home/user1/i122-out/head/src/compiler/linearize.cpp:1241:76: warning: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ may be used uninitialized [-Wmaybe-uninitialized]
+ 1241 |       apply(valid, lower(add(first, times(add(own, times(slice_index, rows / groups)), apart))),
+      |                                                                       ~~~~~^~~~~~~~
+/home/user1/i122-out/head/src/compiler/linearize.cpp:1173:14: note: ‘*(const CudaWalkColumns*)((char*)&walk + offsetof(const std::optional<CudaWalkColumns>,std::optional<CudaWalkColumns>::<unnamed>.std::_Optional_base<CudaWalkColumns, true, true>::<unnamed>)).CudaWalkColumns::groups’ was declared here
+ 1173 |   const auto walk = plan.schedule.kind == ScheduleKind::CudaWalk
+      |              ^~~~
+Fri Nov 27 01:13:36 AM UTC 2026
+ 17:13:36 up 16 days, 18:15,  3 users,  load average: 1.42, 2.88, 3.12
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 253 MiB, 30 %
+Fri Nov 27 01:14:15 AM UTC 2026
+ 17:14:15 up 16 days, 18:16,  3 users,  load average: 1.35, 2.68, 3.04
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 253 MiB, 77 %
+Fri Nov 27 01:14:51 AM UTC 2026
+ 17:14:51 up 16 days, 18:16,  3 users,  load average: 1.20, 2.49, 2.97
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 253 MiB, 0 %
+Fri Nov 27 01:15:46 AM UTC 2026
+ 17:15:46 up 16 days, 18:17,  3 users,  load average: 1.07, 2.24, 2.85
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 253 MiB, 8 %
+pass 1: main head
+pass 2: head main
+pass 3: main head
+==> /home/user1/i122-out/llm/main-1.txt <==
+result llm.gpt2-124m-decode tok/s 26.4764 higher
+result llm.smollm2-360m-decode tok/s 51.6505 higher
+
+==> /home/user1/i122-out/llm/main-2.txt <==
+result llm.gpt2-124m-decode tok/s 26.6609 higher
+result llm.smollm2-360m-decode tok/s 52.4733 higher
+
+==> /home/user1/i122-out/llm/main-3.txt <==
+result llm.gpt2-124m-decode tok/s 26.4466 higher
+result llm.smollm2-360m-decode tok/s 51.6327 higher
+
+==> /home/user1/i122-out/llm/head-1.txt <==
+result llm.gpt2-124m-decode tok/s 26.7314 higher
+result llm.smollm2-360m-decode tok/s 51.5056 higher
+
+==> /home/user1/i122-out/llm/head-2.txt <==
+result llm.gpt2-124m-decode tok/s 26.4879 higher
+result llm.smollm2-360m-decode tok/s 51.3566 higher
+
+==> /home/user1/i122-out/llm/head-3.txt <==
+result llm.gpt2-124m-decode tok/s 26.9376 higher
+result llm.smollm2-360m-decode tok/s 51.3657 higher

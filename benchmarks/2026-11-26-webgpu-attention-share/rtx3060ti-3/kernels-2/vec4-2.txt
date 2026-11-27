@@ -1,0 +1,15 @@
+gpt2-256 1 stages 0.968 ms
+clip-77 1 stages 0.721 ms
+smollm2-360m-512 1 stages 1.624 ms
+smollm2-360m-decode 1 stages 0.754 ms
+smollm2-1b7-decode 1 stages 0.897 ms
+decode-4096 1 stages 1.316 ms
+queries-1-1024 1 stages 0.920 ms
+queries-1-2048 1 stages 0.953 ms
+queries-3 1 stages 0.916 ms
+queries-3-2048 1 stages 0.960 ms
+queries-4 1 stages 0.923 ms
+queries-4-512 1 stages 0.752 ms
+queries-6-512 1 stages 0.709 ms
+queries-8 1 stages 0.942 ms
+queries-16 1 stages 1.264 ms
