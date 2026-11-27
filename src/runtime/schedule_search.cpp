@@ -424,9 +424,14 @@ Selection beam_search(const KernelPlan &requested, Backend backend, int beam,
         batch.push_back(plan);
     for (auto &plan : moved)
       batch.push_back(std::move(plan));
-    const auto times = expired() ? std::vector<std::optional<double>>{} : measure(batch);
-    if (times.empty())
+    if (expired())
       return false;
+    const auto times = measure(batch);
+    if (times.empty()) {
+      if (observe)
+        observe(round_now, stage_now, batch, times, {});
+      return false;
+    }
     if (times.size() != batch.size() || !times[0])
       throw std::logic_error("schedule search: the requested plan was not measured");
     std::vector<size_t> ranked;
@@ -704,13 +709,16 @@ Bench::Bench(GeneratedKernel requested, CompileOptions options, std::function<bo
 }
 Bench::~Bench() = default;
 size_t Bench::measured() const { return impl->measured; }
-const Bench::Trial &Bench::trial(const KernelPlan &plan) const {
+const Bench::Trial *Bench::find(const KernelPlan &plan) const {
   const auto key = encode(plan);
   const auto found = std::find_if(impl->trials.begin(), impl->trials.end(),
                                   [&](const Trial &trial) { return trial.key == key; });
-  if (found == impl->trials.end())
-    throw std::logic_error("schedule search: the plan is not in the last batch timed");
-  return *found;
+  return found == impl->trials.end() ? nullptr : &*found;
+}
+const Bench::Trial &Bench::trial(const KernelPlan &plan) const {
+  if (const Trial *found = find(plan))
+    return *found;
+  throw std::logic_error("schedule search: the plan is not in the last batch timed");
 }
 size_t Bench::rejected() const { return impl->rejected; }
 
@@ -892,14 +900,21 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
           const std::vector<std::optional<double>> &times, const std::vector<size_t> &kept) {
         if (!traced)
           return;
+        const bool interrupted = times.empty();
         std::vector<viz::SearchPlan> rows;
         for (size_t i = 0; i < plans.size(); ++i) {
+          if (interrupted && !bench.find(plans[i]))
+            continue;
           viz::SearchPlan row = traced_plan(bench, plans[i]);
-          row.ms = times[i];
-          row.kept = std::find(kept.begin(), kept.end(), i) != kept.end();
+          if (!interrupted) {
+            row.ms = times[i];
+            row.kept = std::find(kept.begin(), kept.end(), i) != kept.end();
+          }
           rows.push_back(std::move(row));
         }
-        viz::search_batch(traced, round, stage, std::move(rows));
+        if (!rows.empty())
+          viz::search_batch(traced, round, stage, std::move(rows),
+                            interrupted ? viz::Batch::Interrupted : viz::Batch::Moves);
       });
   // The fastest plan of a batch is the fastest of several noisy times, so it
   // is timed again against the requested plan alone before it is selected.
@@ -914,7 +929,7 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
         rows[0].ms = confirmed->requested_ms;
         rows[1].ms = confirmed->selected_ms;
         rows[confirmed->faster ? 1 : 0].kept = true;
-        viz::search_batch(traced, selection.rounds, 0, std::move(rows), true);
+        viz::search_batch(traced, selection.rounds, 0, std::move(rows), viz::Batch::Confirms);
       }
       selection.requested_ms = confirmed->requested_ms;
       selection.selected_ms = confirmed->selected_ms;

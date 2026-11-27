@@ -547,8 +547,12 @@ properties.
   compiler it checks a schedule search's trace against what `search_schedule`
   returned: each source line and each plan's source listed once, the requested
   plan's source equal to the kernel's source step and the selected plan's to
-  the returned kernel's, and, in a search whose trial compiles may take 1 ms,
-  every moved plan rejected with a reason that says it timed out. `viz.layout`
+  the returned kernel's, in a search whose trial compiles may take 1 ms,
+  every moved plan rejected with a reason that says it timed out, and in a
+  search whose budget ends its first batch while it times it, that batch
+  listed with each plan it compiled and none timed. A child the program starts
+  holds neither viz's port, a connection it accepted, nor its upload's
+  connection to a relay. `viz.layout`
   runs the viewer's layout code under Node.js when it is installed, then opens
   the Metrics tab of a trace with training and system metrics, opened from a
   file with a long name, in Chromium
@@ -564,7 +568,8 @@ properties.
   too many to line up.
   `viz.stages` checks stage entries and their merging, with a rejection case
   per rule, that merged stages in the trace `viz` writes have the same
-  code, and that closing and reopening a kernel list entry keeps the selection. `example.viz` writes the viewer page.
+  code, that closing and reopening a kernel list entry keeps the selection,
+  and that a schedule search's batch the budget ended selects no plan. `example.viz` writes the viewer page.
   `viz.relay` starts `intellect relay` in a directory of its own, uploads a
   `VIZ=1` trace to it and opens it by code. A live run's later chunks carry
   only the source lines and plan sources it has not sent, and a clear or a

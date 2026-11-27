@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"
+#include "runtime/schedule_search_internal.hpp"
 #include "viz/server.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
@@ -370,6 +371,31 @@ int main(int argc, char **argv) {
       check(searched.measured == 1 && searched.rejected > 0, "a search whose trial compiles all time out rejects every moved plan");
       std::ofstream(out / "timeouts.txt") << searched.rejected << '\n';
       viz::save(out / "timeouts.json");
+      viz::clear();
+
+      const GeneratedKernel asked = generate(matmul(left, right), baseline);
+      const auto moved = [&](const KernelPlan &plan) {
+        for (size_t i = 0; i < plan.stages.size(); ++i)
+          if (schedule_text(plan.stages[i].schedule) != schedule_text(asked.plan.stages[i].schedule))
+            return true;
+        return false;
+      };
+      search.budget = std::chrono::seconds(5);
+      search.compile_timeout = ScheduleSearchOptions{}.compile_timeout;
+      bool slept = false;
+      schedule_search_detail::test_time = [&](const KernelPlan &plan) {
+        if (!slept && moved(plan)) {
+          slept = true;
+          std::this_thread::sleep_for(*search.budget);
+        }
+        return 1.0;
+      };
+      const ScheduleSearch ended = search_schedule(asked, options, search);
+      schedule_search_detail::test_time = nullptr;
+      check(slept && !ended.complete && ended.rounds == 0 && ended.measured + ended.rejected > 1,
+            "a search whose budget ends its first batch has compiled its plans and timed none");
+      std::ofstream(out / "interrupted.txt") << ended.measured << ' ' << ended.rejected << '\n';
+      viz::save(out / "interrupted.json");
       viz::clear();
     }
     {

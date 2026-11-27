@@ -38,6 +38,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <shellapi.h>
+#include <objbase.h>
 using socket_t = SOCKET;
 static void close_socket(socket_t s) { closesocket(s); }
 static bool valid(socket_t s) { return s != INVALID_SOCKET; }
@@ -73,11 +74,13 @@ static bool wait_writable(socket_t s, int milliseconds) {
 using socket_t = int;
 static void close_socket(socket_t s) { close(s); }
 static bool valid(socket_t s) { return s >= 0; }
+#ifndef SOCK_CLOEXEC
 static socket_t uninherited(socket_t s) {
   if (valid(s))
     fcntl(s, F_SETFD, FD_CLOEXEC);
   return s;
 }
+#endif
 static void set_blocking(socket_t s, bool blocking) {
   int flags = fcntl(s, F_GETFL, 0);
   fcntl(s, F_SETFL, blocking ? flags & ~O_NONBLOCK : flags | O_NONBLOCK);
@@ -88,6 +91,25 @@ static bool wait_writable(socket_t s, int milliseconds) {
   return poll(&writable, 1, milliseconds) == 1;
 }
 #endif
+
+// No child may get viz's sockets, and another thread may start one at any
+// time. Linux and the BSDs create them close-on-exec. macOS has no flag for
+// it and Windows none for accept, so there it is set straight after, and a
+// child started in between still gets the socket.
+static socket_t open_socket(int family, int type, int protocol) {
+#ifdef SOCK_CLOEXEC
+  return ::socket(family, type | SOCK_CLOEXEC, protocol);
+#else
+  return uninherited(::socket(family, type, protocol));
+#endif
+}
+static socket_t accept_socket(socket_t server, sockaddr *address, socklen_t *size) {
+#ifdef SOCK_CLOEXEC
+  return accept4(server, address, size, SOCK_CLOEXEC);
+#else
+  return uninherited(accept(server, address, size));
+#endif
+}
 
 namespace viz {
 
@@ -272,7 +294,7 @@ int listen_on(socket_t server, const std::string &host, int port, int tries) {
 
 struct Listener {
   socket_t socket;
-  Listener() : socket(uninherited(::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP))) {
+  Listener() : socket(open_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) {
     if (!valid(socket))
       throw std::runtime_error("viz: cannot create a socket");
   }
@@ -1756,7 +1778,7 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
   socket_t connected{};
   bool ok = false;
   for (addrinfo *a = list; a && !ok; a = a->ai_next) {
-    socket_t s = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    socket_t s = open_socket(a->ai_family, a->ai_socktype, a->ai_protocol);
     if (!valid(s))
       continue;
     no_sigpipe(s);
@@ -1790,7 +1812,15 @@ void open_url(const std::string &url) {
   const std::string hint = "viz: could not open a browser; visit " + url + "\n";
 #ifdef _WIN32
   const std::wstring target = process::widen(url);
-  if (reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, nullptr, target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+  // ShellExecute may run the handler of the URL's scheme through COM, so
+  // Microsoft asks callers to initialize COM first. A thread that already
+  // did, in another apartment, fails the call and keeps its own.
+  const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+  const bool opened =
+      reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, nullptr, target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+  if (SUCCEEDED(com))
+    CoUninitialize();
+  if (!opened)
     std::cerr << hint;
 #else
 #ifdef __APPLE__
@@ -1828,7 +1858,7 @@ fs::path private_temp_directory(std::string_view prefix) {
   if (open_browser)
     open_url(url);
   for (;;) {
-    socket_t client = uninherited(accept(server.socket, nullptr, nullptr));
+    socket_t client = accept_socket(server.socket, nullptr, nullptr);
     if (!valid(client))
       continue;
     no_sigpipe(client);
@@ -1896,7 +1926,7 @@ void serve_relay(const RelayOptions &options) {
   for (;;) {
     sockaddr_storage address{};
     socklen_t size = sizeof address;
-    socket_t client = uninherited(accept(server.socket, reinterpret_cast<sockaddr *>(&address), &size));
+    socket_t client = accept_socket(server.socket, reinterpret_cast<sockaddr *>(&address), &size);
     if (!valid(client))
       continue;
     no_sigpipe(client);
