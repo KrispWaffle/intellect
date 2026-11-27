@@ -428,6 +428,11 @@ at 0 and at NaN, as in PyTorch.
   the exact result and gets no gradient.
 - `rms_norm` is `x / sqrt(mean(x^2) + eps) * weight`, with `eps` nullopt meaning
   float32's epsilon, `2^-23`. A zero row stays zero.
+- Each element is divided by its row's root. Multiplying by one reciprocal per
+  row instead, as PyTorch's kernels do, made SmolLM2 decoding at most 1%
+  faster on an RTX 5070 and no step faster on an RTX 3060 Ti, so the norms
+  keep the division
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 - NaN and infinities follow PyTorch's formulas. A `layer_norm` row holding
   either is NaN, and so is an `rms_norm` row holding NaN. An `rms_norm` row
   holding an infinity is NaN there and signed zero elsewhere.

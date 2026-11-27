@@ -123,36 +123,45 @@ compiler rule, though: for a subnormal `b`, `1 / b` overflows to infinity,
 so `a * (1 / b)` is infinite where `a / b` is finite. A reciprocal is only safe
 where the divisor's range is known.
 
-**The norms take one reciprocal per row (adopted).** A norm's divisor is
+**One reciprocal per norm row is not adopted either.** A norm's divisor is
 `sqrt(var + eps)`: a positive one lies between the square roots of the
 smallest positive float and `FLT_MAX`, so its reciprocal is always a normal
-float, and PyTorch's own norms multiply by one. `normrecip` makes
-`nn::layer_norm` and `nn::rms_norm` compute `1 / sqrt(...)` once per row and
-multiply; the plans change, so `classes_table.py` compares stage classes and
-totals (`stages-normrecip/`, `suite-normrecip/`). On the RTX 5070:
+float, and PyTorch's own norms multiply by one. So this is the safe form:
+`normrecip` makes `nn::layer_norm` and `nn::rms_norm` compute `1 / sqrt(...)`
+once per row and multiply. The plans change, so `classes_table.py` compares
+stage classes and totals; launches stay the same (420 in the transformer
+example's step, 1,024 in the suite's decoding), with per-element divisions
+turned into per-row ones and multiplies.
 
-| Program | All stages | Classes that move by 3% or more |
-|---|---:|---|
-| suite LLM decoding | 0.989 to 0.990 | `mul_1x960` 0.850 to 0.854; `add_1x960` 1.023 in one pass |
-| suite training | 0.988 to 0.993 | `add_32` 0.960 to 0.964, `reduce_sum_32` 0.953 to 0.968, `sub_32` 0.960 to 0.971 |
-| transformer example | 0.987 to 0.988 | `reduce_sum_32` 0.910 to 0.912, `sub_32` 0.938 to 0.939, `reduce_sum_16x1` 1.022 to 1.032 |
+| | RTX 5070 | RTX 3060 Ti |
+|---|---|---|
+| all stages, suite LLM decoding | 0.989 to 0.990 | 0.992 to 0.998 |
+| `mul_1x960`, SmolLM2's RMS norm | 0.850 to 0.854 | 0.932 to 0.934 |
+| all stages, suite training | 0.988 to 0.993 | 0.996 to 1.002 |
+| all stages, transformer example | 0.987 to 0.988 | 0.997 to 1.002 |
+| SmolLM2-360M decoding, as users run the suite | 1.010 and 1.009 | 1.007 and 1.005 |
+| GPT-2 decoding | 0.998 and 0.999 | 0.996 and 0.989 |
+| transformer training step | 0.982 to 1.024, by run order (8 passes) | 1.013 and 1.009 slower |
+| mnist training step | 0.950 to 1.035 | 1.009 and 1.028 slower |
 
-Launches stay the same (420 in the transformer example's step, 1,024 in the
-suite's decoding): per-element divisions become per-row ones and multiplies.
-As users run the suite, SmolLM2 decoding is 1.0% and 0.9% faster and GPT-2
-decoding 0.2% and 0.1% slower; the transformer training step reads 1.3% and
-0.6% slower while its stage time falls 1.2%. Six more passes of the suite's
-training program alone (`suite-normrecip-training/`) put it down to run
-order: `normrecip` reads 0.982, 0.983 and 0.996 of main where it runs second in
-its pass and 1.023, 1.016 and 1.024 where it runs first.
+(`stages-normrecip/`, `suite-normrecip/`, `suite-normrecip-training/`, and
+`*-3060ti/` from user1pc at `bcd9c48e`.) On the RTX 5070 the six extra passes
+of the training program alone show its step's change is run order:
+`normrecip` reads 0.982, 0.983 and 0.996 of main where it runs second in its
+pass and 1.023, 1.016 and 1.024 where it runs first. The change reaches every
+backend. On this machine's CPU (`suite-normrecip-cpu/`) SmolLM2 decoding reads
+0.997 of main, GPT-2 1.004 to 1.006 and the training steps 0.992 to 1.04; on
+WebGPU (`suite-normrecip-webgpu/`) decoding swings from 0.92 to 1.04 with the
+run order, inside the 186 to 201 tok/s SmolLM2's result has spread over main's
+recorded runs here. On the i7-12700 (`suite-normrecip-cpu-12700/`) the passes
+answer nothing: main's own mnist step read 0.41 ms in one pass and 0.82 ms in
+the other (#192).
 
-The change reaches every backend. As users run the suite on this machine's
-CPU (`suite-normrecip-cpu/`), SmolLM2 decoding reads 0.997 of main, GPT-2
-1.004 to 1.006 and the training steps 0.992 to 1.04, the mnist step's usual
-spread. On WebGPU (`suite-normrecip-webgpu/`) the decoding results swing from
-0.92 to 1.04 with the run order, inside the 186 to 201 tok/s that SmolLM2's
-result has spread over main's recorded runs here; the training steps read
-1.002 to 1.014. RTX3060TI_NORMRECIP
+The RMS norm stage meets the bar on both GPUs (0.85 and 0.93), but the bar
+was a condition, not a reason: the RTX 3060 Ti gains nothing on a whole step
+and its training steps read 1% to 3% slower, and the RTX 5070 gains 1% of
+SmolLM2 decoding and nothing for GPT-2. That does not pay for changing how
+every backend's norms round.
 
 The trailing syntax errors in `stages/pass2.log` come from editing
 `stages_run.sh` while that pass ran; they were printed after its last program
