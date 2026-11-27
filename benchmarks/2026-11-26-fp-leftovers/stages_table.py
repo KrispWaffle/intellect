@@ -2,12 +2,6 @@
 
 Usage: python3 stages_table.py STAGES_DIR AFFECTED_TXT [MIN_SHARE]
 Reads <program>.<variant>.pass<n>.csv (profile with forced stage timing).
-A stage class is a stage's operation and shape, such as mul_1x960: the
-SmolLM2 decode step runs one per norm. For each program, variant and pass it
-prints the time of all stages and its ratio (which also carries the noise of
-the stages the variant leaves alone), the change of the stages the variant
-changes as a share of all, and each changed class taking at least MIN_SHARE (default 1%)
-of all stage time, with its variant / main ratio.
 """
 import collections, csv, pathlib, re, sys
 

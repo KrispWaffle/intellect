@@ -1,9 +1,7 @@
 """The suite's own results under each variant, as users run them.
 
-Usage: python3 suite_table.py SUITE_DIR
-Reads <program>.<variant>.pass<n>.out (stages_run.sh suite). Each cell is the
-variant's result over main's in that pass; above 1 is better for a
-`higher` result (tok/s), below 1 for a `lower` one (ms).
+Usage: python3 suite_table.py SUITE_DIR [VARIANT,VARIANT,...]
+Reads <program>.<variant>.pass<n>.out (stages_run.sh suite).
 """
 import pathlib, re, sys
 

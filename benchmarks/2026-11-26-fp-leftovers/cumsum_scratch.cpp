@@ -1,9 +1,4 @@
-// How much memory a cumsum's scan steps hold, per runtime. A generated kernel
-// declares ceil(log2 n) - 1 input-sized scratch bindings; this prints how many
-// bytes each runtime keeps for them:
-//   - a C kernel (Kernel::compile on the CPU) allocates every binding;
-//   - a CUDA kernel shares slots whose lifetimes do not overlap (reuse_scratch);
-//   - a Program (jit() functions, training steps) recycles dead values.
+// How much memory a cumsum's scan steps hold, per runtime.
 // Usage: intellect benchmarks/2026-11-26-fp-leftovers/cumsum_scratch.cpp [--cuda]
 #include "intellect.hpp"
 #include "compiler/program_plan.hpp"

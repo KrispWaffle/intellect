@@ -1,6 +1,6 @@
 """Per-stage GPU medians of kernel_analysis's Default path, main against each variant.
 
-Usage: python3 ka_table.py STAGES_DIR
+Usage: python3 ka_table.py STAGES_DIR [VARIANT,VARIANT,...]
 Reads ka_<case>.<variant>.pass<n>.err (kernel_analysis output under profile),
 and the suite's kernels results from suite_kernels.<variant>.pass<n>.err.
 """

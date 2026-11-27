@@ -6,7 +6,8 @@
 # (VARIANTS, by default main fmax constmul recipmul divmul; experiment.patch
 # says what each does; normrecip is the norms' reciprocal in src/frontend/nn.cpp).
 # suite runs only the suite programs, as users run them (no stage timing),
-# and keeps their result lines, on DEVICE (default cuda). The caller holds the
+# and keeps their result lines, on DEVICE (default cuda). ONLY, a list of
+# program names, limits the run to those programs. The caller holds the
 # locks.
 set -u
 failed=0

@@ -9,11 +9,10 @@ index 0ace52c5..e96e38d9 100644
  #include <cstdint>
  #include <sstream>
  #include <stdexcept>
-@@ -602,6 +603,79 @@ static IOpPtr const_fold(const IOpPtr &n) {
+@@ -602,6 +603,78 @@ static IOpPtr const_fold(const IOpPtr &n) {
    return folded;
  }
  
-+// census (temporary, not shipped)
 +#include <cstdio>
 +#include <cstdlib>
 +#include <map>
@@ -89,7 +88,7 @@ index 0ace52c5..e96e38d9 100644
  static const std::vector<OptimizationRule> optimization_rules = {
      {"const_fold", const_fold,
       "ADD, SUB, MUL or DIV of two float CONSTs -> the CONST of their result"},
-@@ -611,6 +685,7 @@ void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
+@@ -611,6 +684,7 @@ void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
      throw std::invalid_argument("cannot optimize a null IOp");
    auto shape = root->shape;
    root = apply_optimizations(root, optimization_rules, observer);
@@ -97,7 +96,7 @@ index 0ace52c5..e96e38d9 100644
    if (root->shape != shape)
      throw std::logic_error("optimizer changed output shape from " +
                             shape_to_str(shape) + " to " +
-@@ -625,6 +700,7 @@ void ComputationGraph::optimize_forest(std::vector<IOpPtr> &roots,
+@@ -625,6 +699,7 @@ void ComputationGraph::optimize_forest(std::vector<IOpPtr> &roots,
                               shape_to_str(roots[i]->shape) + " to " +
                               shape_to_str(optimized[i]->shape));
    roots = std::move(optimized);
