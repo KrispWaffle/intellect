@@ -142,7 +142,8 @@ the copy slower than the old tile in place on 7 shapes, by up to 1.33 at
 M and N of 32 and has been timed only from 32 of its blocks (the plain set
 above). Over the copy, the 32x32 tile lost to the 16x16 tile wherever it had 16
 or fewer blocks, so the 32x32 tile now needs 17 or more
-(`cuda_wide_tile_min_blocks`). No sweep has timed 17 to 31 blocks.
+(`cuda_wide_tile_min_blocks`). No sweep had timed 17 to 31 blocks then; card
+#146 did ("The 32x32 tile from 17 blocks" below).
 
 Rerun on 2026-11-17 on the RTX 3060 Ti (driver 575.57.08, CUDA 12.9), Intel
 Core i7-12700, a Release build with GCC 13.3, with that rule. Two passes,
@@ -293,6 +294,12 @@ How the rules were narrowed, on these passes:
   are read in place, as before, and rule 3 gives them the 32x32 tile.
 - Left views with M larger than 64 and larger than N (mnist-sized
   784xBx128): read in place, where the tile in place is the faster plan.
+- Attention's PV over an in-place head view of `v` (`wideviews`, 4 shapes):
+  the 32x32 tile ran 0.61 to 0.63 of the 16x16 tile's time on the RTX 3060 Ti
+  and 0.74 to 0.84 on the RTX 5070, but rule 3 leaves a right view alone on the
+  16x16 tile, since transposed right views lost. No program reads PV's head
+  view in place (the transformer copies it with its fused producer), and four
+  shapes do not set a rule for right views whose rows are contiguous.
 
 ### The 32x32 tile from 17 blocks
 
