@@ -313,18 +313,23 @@ done
 python3 card146.py --confirm rtx3060ti
 ```
 
+The RTX 5070 ran the same parts (`rtx5070-rules-146-*`, `passes-rules-rtx5070.log`)
+with a release build at 22f7de2e, whose plans are the final ones on all 1,233
+rows; there, `below1` to `below3` and `aligned` pass 1 came from the earlier
+build of rules 1 to 3, as on the RTX 3060 Ti.
+
 `Default` with the rules over main's `Default`, on the shapes each rule changes
 on top of the ones before it:
 
-| Rule | Shapes | RTX 3060 Ti |
-|---|---:|---|
-| 1 | 38 | 0.39 to 0.87, median 0.66 |
-| 2 | 55 | 0.49 to 0.98, median 0.87 |
-| 3 | 32 | 0.58 to 0.90, median 0.71 |
-| 4 | 40 | 0.37 to 0.83, median 0.69 |
-| All | 165 | 0.37 to 0.98, median 0.75 |
+| Rule | Shapes | RTX 3060 Ti | RTX 5070 |
+|---|---:|---|---|
+| 1 | 38 | 0.39 to 0.87, median 0.66 | 0.62 to 0.90, median 0.77 |
+| 2 | 55 | 0.49 to 0.98, median 0.87 | 0.47 to 0.98, median 0.85 |
+| 3 | 32 | 0.58 to 0.90, median 0.71 | 0.72 to 0.92, median 0.79 |
+| 4 | 40 | 0.37 to 0.83, median 0.69 | 0.42 to 0.86, median 0.66 |
+| All | 165 | 0.37 to 0.98, median 0.75 | 0.42 to 0.98, median 0.79 |
 
-Every one of the 165 shapes is faster by more than its spread. Of the example
+Every one of the 165 shapes is faster by more than its spread, on both GPUs. Of the example
 programs (`programs-rules.csv`, `programs.cpp` on that build), only the
 transformer at context 256 and width 64 changes: four of its gradient matmuls,
 256x256x64 and 64x256x256 over stored operands, move from the scalar stage to
