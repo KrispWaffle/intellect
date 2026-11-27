@@ -4,6 +4,7 @@ what a candidate rule would change.
     python3 card146.py rtx3060ti        # reads rtx3060ti-146-*-pass{1,2}-*.csv
     python3 card146.py rtx3060ti below1 below2 below3   # only those parts
     python3 card146.py --check-plans plans.csv rules    # a --plans dump against a rule
+    python3 card146.py --confirm rtx3060ti              # Default with the rules against main's
 
 A shape's time for a variant is the mean of its two passes, and its spread
 is the larger relative difference between the passes of the two variants
@@ -33,7 +34,7 @@ VIEWS = ("copy_scalar", "copy16", "copy32", "copy64", "inplace16", "inplace32", 
 PARTS = ("below1", "below2", "below3", "beyond", "wide1", "wide2", "wideviews", "aligned")
 
 
-def load(gpu, parts=PARTS):
+def load(gpu, parts=PARTS, built="main"):
     """{(kind, view, b, m, k, n): {variant: [pass1, pass2]}} and reasons."""
     rows = defaultdict(lambda: defaultdict(list))
     reasons = {}
@@ -64,13 +65,11 @@ def load(gpu, parts=PARTS):
                         for v in (PLAIN if kind == "plain" else VIEWS):
                             rows[key][v].append(float(r[v + "_ms"]))
                         reasons[key] = r["default_reason"]
-                        if kind == "views" and BUILT_RECIPE == "main" and \
-                                view_variant(r["default_schedule"]) != plan(key):
-                            sys.exit(f"{path}: plan picks {plan(key)} for {key}, "
+                        if kind == "views" and view_variant(r["default_schedule"]) != plan(key, built_rule(built)):
+                            sys.exit(f"{path}: {built} picks {plan(key, built_rule(built))} for {key}, "
                                      f"the sweep's Default {r['default_schedule']}")
-                        if kind == "plain" and BUILT_RECIPE == "main" and \
-                                schedule_variant(r["default_schedule"]) != main_plain(b, *key[3:]):
-                            sys.exit(f"{path}: main_plain picks {main_plain(b, *key[3:])} for {key}, "
+                        if kind == "plain" and schedule_variant(r["default_schedule"]) != plan(key, built_rule(built)):
+                            sys.exit(f"{path}: {built} picks {plan(key, built_rule(built))} for {key}, "
                                      f"the sweep's Default {r['default_schedule']}")
     missing = seen["pass1"] ^ seen["pass2"]
     if missing:
@@ -78,9 +77,9 @@ def load(gpu, parts=PARTS):
     return rows, reasons
 
 
-# The recipe of the build that ran the sweep: main's, so plain rows' Default
-# schedule must be main_plain's variant.
-BUILT_RECIPE = "main"
+def built_rule(name):
+    """The rule plan() takes for a build: main's recipe, or a RULES entry."""
+    return {} if name == "main" else RULES[name]
 
 
 def schedule_variant(text):
@@ -307,6 +306,32 @@ def report_rows(rows, reasons):
               f"{best} {best_ms:.5f} | {mean(t[base]) / best_ms:.2f} | {reasons[key]}")
 
 
+def confirm(gpu):
+    """Default with the rules (the <gpu>-rules-146-* passes, built at the top
+    of the stack) against main's Default (the <gpu>-146-* passes), on the
+    shapes the rules change. A view row times Default itself; a plain row
+    times every tile, so its Default is the variant its schedule names."""
+    parts = ("below1", "below2", "below3", "beyond", "wideviews", "aligned")
+    old, _ = load(gpu, parts)
+    new, _ = load(gpu + "-rules", parts, "rules")
+    if set(old) != set(new):
+        sys.exit(f"the main and rules passes time different shapes: {len(set(old) ^ set(new))}")
+    changed = []
+    for key in old:
+        before, after = plan(key), plan(key, RULES["rules"])
+        if before == after:
+            continue
+        a = new[key]["default" if key[0] == "views" else after]
+        b = old[key]["default" if key[0] == "views" else before]
+        changed.append((mean(a) / mean(b), max(spread(a), spread(b)), key))
+    ratios = sorted(r for r, _, _ in changed)
+    print(f"{gpu}: Default with the rules / main's Default on the {len(changed)} shapes they change: "
+          f"{ratios[0]:.2f} to {ratios[-1]:.2f}, median {statistics.median(ratios):.2f}")
+    for ratio, noise, key in sorted(changed, reverse=True):
+        if ratio > 1 - noise:
+            print(f"  not a win: {key} {ratio:.3f} (spread {noise:.3f})")
+
+
 def check_plans(path, rule_name):
     """Every row of a --plans dump must be the variant plan() gives it under
     RULES[rule_name] ("main" for main's recipe): the mirror is the recipe."""
@@ -324,6 +349,9 @@ def check_plans(path, rule_name):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--confirm":
+        confirm(sys.argv[2])
+        sys.exit(0)
     if sys.argv[1] == "--check-plans":
         check_plans(sys.argv[2], sys.argv[3])
         sys.exit(0)
