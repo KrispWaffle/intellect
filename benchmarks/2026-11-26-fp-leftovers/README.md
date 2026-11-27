@@ -117,8 +117,8 @@ returns the NaN's index 1 today.
 
 **Constant reciprocals are not adopted.** `constmul` changes one class in
 these programs, SmolLM2's `mul_1x960`, which runs at 0.976 to 0.989 on the
-RTX 5070 and 0.990 to 1.006 on the RTX 3060 Ti (single stages of it vary by up
-to 8%); its contribution is under 0.2%, and the suite's `attention-1024x8`,
+RTX 5070 and 0.990 to 1.006 on the RTX 3060 Ti (single stages of it, a few
+microseconds each, read from 0.762 to 1.221); its contribution is under 0.2%, and the suite's `attention-1024x8`,
 which divides by `sqrt(128)`, reads 0.993 to 1.003.
 
 **A reciprocal per division gains on stages and about 1% of a decode step.**
@@ -130,15 +130,20 @@ which divides by `sqrt(128)`, reads 0.993 to 1.003.
 | `div_5x3x512`, decode softmax (3.3% / 3.8%) | 0.994 to 0.996 | 0.983 to 0.991 | 0.951 to 0.957 | 0.939 to 0.946 |
 | `reduce_sum_2x16x1`, softmax backward sum (about 1.1%) | 0.784 to 0.903 | 0.457 to 0.537 | 0.523 to 0.553 | 0.518 to 0.528 |
 | `div_16x32` and `div_16x1`, scalar divisions in training (1.2% to 1.5%) | 0.933 to 1.025 | 0.965 to 1.008 | 1.006 to 1.068 | 0.961 to 1.036 |
-| changed stages' contribution, suite LLM decoding | -1.42% to -1.46% | -2.27% to -2.37% | -0.59% to -0.61% | -1.00% to -1.06% |
+| changed stages' contribution, suite `llm` program's stages (note below) | -1.42% to -1.46% | -2.27% to -2.37% | -0.59% to -0.61% | -1.00% to -1.06% |
 | changed stages' contribution, transformer example | -0.30% to -0.32% | -0.75% to -0.87% | -0.43% to -0.94% | -1.15% to -1.47% |
 | SmolLM2 decoding as users run it | 1.011 | 1.013 | 1.008 to 1.016 | 1.013 to 1.020 |
 | GPT-2 decoding as users run it | 0.998 to 1.001 | 1.000 to 1.002 | 0.995 to 1.003 | 0.996 to 1.001 |
 
-`divmul` also multiplies by constants' reciprocals, so its numbers are those
+The suite `llm` program's stage rows are SmolLM2's: the 678 stages of its
+timed decode call and 111 of its correctness checks. GPT-2 runs as one
+`Kernel` there, which has no stage rows, so its change shows only as users
+run it. `divmul` also multiplies by constants' reciprocals, so its numbers are those
 of both changes together. The SmolLM2 results have a noise band of about 0.3%
-on anja; the training steps, within 3% to 5% on either machine, cannot tell
-the variants apart. `recipmul` is not safe as a compiler rule: below `2^-128`
+on anja. The training steps cannot tell the variants apart: across all four
+variants the mnist step reads 0.969 to 1.057 of main on the RTX 5070 and 0.883
+to 1.165 on the RTX 3060 Ti, and the transformer step 0.972 to 1.004 and
+0.992 to 1.018. `recipmul` is not safe as a compiler rule: below `2^-128`
 the reciprocal of a subnormal overflows, so with `a = b = 2^-149`, `a / b` is
 1 but `a * (1 / b)` is infinite. A reciprocal is only safe where the
 divisor's range is known.
@@ -155,7 +160,7 @@ per-element divisions turned into per-row ones and multiplies.
 
 | | RTX 5070 | RTX 3060 Ti |
 |---|---|---|
-| all stages, suite LLM decoding | 0.989 to 0.990 | 0.992 to 0.998 |
+| all stages, suite `llm` program (SmolLM2) | 0.989 to 0.990 | 0.992 to 0.998 |
 | `mul_1x960`, SmolLM2's RMS norm | 0.850 to 0.854 | 0.932 to 0.934 |
 | all stages, suite training | 0.988 to 0.993 | 0.996 to 1.002 |
 | all stages, transformer example | 0.987 to 0.988 | 0.997 to 1.002 |
@@ -171,9 +176,9 @@ passes of the training program alone show its step's change is run order:
 pass and 1.023, 1.016 and 1.024 where it runs first. The change reaches every
 backend. On anja's CPU (`suite-normrecip-cpu/`) SmolLM2 decoding reads 0.997
 of main, GPT-2 1.004 to 1.006 and the training steps 0.992 to 1.042; on
-WebGPU (`suite-normrecip-webgpu/`) decoding swings from 0.921 to 1.037 with
-the run order, inside the 186 to 201 tok/s SmolLM2's result has spread over
-main's recorded runs here. On the i7-12700 (`suite-normrecip-cpu-12700/`) the
+WebGPU (`suite-normrecip-webgpu/`) SmolLM2 decoding reads 0.979 and 1.037 and
+GPT-2 1.022 and 0.921, flipping with the run order; SmolLM2's result has
+spread from 186 to 201 tok/s over main's recorded runs here. On the i7-12700 (`suite-normrecip-cpu-12700/`) the
 passes answer nothing: main's own mnist step read 0.41 ms in one pass and
 0.82 ms in the other (#192).
 
@@ -228,17 +233,25 @@ two plans. In the full suite on this branch (`a46d9bdf`, 181 tests, 956 s at
 ## Rerunning
 
 The scripts live only on this branch, and the patches apply to it as well as
-to `e4c7480a`, since the branch changes no source. From the repository root
-of a checkout of it, with `release` and `debug` builds:
+to `e4c7480a`, since the branch changes no source. The census and the stage
+runs need no model files except `census_run.sh`, which reads GPT-2 from
+`~/models/gpt2` and SmolLM2 from `~/models/smollm2-360m` and
+`~/models/smollm2-1.7b` (Hugging Face checkpoints with their tokenizer
+files). WebGPU runs need Dawn: export `INTELLECT_DAWN` as the path of
+`libwebgpu_dawn.so` (`python scripts/fetch_dawn.py --output build/dawn`
+writes one). From the repository root of a checkout of this branch, with
+`release` and `debug` builds configured with CUDA:
 
 ```sh
+set -e
 B=benchmarks/2026-11-26-fp-leftovers
+export INTELLECT_DAWN=$PWD/build/dawn/libwebgpu_dawn.so
 git apply $B/census.patch && cmake --build --preset release
 $B/census_run.sh OUT && python3 $B/census_table.py OUT
 git apply -R $B/census.patch && git apply $B/experiment.patch && cmake --build --preset release
 $B/stages_run.sh emit EMIT && python3 $B/affected.py EMIT > affected.txt
-for p in 1 2; do $B/timed_pass.sh stages $p; done           # stage-timed, all variants
-for p in 1 2; do $B/timed_pass.sh suite $p suite; done      # as users run the suite
+for p in 1 2; do $B/timed_pass.sh stages $p; done            # stage-timed, all variants
+for p in 1 2; do $B/timed_pass.sh suite $p suite; done       # as users run the suite
 python3 $B/stages_table.py stages affected.txt 0.005; python3 $B/ka_table.py stages
 python3 $B/suite_table.py suite
 export VARIANTS="main normrecip"
@@ -247,11 +260,13 @@ for p in 1 2; do ONLY="suite_training suite_llm" $B/timed_pass.sh suite-normreci
 for p in 1 2 3 4 5 6; do ONLY=suite_training $B/timed_pass.sh suite-normrecip-training $p suite; done
 for d in cpu webgpu; do for p in 1 2; do ONLY="suite_training suite_llm" DEVICE=$d \
   $B/timed_pass.sh suite-normrecip-$d $p suite; done; done
-python3 $B/classes_table.py stages-normrecip normrecip 0.03; python3 $B/suite_table.py suite-normrecip normrecip
+python3 $B/classes_table.py stages-normrecip normrecip 0.03
+for d in suite-normrecip suite-normrecip-training suite-normrecip-cpu suite-normrecip-webgpu; do
+  python3 $B/suite_table.py $d normrecip; done
 git apply -R $B/experiment.patch && cmake --build --preset release
 build/release/intellect $B/cumsum_scratch.cpp --cuda
-$B/schedule_group.sh schedule-group                          # debug preset
+$B/schedule_group.sh schedule-group                           # debug preset
 ```
 
-Every script exits non-zero when a run in it failed; each `pass*.log` line
-names a run's exit status.
+Every script exits non-zero when a run in it failed, so `set -e` stops the
+block there; each `pass*.log` line names a run's exit status.

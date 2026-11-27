@@ -11,6 +11,7 @@ flock -s /tmp/intellect-quiet.lock ctest --preset debug --parallel 4 \
 status=$?
 echo "ctest exit $status"
 grep -E "Test +#|tests passed|Total Test time" "$out/ctest.log"
+[ $status -eq 0 ] || exit $status
 python3 - "$out" <<'EOF'
 import hashlib, pathlib, sys
 root = pathlib.Path("build/debug")
@@ -31,4 +32,3 @@ text = "\n".join(lines)
 print(text)
 (pathlib.Path(sys.argv[1]) / "kernels.md").write_text(text + "\n")
 EOF
-exit $status
