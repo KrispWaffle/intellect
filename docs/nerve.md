@@ -242,11 +242,14 @@ int main() {
   such as one whose batch stays the same, is then one compute submission and
   nothing else. State a resident program swaps stays in GPU
   memory at any size.
-- A call returns once its launches finish. Every call reads results on the
-  host right after, a step its loss and a function its outputs, so a call
-  that returned once queued would wait in that read instead: an Adam step
-  took 109.6 µs either way on the RTX 3060 Ti
+- A call returns once its launches finish. A step reads its loss and a
+  function its outputs right after, so a call that returned once queued
+  would only wait in that read instead: an Adam step took 109.6 µs either
+  way on the RTX 3060 Ti
   ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
+  A resident function that only updates its state reads nothing, and its
+  call's own wait is what reports a GPU error before the call commits the
+  new state.
 - A GPU error names the stage that faulted, counted across the whole program,
   and the page and access, as [for a kernel](#errors).
 - `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
