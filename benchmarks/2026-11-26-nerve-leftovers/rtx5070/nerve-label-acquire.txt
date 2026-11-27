@@ -1,0 +1,31 @@
+Test project /home/anja/.t3/worktrees/intellect/handback-145/build/debug
+    Start  17: codegen.fuzz.nerve
+1/7 Test  #17: codegen.fuzz.nerve ...............   Passed   72.43 sec
+    Start  46: nn.resident_training.nerve
+2/7 Test  #46: nn.resident_training.nerve .......   Passed    2.46 sec
+    Start 109: nerve.unit
+3/7 Test #109: nerve.unit .......................   Passed   29.74 sec
+    Start 110: nerve.hardware
+4/7 Test #110: nerve.hardware ...................   Passed   54.14 sec
+    Start 111: nerve.storage
+5/7 Test #111: nerve.storage ....................   Passed   57.37 sec
+    Start 112: nerve.placement
+6/7 Test #112: nerve.placement ..................   Passed   10.23 sec
+    Start 153: example.bench_suite.nerve
+7/7 Test #153: example.bench_suite.nerve ........   Passed  125.50 sec
+
+100% tests passed, 0 tests failed out of 7
+
+Label Time Summary:
+cli          = 125.50 sec*proc (1 test)
+codegen      =  72.43 sec*proc (1 test)
+cuda         = 351.87 sec*proc (7 tests)
+examples     = 125.50 sec*proc (1 test)
+fuzz         =  72.43 sec*proc (1 test)
+hardware     = 322.13 sec*proc (6 tests)
+nerve        = 351.87 sec*proc (7 tests)
+nn           =   2.46 sec*proc (1 test)
+residency    =   2.46 sec*proc (1 test)
+unit         =  29.74 sec*proc (1 test)
+
+Total Test time (real) = 351.88 sec
