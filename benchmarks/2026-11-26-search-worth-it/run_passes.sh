@@ -37,9 +37,9 @@
 set -u
 INTELLECT=${INTELLECT:?set INTELLECT to a release intellect}
 INTELLECT=$(cd "$(dirname "$INTELLECT")" && pwd)/$(basename "$INTELLECT")
-cd "$(dirname "$0")"
 WORK=${WORK:-$(mktemp -d)} || exit 1
 mkdir -p "$WORK" && WORK=$(cd "$WORK" && pwd) || exit 1
+cd "$(dirname "$0")"
 OWN_WANTED=0
 cleanup() { [ $OWN_WANTED = 1 ] && rm -f /tmp/intellect-quiet.wanted; }
 trap cleanup EXIT
