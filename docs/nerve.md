@@ -152,7 +152,7 @@ int main() {
   launch, as a synchronous copy does on a CUDA stream. Waiting only for the
   launches that use a buffer would save little: the copy engine runs a
   context's copies once its compute work is done, so a 4-byte download right
-  after queuing 315 µs of launches took 313.7 µs without the wait and 315.0
+  after queuing 315 µs of launches took 314.0 µs without the wait and 315.2
   µs with it on the RTX 3060 Ti ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
   Operations on one context serialize.
 
@@ -244,8 +244,8 @@ int main() {
   memory at any size.
 - A call returns once its launches finish. A step reads its loss and a
   function its outputs right after, so a call that returned once queued
-  would only wait in that read instead: an Adam step took 109.6 µs either
-  way on the RTX 3060 Ti
+  would only wait in that read instead: an Adam step took 109.9 µs that way
+  and 110.2 µs as it is on the RTX 3060 Ti
   ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
   A resident function that only updates its state reads nothing, and its
   call's own wait is what reports a GPU error before the call commits the
