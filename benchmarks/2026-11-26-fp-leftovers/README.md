@@ -14,9 +14,9 @@ what the CUDA items could gain there.
   adopted only if plain `fmaxf`/`fminf` makes a real stage at least 5% faster
   in both passes on both GPUs.
 - **Reciprocal multiply** changes division's rounding. It is adopted only if
-  the cheapest division the hardware has (below) makes a real stage at least
-  5% faster in both passes on both GPUs; a realistic reciprocal scheme can only
-  gain less.
+  a reciprocal scheme makes a real stage at least 5% faster in both passes on
+  both GPUs. `__fdividef`, CUDA's approximate division, is measured beside it
+  for comparison.
 - **Graph rewrites** are added only if they fire on a real graph and remove
   measurable work.
 - A variant that misses a bar on the RTX 5070 misses it, so it needs no run on
@@ -53,10 +53,12 @@ Over 27 programs and 68 optimized graphs:
   `sqrt(128)`, and `spiral` divides 4 scalars. The census does not see the
   constant division inside `mean`, such as SmolLM2's 960-wide RMS norm
   dividing each row's sum by 960 or GPT-2's 768-wide layer norm by 768.
-- **Divisions by a broadcast value are everywhere**: softmax rows divide by
-  their sum and norms by `sqrt(variance + eps)`, in every model.
-- **Min and max reductions** appear in every softmax, `layer_norm` (its shift
-  by the row's maximum) and loss.
+- **Divisions by a broadcast value are common**: in the surveyed language
+  models softmax rows divide by their sum and norms by
+  `sqrt(variance + eps)`. Some programs have none (mnist).
+- **Min and max reductions** appear wherever softmax, `layer_norm` (its shift
+  by the row's maximum) or cross-entropy does; some programs have none
+  (linear regression).
 
 `census.md` has every count.
 
@@ -70,7 +72,7 @@ Over 27 programs and 68 optimized graphs:
 | `fmax` | Every min/max, elementwise and in trees and row groups, is plain `fminf`/`fmaxf`, with no step index |
 | `constmul` | A division by a constant that is not a power of two, `mean`'s included, multiplies by the constant's rounded reciprocal |
 | `recipmul` | Every division by a computed value is `__fmul_rn(a, __frcp_rn(b))`, written where the division was; whether NVRTC moves `__frcp_rn` of a row's value out of the row loop was not checked |
-| `divmul` | `constmul`, and every division by a computed value is `__fdividef(a, b)`, CUDA's approximate division (2 ulp) |
+| `divmul` | `constmul`, and every division by a computed value is `__fdividef(a, b)`, CUDA's approximate division (within 2 ulp for divisors from `2^-126` to `2^126`) |
 | `normrecip` | `nn::layer_norm` and `nn::rms_norm` multiply by `1 / sqrt(...)`, one division per row (`src/frontend/nn.cpp`) |
 
 `stages_run.sh emit` prints every kernel under each variant, and
@@ -83,17 +85,20 @@ users run them, with no stage timing. Each pass runs every variant of a
 program back to back, in an order that rotates between passes, under the
 exclusive quiet lock and the GPU lock (`timed_pass.sh`). Release builds of
 `e4c7480a` with the patch applied: the RTX 5070 on anja (Ryzen 7 7800X3D,
-driver 595, CUDA 12.8, clang 21), and the RTX 3060 Ti on user1pc (i7-12700,
-driver 575, CUDA 12.9, clang 18) at `6f81bf45` (`stages-3060ti/`,
+driver 595, CUDA 12.8; built with GCC 15.2, native JIT clang 21), and the RTX
+3060 Ti on user1pc (i7-12700, driver 575, CUDA 12.9; native JIT clang 18, host
+compiler not recorded) at `6f81bf45` (`stages-3060ti/`,
 `suite-3060ti/`).
 
 `tables/` holds every table the scripts print from this data; the numbers
 below are quoted from them. Ratios are variant / main. Three measures differ:
 
 - a **stage class** is an operation and shape, such as `mul_1x960`, one
-  stage per norm of the SmolLM2 decode step; its ratio sums the class's
-  stages, which averages out the noise of single stages of a few
-  microseconds;
+  stage per norm of the SmolLM2 decode step. In the variant tables its ratio
+  sums the class's stages whose source the variant changes (a class can also
+  hold stages it leaves alone); in the `normrecip` tables, whose plans differ,
+  it sums the whole class. Either way it averages out the noise of single
+  stages of a few microseconds;
 - the **changed stages' contribution** is the change of the stages a variant
   rewrites, as a share of all stage time; the ratio of all stages' totals
   (also in the tables) carries, on top, the drift of the stages a variant
@@ -110,8 +115,8 @@ RTX 3060 Ti `sub_16x32`
 decode softmax `div_5x3x512` at 0.915 to 0.932. `kernel_analysis`'s
 synthetic rows gain more (the 1024-class loss row group 0.875 and 0.879,
 attention's softmax 0.936 to 0.945 and 0.864 to 0.869). But the stages it
-changes are a few percent of a step: in the stage-timed programs their
-contribution is -0.08% to +0.04% on the RTX 5070 and -0.26% to -0.45% on the
+changes are a few percent of a step: their contribution to each stage-timed
+program's recorded stage time is -0.08% to +0.04% on the RTX 5070 and -0.26% to -0.45% on the
 RTX 3060 Ti, and as users run the
 suite SmolLM2 decoding reads 1.003 to 1.004 and 0.999 to 1.003. That does not
 pay for the contract: `fmaxf(NaN, x)` is `x`, so `max`, `relu` and `clamp`
@@ -133,7 +138,7 @@ divide by 768, 0.995 to 1.001 as users run it.
 | Stage class | RTX 5070 `recipmul` | RTX 5070 `divmul` | RTX 3060 Ti `recipmul` | RTX 3060 Ti `divmul` |
 |---|---:|---:|---:|---:|
 | `mul_1x960`, SmolLM2's RMS norm (8.1% / 7.3% of the suite `llm` program's stage time) | 0.851 to 0.856 | 0.846 to 0.849 | 0.939 | 0.905 to 0.907 |
-| `mul_1x2560`, SmolLM2's SiLU (2.8% / 2.3%) | 0.915 to 0.916 | 0.622 to 0.653 | 0.998 to 1.033 | 0.953 to 0.958 |
+| `mul_1x2560`, SmolLM2's SiLU (2.8% to 2.9% / 2.2% to 2.3%) | 0.915 to 0.916 | 0.622 to 0.653 | 0.998 to 1.033 | 0.953 to 0.958 |
 | `div_5x3x512`, decode softmax (3.3% / 3.8%) | 0.994 to 0.996 | 0.983 to 0.991 | 0.951 to 0.957 | 0.939 to 0.946 |
 | `reduce_sum_2x16x1`, softmax backward sum (about 1.1%) | 0.784 to 0.903 | 0.457 to 0.537 | 0.523 to 0.553 | 0.518 to 0.528 |
 | `div_16x32` and `div_16x1`, scalar divisions in training (1.2% to 1.5%) | 0.933 to 1.025 | 0.965 to 1.008 | 1.006 to 1.068 | 0.961 to 1.036 |
@@ -231,7 +236,8 @@ generated kernels (`schedule-group/`):
 Of the 534 differing C kernels (and LLVM's), 184 are the group's forced-block
 and forced-lane variants (`_b4`, `_b8`, `_l4`, `_l8`) and 350 the `Default`
 plans users get (split sums, lanes, fused stages); no other test compiles the
-`Default` plan of every numeric case on C, LLVM or assembly, while the CUDA
+`Default` plan of every numeric case each of C, LLVM and assembly supports
+(assembly has no case that calls the math library), while the CUDA
 and WebGPU tests compile theirs. The rest are byte-identical to the Baseline groups' and check the same bits
 twice. Each backend group compiles its kernels as one file, so this is an
 estimate from their share of the files, not a timed skip: skipping them would
@@ -271,11 +277,11 @@ for p in 1 2; do $B/timed_pass.sh suite $p suite; done       # as users run the 
 python3 $B/stages_table.py stages affected.txt 0.005
 python3 $B/ka_table.py stages
 python3 $B/suite_table.py suite
-export VARIANTS="main normrecip"
-for p in 1 2; do ONLY="transformer suite_training suite_llm" $B/timed_pass.sh stages-normrecip $p; done
-for p in 1 2; do ONLY="suite_training suite_llm" $B/timed_pass.sh suite-normrecip $p suite; done
-for p in 1 2 3 4 5 6; do ONLY=suite_training $B/timed_pass.sh suite-normrecip-training $p suite; done
-for d in cpu webgpu; do for p in 1 2; do ONLY="suite_training suite_llm" DEVICE=$d \
+N="main normrecip"   # each run below names its variants; the default is all five
+for p in 1 2; do VARIANTS=$N ONLY="transformer suite_training suite_llm" $B/timed_pass.sh stages-normrecip $p; done
+for p in 1 2; do VARIANTS=$N ONLY="suite_training suite_llm" $B/timed_pass.sh suite-normrecip $p suite; done
+for p in 1 2 3 4 5 6; do VARIANTS=$N ONLY=suite_training $B/timed_pass.sh suite-normrecip-training $p suite; done
+for d in cpu webgpu; do for p in 1 2; do VARIANTS=$N ONLY="suite_training suite_llm" DEVICE=$d \
   $B/timed_pass.sh suite-normrecip-$d $p suite; done; done
 python3 $B/classes_table.py stages-normrecip normrecip 0.03
 for d in suite-normrecip suite-normrecip-training suite-normrecip-cpu suite-normrecip-webgpu; do

@@ -659,8 +659,8 @@ properties.
   default schedule. A C or LLVM kernel that
   [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against
   a reference that adds in the same order, and the split kernels are counted.
-  They are the only test that compiles every numeric case's `Default` plan on
-  C, LLVM and assembly: 534 of their 1,934 C kernels (184 of them forced-block
+  They are the only test that compiles the `Default` plan of every numeric
+  case each of C, LLVM and assembly supports: 534 of their 1,934 C kernels (184 of them forced-block
   and forced-lane variants), 534 of 1,934 LLVM and 150 of 1,236 assembly
   kernels differ from the Baseline groups' (split sums, lanes, fused stages),
   and the rest are byte-identical to them. On the RTX 5070 machine the four

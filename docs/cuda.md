@@ -1026,7 +1026,7 @@ its host inputs.
   Multiplying by another constant's rounded reciprocal is not done: among the
   timed stages of the examples and the benchmark suite, the one class it
   changes (SmolLM2's 960-wide RMS norm) ran at most 2.4% faster on an RTX 5070
-  or an RTX 3060 Ti, and GPT-2 decoding and the suite's attention no faster
+  or an RTX 3060 Ti, and GPT-2 decoding and the suite's attention under 1%
   ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 - Division by a computed value is `__fdiv_rn`. A multiply by `__frcp_rn` of
   the divisor is not always the quotient: for `a = b = 2^-149` the reciprocal
@@ -1040,9 +1040,9 @@ its host inputs.
   `fmaxf`/`fminf`, which drop a NaN, made single stages of the examples and
   the benchmark suite more than 5% faster on both GPUs, some to under half
   their time, but the stages they change are a few percent of a step: in the
-  stage-timed programs they saved at most 0.08% of a step's stage time on an
-  RTX 5070 and 0.45% on an RTX 3060 Ti, so min/max keep their NaN and tie
-  rules
+  stage-timed programs they saved at most 0.08% of each program's recorded
+  stage time on an RTX 5070 and 0.45% on an RTX 3060 Ti, so min/max keep their
+  NaN and tie rules
   ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 - Buffer reuse and the `Baseline` schedule never change arithmetic
   or ordering. Only tree sum/mean stages and `CudaTreeRow` row-group sums, from
