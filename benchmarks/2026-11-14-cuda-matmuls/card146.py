@@ -280,6 +280,23 @@ def report_rule(name, rule, rows):
             print(f"  not a win: {key} {base} -> {pick} {ratio:.3f} (spread {noise:.3f})")
 
 
+def report_wide(rows):
+    """Item 3: where main takes the 32x32 tile over stored operands, its time
+    over the 16x16 tile's by the 32x32 tile's block count."""
+    groups = defaultdict(list)
+    for key, t in rows.items():
+        kind, view, b, m, k, n = key
+        if kind != "plain" or plan(key) != "shared32":
+            continue
+        blocks = b * ((m + 31) // 32) * ((n + 31) // 32)
+        label = next(f"{lo} to {hi}" for lo, hi in ((17, 23), (24, 31), (32, 47), (48, 96)) if lo <= blocks <= hi)
+        groups[label].append(mean(t["shared32"]) / mean(t["shared16"]))
+    print("\n32x32 tile blocks | shapes | 32x32 / 16x16: range, median | slower than 16x16 by more than 3%")
+    for label in sorted(groups, key=lambda g: int(g.split()[0])):
+        r = sorted(groups[label])
+        print(f"{label} | {len(r)} | {r[0]:.2f} to {r[-1]:.2f}, {statistics.median(r):.2f} | {sum(x > 1.03 for x in r)}")
+
+
 def report_rows(rows, reasons):
     print("\nkind view b MxKxN | main | fastest | main / fastest | reason")
     for key in sorted(rows):
@@ -315,4 +332,5 @@ if __name__ == "__main__":
     report_classes(rows)
     for name, rule in RULES.items():
         report_rule(name, rule, rows)
+    report_wide(rows)
     report_rows(rows, reasons)
