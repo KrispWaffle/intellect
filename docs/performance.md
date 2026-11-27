@@ -3138,8 +3138,9 @@ CPU training program whose steps, over all its runs on one machine with the same
 shapes, save more than the first search costs and every later run's lookup
 adds: the C transformer step below saves about 0.06 ms a step, so it pays back
 its 26 s search after about half a million steps, and each later run's 42 to
-50 ms after about 750 more. Leave it off on CUDA and for anything you run a few
-times.
+50 ms after about 750 more. Leave it off when the steps' savings will not cover
+the first search and the later runs' lookups, as for the CUDA steps here, which
+save about 0.004 ms a step, and for anything that runs few steps.
 
 Measured on the four models of [the benchmark suite](benchmarks.md#benchmark-suite)
 at its shapes, beam 2, on a Ryzen 7 7800X3D (16 threads, clang 21) and an RTX
@@ -3178,7 +3179,8 @@ to win back any of that.
 
 A first search on CUDA also waits for the driver, which compiles a trial's PTX
 to the GPU's code when the trial's module loads and its cache
-(`CUDA_CACHE_PATH`, `~/.nv/ComputeCache` by default) does not hold that PTX. In
+(`CUDA_CACHE_PATH`, `~/.nv/ComputeCache` by default) holds no compiled code for
+that PTX. In
 a first search of the MNIST step, 314 module loads took 3.7 s with that cache
 empty, and NVRTC 9.3 s, of a 19 s search; a second search, with the cache filled
 by the first, made 297 loads, which took 0.3 s. The two searches need not load
