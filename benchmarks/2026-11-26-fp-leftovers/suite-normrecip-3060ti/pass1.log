@@ -1,0 +1,5 @@
+NVIDIA GeForce RTX 3060 Ti, 0 %, 253 MiB
+suite_training main pass 1: exit 0 0 s load 1.32 2.09 2.80
+suite_training normrecip pass 1: exit 0 1 s load 1.32 2.09 2.80
+suite_llm main pass 1: exit 0 14 s load 1.40 2.07 2.78
+suite_llm normrecip pass 1: exit 0 13 s load 1.51 2.06 2.77

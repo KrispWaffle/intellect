@@ -42,7 +42,8 @@ struct ScheduleSearch {
   GeneratedKernel kernel;
   // Medians of the last measured batch, per run. 0 when nothing was measured.
   double requested_ms = 0, selected_ms = 0;
-  size_t measured = 0; // plans compiled, checked and timed
+  // Plans compiled and checked. A batch the budget ends may leave some untimed.
+  size_t measured = 0;
   size_t rejected = 0; // plans that did not compile or whose output was not accepted
   int rounds = 0;      // rounds of moves that measured a plan
   bool cache_hit = false;

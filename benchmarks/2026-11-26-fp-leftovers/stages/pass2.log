@@ -1,0 +1,39 @@
+NVIDIA GeForce RTX 5070, 0 %, 18 MiB
+transformer fmax pass 2: exit 0 2 s load 1.12 1.97 2.32
+transformer constmul pass 2: exit 0 3 s load 1.11 1.95 2.31
+transformer recipmul pass 2: exit 0 2 s load 1.11 1.95 2.31
+transformer divmul pass 2: exit 0 3 s load 1.10 1.94 2.30
+transformer main pass 2: exit 0 2 s load 1.10 1.94 2.30
+suite_training fmax pass 2: exit 0 2 s load 1.09 1.92 2.30
+suite_training constmul pass 2: exit 0 3 s load 1.09 1.92 2.30
+suite_training recipmul pass 2: exit 0 2 s load 1.09 1.92 2.30
+suite_training divmul pass 2: exit 0 2 s load 1.08 1.91 2.29
+suite_training main pass 2: exit 0 2 s load 1.08 1.91 2.29
+suite_llm fmax pass 2: exit 0 23 s load 1.21 1.87 2.27
+suite_llm constmul pass 2: exit 0 25 s load 1.14 1.80 2.23
+suite_llm recipmul pass 2: exit 0 24 s load 1.09 1.73 2.20
+suite_llm divmul pass 2: exit 0 24 s load 1.06 1.68 2.17
+suite_llm main pass 2: exit 0 24 s load 1.12 1.64 2.14
+suite_kernels fmax pass 2: exit 0 1 s load 1.12 1.64 2.14
+suite_kernels constmul pass 2: exit 0 2 s load 1.11 1.63 2.14
+suite_kernels recipmul pass 2: exit 0 1 s load 1.11 1.63 2.14
+suite_kernels divmul pass 2: exit 0 2 s load 1.11 1.63 2.14
+suite_kernels main pass 2: exit 0 1 s load 1.10 1.62 2.13
+ka_norm fmax pass 2: exit 0 1 s load 1.10 1.62 2.13
+ka_norm constmul pass 2: exit 0 0 s load 1.10 1.62 2.13
+ka_norm recipmul pass 2: exit 0 1 s load 1.10 1.62 2.13
+ka_norm divmul pass 2: exit 0 1 s load 1.10 1.62 2.13
+ka_norm main pass 2: exit 0 0 s load 1.10 1.62 2.13
+ka_attention fmax pass 2: exit 0 10 s load 1.09 1.60 2.12
+ka_attention constmul pass 2: exit 0 9 s load 1.07 1.58 2.11
+ka_attention recipmul pass 2: exit 0 9 s load 1.06 1.56 2.09
+ka_attention divmul pass 2: exit 0 9 s load 1.05 1.54 2.08
+ka_attention main pass 2: exit 0 10 s load 1.12 1.54 2.07
+ka_loss fmax pass 2: exit 0 0 s load 1.12 1.54 2.07
+ka_loss constmul pass 2: exit 0 1 s load 1.12 1.54 2.07
+ka_loss recipmul pass 2: exit 0 1 s load 1.12 1.54 2.07
+ka_loss divmul pass 2: exit 0 0 s load 1.12 1.54 2.07
+ka_loss main pass 2: exit 0 1 s load 1.12 1.54 2.07
+/home/anja/.t3/worktrees/intellect/perf-fp-leftovers-54-15715aeb3f7ab426/benchmarks/2026-11-26-fp-leftovers/stages_run.sh: line 40: syntax error near unexpected token `fi'
+/home/anja/.t3/worktrees/intellect/perf-fp-leftovers-54-15715aeb3f7ab426/benchmarks/2026-11-26-fp-leftovers/stages_run.sh: line 40: `    fi'
+benchmarks/2026-11-26-fp-leftovers/timed_pass.sh: line 20: unexpected EOF while looking for matching `"'

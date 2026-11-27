@@ -35,14 +35,13 @@ struct ProgramExecutor::Impl {
   std::shared_ptr<Gpu> device;
   std::vector<NerveKernel> stages;
   std::vector<size_t> chain;
-  std::vector<std::string> chain_stages;
+  std::shared_ptr<const Work> work;
   std::vector<Slot> slots;
   std::array<std::vector<size_t>, 2> mapping;
   std::vector<size_t> bytes;
   std::vector<bool> ready, readable, uploaded;
   std::vector<std::optional<std::uint64_t>> versions;
   std::vector<ValueId> state_inputs;
-  std::string what;
   NerveTimings times;
   unsigned parity = 0;
   bool has_swaps = false, committable = false;
@@ -116,17 +115,18 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan program, NerveOptio
         stage.kernel, NerveOptions{options.device, context, options.compile_cache_directory, options.stage_timing}));
     if (ProgramAccess::has_launches(p.stages.back())) p.chain.push_back(p.stages.size() - 1);
   }
-  p.what = "running a program of " + std::to_string(plan.stages.size()) + " stages";
+  Work runs{"running a program of " + std::to_string(plan.stages.size()) + " stages", {}};
 
   std::lock_guard lock(p.device->mutex);
   p.device->throw_if_poisoned();
   for (size_t i = 0; i < p.chain.size(); ++i) {
     NerveKernel &kernel = p.stages[p.chain[i]];
-    ProgramAccess::link(kernel, static_cast<std::uint32_t>(p.chain_stages.size()),
+    ProgramAccess::link(kernel, static_cast<std::uint32_t>(runs.stages.size()),
                         i + 1 < p.chain.size() ? &p.stages[p.chain[i + 1]] : nullptr);
     const auto &names = ProgramAccess::stages(kernel);
-    p.chain_stages.insert(p.chain_stages.end(), names.begin(), names.end());
+    runs.stages.insert(runs.stages.end(), names.begin(), names.end());
   }
+  p.work = std::make_shared<const Work>(std::move(runs));
   std::vector<bool> written(storage.slot_bytes.size()), read(storage.slot_bytes.size()), swapped_slot(storage.slot_bytes.size());
   for (ValueId id = 0; id < plan.values.size(); ++id) {
     const size_t s = storage.value_slots[id];
@@ -257,7 +257,7 @@ void ProgramExecutor::run() {
   }
   if (p.timed)
     for (size_t i : p.chain) ProgramAccess::clear_stamps(p.stages[i]);
-  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.what, p.chain_stages);
+  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.work);
   p.device->drain();
   std::vector<double> ms, stage_totals;
   if (p.timed && !p.chain.empty()) {

@@ -313,15 +313,19 @@ bool reads_transposed_view(const IOpPtr &operand, const Stored &stored) {
 
 constexpr std::uint64_t cuda_tile_min_products = std::uint64_t(1) << 24;
 constexpr std::uint64_t cuda_tile_min_extent = 16;
+constexpr std::uint64_t cuda_aligned_tile_min_k = 128;
+constexpr std::uint64_t cuda_aligned_tile_min_blocks = 64;
 constexpr std::uint64_t cuda_transposed_tile_min_extent = 32;
 constexpr std::uint64_t cuda_register_tile_min_blocks = 24;
 constexpr std::uint64_t cuda_wide_tile_min_extent = 32;
 constexpr std::uint64_t cuda_wide_tile_min_blocks = 17;
-constexpr std::uint64_t cuda_left_copy_timed_max_m = 64;
-constexpr std::uint64_t cuda_left_copy_timed_max_n = 1024;
-constexpr std::uint64_t cuda_left_copy_timed_max_k = 16384;
+constexpr std::uint64_t cuda_left_copy_max_m = 64;
+constexpr std::uint64_t cuda_left_copy_max_elements = std::uint64_t(1) << 21;
+constexpr std::uint64_t cuda_left_copy_min_k = 1024;
+constexpr std::uint64_t cuda_left_copy_aligned_min_m = 32;
 
-StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::string &reason) {
+StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, const Stored &copied_views,
+                          std::string &reason) {
   if (const char *why = no_matmul_nest(stage))
     return scalar(reason, why);
   const Matmul mm(*stage.compute);
@@ -337,18 +341,38 @@ StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, std::str
   const bool left_view = reads_transposed_view(stage.compute->src[0], stored);
   const bool right_view = reads_transposed_view(stage.compute->src[1], stored);
   const bool in_place = left_view || right_view;
-  if (!mm.batched && left_view && !right_view && sized && mm.m <= cuda_left_copy_timed_max_m &&
-      mm.n <= cuda_left_copy_timed_max_n && mm.k <= cuda_left_copy_timed_max_k)
+  // With fewer than 64 blocks of the 16x16 tile, the RTX 5070 ran the scalar
+  // stage about as fast.
+  const bool aligned = !mm.batched && !in_place && mm.m % 16 == 0 && mm.n % 16 == 0 && mm.k % 16 == 0 &&
+                       mm.k >= cuda_aligned_tile_min_k && (mm.m / 16) * (mm.n / 16) >= cuda_aligned_tile_min_blocks;
+  // Where M is larger than both 64 and N, or K is small, the tile in place was
+  // faster; at M of 64 and K of 65,536 the copy gained no more than the
+  // timings' spread on the RTX 3060 Ti.
+  const auto &left = stage.compute->src[0];
+  const bool copy_tiles = sized || (mm.m % 16 == 0 && mm.n % 16 == 0 && mm.k % 16 == 0 &&
+                                    mm.m >= cuda_left_copy_aligned_min_m && mm.k >= cuda_left_copy_min_k);
+  const bool copy_shape = !mm.batched && !right_view && !is_leaf(*left) && transposed_view(left) && copy_tiles &&
+                          (mm.m <= cuda_left_copy_max_m ? mm.m * mm.k <= cuda_left_copy_max_elements
+                                                         : mm.k >= cuda_left_copy_min_k && mm.n >= mm.m);
+  if (copy_shape && left_view)
     return scalar(reason, "matmul tiles a copy of its transposed left operand");
+  const bool tiles_copy = copy_shape && copied_views.count(left.get()) &&
+                          !copied_views.count(stage.compute->src[1].get());
   const char *suffix = "";
-  if (!mm.batched && in_place &&
+  // Below the size threshold, a batched matmul whose only view is its left
+  // operand stays scalar: that copy and its scalar matmul were as fast as the
+  // tile in place.
+  if ((!mm.batched || right_view) && in_place &&
       mm.m >= cuda_transposed_tile_min_extent && mm.n >= cuda_transposed_tile_min_extent)
     suffix = " reads a transposed operand in place";
-  else if (!sized)
+  else if (!sized && !aligned && !tiles_copy)
     return scalar(reason, "matmul below measured tile threshold");
+  else if (!sized)
+    suffix = tiles_copy ? " of a copied transposed left operand" : " under the size threshold, 16 dividing M, N and K";
   const std::uint64_t wide_blocks = mm.batches * ((mm.m + 31) / 32) * ((mm.n + 31) / 32);
-  // No sweep has timed the 32x32 tile over a view read in place.
-  const bool wide_tile = !in_place && mm.m >= cuda_wide_tile_min_extent &&
+  // Over a right view read in place alone, the 32x32 tile was slower than the
+  // 16x16 tile on some shapes; over a left view it was faster.
+  const bool wide_tile = (!in_place || left_view) && mm.m >= cuda_wide_tile_min_extent &&
                          mm.n >= cuda_wide_tile_min_extent &&
                          wide_blocks >= cuda_wide_tile_min_blocks && fits(32);
   const std::uint64_t tile = register_tile ? 64 : wide_tile ? 32 : 16;
@@ -491,7 +515,7 @@ StageSchedule baseline_recipe(const StagePlan &stage, genType backend, std::stri
 }
 
 StageSchedule default_recipe(const StagePlan &stage, genType backend, const Stored &stored,
-                             std::string &reason) {
+                             std::string &reason, const Stored &copied_views) {
   const IOp *compute = stage.compute.get();
   const bool cpu = backend == genType::C || backend == genType::LLVM;
   if (auto op = hand_written(stage, reason))
@@ -510,7 +534,7 @@ StageSchedule default_recipe(const StagePlan &stage, genType backend, const Stor
   }
   if (compute && compute->op == Op::MATMUL) {
     if (backend == genType::CUDA)
-      return cuda_matmul(stage, stored, reason);
+      return cuda_matmul(stage, stored, copied_views, reason);
     if (cpu)
       return cpu_matmul(stage, backend, reason);
     if (backend == genType::ASM)

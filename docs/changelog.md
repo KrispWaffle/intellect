@@ -269,6 +269,28 @@ collapsed. -->
 
     ### Performance
 
+    - Below its size threshold, a batched CUDA matmul with 32 or more output rows and
+      columns whose right operand is a view, such as attention's per-head QK^T and PV
+      over head views, tiles the views in place instead of copying them for a scalar
+      matmul: 0.44 to 0.83 of main's time on an RTX 3060 Ti and 0.43 to 0.86 on an
+      RTX 5070. ([#348](https://github.com/KrispWaffle/intellect/pull/348))
+
+    - A CUDA matmul that reads a transposed left view in place takes the 32x32 tile
+      where the 32x32 rule picks it, instead of the 16x16 tile: 0.58 to 0.90 of
+      main's time on an RTX 3060 Ti and 0.71 to 0.94 on an RTX 5070 on the 32 shapes
+      it changes. A right view read in place alone keeps the 16x16 tile. ([#347](https://github.com/KrispWaffle/intellect/pull/347))
+
+    - A 2D CUDA matmul copies a transposed left operand and tiles the copy by its
+      shape, no longer within card #107's timed extents: where the copy tiles and
+      M is 64 or less with a copy of at most 2^21 elements, or K is 1,024 or more
+      and N is M or more, below the size threshold too where 16 divides M, N and
+      K. 0.49 to 0.97 of main's time on an RTX 3060 Ti and 0.47 to 0.98 on an RTX
+      5070 on the 55 shapes it changes. ([#346](https://github.com/KrispWaffle/intellect/pull/346))
+
+    - Below its size threshold, a 2D CUDA matmul of stored operands tiles where 16
+      divides M, N and K, K is 128 or more and M x N is 16,384 or more: 0.39 to 0.87
+      of its scalar time on an RTX 3060 Ti and 0.62 to 0.90 on an RTX 5070. ([#345](https://github.com/KrispWaffle/intellect/pull/345))
+
     - WebGPU fuses masked attention: `softmax(matmul(q, k) * c + mask)` or `/ c`,
       with a mask that broadcasts into the scores, runs as one stage that
       stores no scores, and so does an attention over projections with a bias,
@@ -451,6 +473,21 @@ collapsed. -->
 
     ### Fixed
 
+    - On an RTX 50 series GPU, a Nerve run whose kernel raised a warp error,
+      such as a trap or a misaligned access, reported success with a wrong
+      result, and the error reached the next run about 17 ms later. The
+      channel now waits for the launches' own releases before a run
+      completes, as libcuda's does, instead of for the GPU to go idle, and
+      the run reports its own error. A one-launch run takes about 0.6 µs less
+      on the RTX 3060 Ti and 0.7 to 0.9 µs more on the RTX 5070.
+    - A Nerve error an SM raises, error 13, such as `__trap()`, a misaligned
+      access, or a shared or local access out of range, names the warp error,
+      the offset of the instruction that raised it in its stage's code and the
+      address it accessed, from the SM error state RM keeps. Before, it named
+      only the stage.
+    - A Nerve error for an access to an unmapped address says it hit "the page
+      at" the address the GPU reports, since the MMU records the 4 KiB page,
+      not the address the kernel used.
     - `CudaJitKernel::availability()` reports a driver that rejects NVRTC's PTX as
       unavailable, naming both versions, so CUDA tests skip with 77 instead of failing
       every compile. A driver older than NVRTC is checked with one load, because some
@@ -518,6 +555,13 @@ collapsed. -->
       negative values on the axis of a metric at 0. ([#258](https://github.com/KrispWaffle/intellect/pull/258))
     - The IR verifier accepted a CPU scatter or CUDA walk stage whose descriptor dealt its
       copy over a block's threads, which would race on one another's elements. ([#278](https://github.com/KrispWaffle/intellect/pull/278))
+    - The viewer left out a schedule search's batch that the budget ended, though the
+      plans it had compiled or rejected counted as measured or rejected. It now lists
+      them, untimed, under a batch marked as ended by the budget. ([#335](https://github.com/KrispWaffle/intellect/pull/335))
+    - A child that another thread started while viz uploaded to a relay kept that
+      connection open. On Linux and the BSDs viz's sockets are now close-on-exec from
+      the moment they are created. On Windows, viz initializes COM before it opens a
+      browser with `ShellExecuteW`, as Microsoft asks. ([#335](https://github.com/KrispWaffle/intellect/pull/335))
 
     ### Testing and CI
 

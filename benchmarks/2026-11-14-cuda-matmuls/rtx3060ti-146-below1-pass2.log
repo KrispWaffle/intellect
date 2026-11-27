@@ -1,0 +1,220 @@
+below-2d b1 16x128x16 scalar 0.00683 shared16 0.00491 shared32 0.004897 shared64 0.005255 shared128 0.005725 compile 0.5 s time 0.1 s
+below-2d b1 16x1024x16 scalar 0.04362 shared16 0.02835 shared32 0.02845 shared64 0.03092 shared128 0.03592 compile 0.4 s time 0.1 s
+below-2d b1 16x128x32 scalar 0.006835 shared16 0.004924 shared32 0.006306 shared64 0.006399 shared128 0.006982 compile 0.4 s time 0.1 s
+below-2d b1 16x1024x32 scalar 0.0437 shared16 0.02823 shared32 0.03929 shared64 0.04044 shared128 0.04546 compile 0.4 s time 0.2 s
+below-2d b1 16x128x64 scalar 0.007158 shared16 0.004936 shared32 0.006308 shared64 0.00916 shared128 0.009503 compile 0.4 s time 0.1 s
+below-2d b1 16x1024x64 scalar 0.04607 shared16 0.02894 shared32 0.03971 shared64 0.06196 shared128 0.06519 compile 0.4 s time 0.2 s
+below-2d b1 16x256x128 scalar 0.01271 shared16 0.008364 shared32 0.01131 shared64 0.01665 shared128 0.02936 compile 0.4 s time 0.2 s
+below-2d b1 16x4096x128 scalar 0.1826 shared16 0.1126 shared32 0.1587 shared64 0.2446 shared128 0.4473 compile 0.4 s time 0.2 s
+below-2d b1 16x512x256 scalar 0.02269 shared16 0.01523 shared32 0.02106 shared64 0.03211 shared128 0.05792 compile 0.4 s time 0.2 s
+below-2d b1 32x256x16 scalar 0.01202 shared16 0.008192 shared32 0.009133 shared64 0.009652 shared128 0.01092 compile 0.4 s time 0.1 s
+below-2d b1 32x4096x16 scalar 0.1767 shared16 0.1105 shared32 0.1252 shared64 0.1321 shared128 0.1516 compile 0.4 s time 0.2 s
+below-2d b1 32x256x32 scalar 0.01279 shared16 0.008413 shared32 0.01179 shared64 0.01226 shared128 0.01328 compile 0.4 s time 0.1 s
+below-2d b1 32x4096x32 scalar 0.1863 shared16 0.1124 shared32 0.1683 shared64 0.1741 shared128 0.1905 compile 0.4 s time 0.2 s
+below-2d b1 32x512x64 scalar 0.02379 shared16 0.01519 shared32 0.02225 shared64 0.03549 shared128 0.03789 compile 0.4 s time 0.2 s
+below-2d b1 32x128x128 scalar 0.007166 shared16 0.005039 shared32 0.006902 shared64 0.01014 shared128 0.01601 compile 0.4 s time 0.2 s
+below-2d b1 32x1024x128 scalar 0.04548 shared16 0.02899 shared32 0.04369 shared64 0.06885 shared128 0.1149 compile 0.4 s time 0.2 s
+below-2d b1 32x512x256 scalar 0.02409 shared16 0.0154 shared32 0.02262 shared64 0.03557 shared128 0.05917 compile 0.4 s time 0.2 s
+below-2d b1 64x256x16 scalar 0.01266 shared16 0.008487 shared32 0.009132 shared64 0.01144 shared128 0.01347 compile 0.4 s time 0.1 s
+below-2d b1 64x4096x16 scalar 0.1865 shared16 0.113 shared32 0.1257 shared64 0.161 shared128 0.1916 compile 0.4 s time 0.2 s
+below-2d b1 64x512x32 scalar 0.02389 shared16 0.01537 shared32 0.02216 shared64 0.02937 shared128 0.03228 compile 0.4 s time 0.2 s
+below-2d b1 64x128x64 scalar 0.007305 shared16 0.005088 shared32 0.00684 shared64 0.01144 shared128 0.01297 compile 0.4 s time 0.2 s
+below-2d b1 64x1024x64 scalar 0.04604 shared16 0.02901 shared32 0.04354 shared64 0.07874 shared128 0.09084 compile 0.4 s time 0.2 s
+below-2d b1 64x512x128 scalar 0.02353 shared16 0.0154 shared32 0.02262 shared64 0.04179 shared128 0.07011 compile 0.4 s time 0.2 s
+below-2d b1 64x256x256 scalar 0.01451 shared16 0.01163 shared32 0.01212 shared64 0.02187 shared128 0.03803 compile 0.4 s time 0.2 s
+below-2d b1 128x256x16 scalar 0.01266 shared16 0.008519 shared32 0.009435 shared64 0.01178 shared128 0.01818 compile 0.4 s time 0.1 s
+below-2d b1 128x4096x16 scalar 0.1868 shared16 0.1132 shared32 0.1282 shared64 0.166 shared128 0.269 compile 0.4 s time 0.2 s
+below-2d b1 128x512x32 scalar 0.02396 shared16 0.01538 shared32 0.02258 shared64 0.03052 shared128 0.04469 compile 0.4 s time 0.2 s
+below-2d b1 128x256x64 scalar 0.01291 shared16 0.008529 shared32 0.01211 shared64 0.0217 shared128 0.03605 compile 0.4 s time 0.2 s
+below-2d b1 128x128x128 scalar 0.007883 shared16 0.006736 shared32 0.006938 shared64 0.01193 shared128 0.02978 compile 0.4 s time 0.2 s
+below-2d b1 128x128x256 scalar 0.01283 shared16 0.01059 shared32 0.007073 shared64 0.01194 shared128 0.03016 compile 0.4 s time 0.2 s
+below-2d b1 256x256x16 scalar 0.01267 shared16 0.00856 shared32 0.009419 shared64 0.01194 shared128 0.01855 compile 0.4 s time 0.2 s
+below-2d b1 256x128x32 scalar 0.00748 shared16 0.005269 shared32 0.006939 shared64 0.009003 shared128 0.0125 compile 0.4 s time 0.1 s
+below-2d b1 256x1024x32 scalar 0.04684 shared16 0.02935 shared32 0.04355 shared64 0.06004 shared128 0.08725 compile 0.4 s time 0.2 s
+below-2d b1 256x512x64 scalar 0.02527 shared16 0.02173 shared32 0.02265 shared64 0.04194 shared128 0.06711 compile 0.5 s time 0.2 s
+below-2d b1 256x128x256 scalar 0.0223 shared16 0.01632 shared32 0.01042 shared64 0.01197 shared128 0.03037 compile 0.4 s time 0.2 s
+below b4 16x512x16 scalar 0.01574 shared16 0.01525 shared32 0.0159 shared64 0.01686 shared128 0.01932 compile 0.4 s time 0.1 s
+below b4 16x128x32 scalar 0.005191 shared16 0.005001 shared32 0.006459 shared64 0.006557 shared128 0.007141 compile 0.4 s time 0.1 s
+below b4 16x1024x32 scalar 0.02998 shared16 0.02901 shared32 0.04037 shared64 0.04122 shared128 0.04622 compile 0.4 s time 0.2 s
+below b4 16x256x64 scalar 0.008707 shared16 0.008504 shared32 0.01133 shared64 0.01698 shared128 0.01771 compile 0.4 s time 0.1 s
+below b4 16x128x128 scalar 0.005357 shared16 0.0051 shared32 0.00647 shared64 0.009407 shared128 0.01565 compile 0.4 s time 0.1 s
+below b4 16x1024x128 scalar 0.02737 shared16 0.02919 shared32 0.04059 shared64 0.06359 shared128 0.1135 compile 0.4 s time 0.2 s
+below b4 16x512x256 scalar 0.03108 shared16 0.02158 shared32 0.02124 shared64 0.03268 shared128 0.05775 compile 0.4 s time 0.2 s
+below b4 32x512x16 scalar 0.01571 shared16 0.01522 shared32 0.01716 shared64 0.01812 shared128 0.02058 compile 0.4 s time 0.1 s
+below b4 32x128x32 scalar 0.005172 shared16 0.004996 shared32 0.006823 shared64 0.007048 shared128 0.007609 compile 0.4 s time 0.1 s
+below b4 32x1024x32 scalar 0.02993 shared16 0.029 shared32 0.04352 shared64 0.045 shared128 0.04917 compile 0.4 s time 0.2 s
+below b4 32x512x64 scalar 0.01472 shared16 0.01531 shared32 0.02263 shared64 0.03542 shared128 0.03831 compile 0.4 s time 0.2 s
+below b4 32x256x128 scalar 0.01256 shared16 0.01163 shared32 0.01213 shared64 0.01863 shared128 0.03014 compile 0.4 s time 0.2 s
+below b4 32x256x256 scalar 0.02571 shared16 0.01924 shared32 0.01229 shared64 0.0188 shared128 0.03033 compile 0.4 s time 0.2 s
+below b4 64x512x16 scalar 0.0157 shared16 0.0152 shared32 0.01729 shared64 0.0217 shared128 0.02583 compile 0.4 s time 0.1 s
+below b4 64x256x32 scalar 0.00871 shared16 0.008532 shared32 0.01211 shared64 0.0162 shared128 0.01734 compile 0.4 s time 0.2 s
+below b4 64x128x64 scalar 0.007285 shared16 0.006736 shared32 0.006947 shared64 0.01193 shared128 0.01235 compile 0.4 s time 0.1 s
+below b4 64x128x128 scalar 0.01216 shared16 0.01057 shared32 0.007114 shared64 0.01194 shared128 0.02067 compile 0.4 s time 0.2 s
+below b4 128x128x16 scalar 0.005186 shared16 0.005241 shared32 0.005536 shared64 0.006725 shared128 0.01036 compile 0.4 s time 0.1 s
+below b4 128x1024x16 scalar 0.02994 shared16 0.02912 shared32 0.03307 shared64 0.0419 shared128 0.07175 compile 0.4 s time 0.2 s
+below b4 128x512x32 scalar 0.02397 shared16 0.0216 shared32 0.02265 shared64 0.0309 shared128 0.04496 compile 0.4 s time 0.2 s
+below b4 128x128x128 scalar 0.02003 shared16 0.01637 shared32 0.01042 shared64 0.0121 shared128 0.02993 compile 0.4 s time 0.2 s
+below b4 256x512x16 scalar 0.02461 shared16 0.0215 shared32 0.01749 shared64 0.02177 shared128 0.03652 compile 0.4 s time 0.2 s
+below b4 256x128x64 scalar 0.02001 shared16 0.01638 shared32 0.01043 shared64 0.01203 shared128 0.01851 compile 0.4 s time 0.2 s
+below b16 16x512x16 scalar 0.0157 shared16 0.01538 shared32 0.01589 shared64 0.01686 shared128 0.01932 compile 0.4 s time 0.1 s
+below b16 16x256x32 scalar 0.008703 shared16 0.008531 shared32 0.01133 shared64 0.01153 shared128 0.01267 compile 0.4 s time 0.1 s
+below b16 16x128x64 scalar 0.007257 shared16 0.006739 shared32 0.006639 shared64 0.009336 shared128 0.009676 compile 0.4 s time 0.1 s
+below b16 32x128x16 scalar 0.005226 shared16 0.005106 shared32 0.005534 shared64 0.005754 shared128 0.006361 compile 0.4 s time 0.09 s
+below b16 32x1024x16 scalar 0.04016 shared16 0.03999 shared32 0.04344 shared64 0.04624 shared128 0.05065 compile 0.4 s time 0.2 s
+below b16 32x512x32 scalar 0.02422 shared16 0.02152 shared32 0.02265 shared64 0.02338 shared128 0.02537 compile 0.4 s time 0.1 s
+below b16 64x128x16 scalar 0.007493 shared16 0.006718 shared32 0.0057 shared64 0.006729 shared128 0.007789 compile 0.4 s time 0.1 s
+below b16 64x128x32 scalar 0.01227 shared16 0.01061 shared32 0.007102 shared64 0.009018 shared128 0.009667 compile 0.4 s time 0.1 s
+below-2d b1 17x129x17 scalar 0.004703 shared16 0.005095 shared32 0.006625 shared64 0.007048 shared128 0.007941 compile 0.4 s time 0.1 s
+below-2d b1 17x300x17 scalar 0.008273 shared16 0.009331 shared32 0.0132 shared64 0.01512 shared128 0.01612 compile 0.4 s time 0.1 s
+below-2d b1 17x2049x17 scalar 0.04782 shared16 0.05544 shared32 0.07939 shared64 0.08519 shared128 0.09915 compile 0.4 s time 0.2 s
+below-2d b1 33x257x65 scalar 0.008127 shared16 0.00882 shared32 0.01226 shared64 0.02008 shared128 0.02353 compile 0.4 s time 0.2 s
+below-2d b1 33x1000x65 scalar 0.05551 shared16 0.0293 shared32 0.0422 shared64 0.07113 shared128 0.08813 compile 0.4 s time 0.2 s
+below-2d b1 65x200x81 scalar 0.0128 shared16 0.007367 shared32 0.01006 shared64 0.01816 shared128 0.02716 compile 0.4 s time 0.2 s
+below-2d b1 65x513x81 scalar 0.01393 shared16 0.01588 shared32 0.02291 shared64 0.04475 shared128 0.06499 compile 0.4 s time 0.2 s
+below-2d b1 100x129x100 scalar 0.006733 shared16 0.007092 shared32 0.007247 shared64 0.01242 shared128 0.02558 compile 0.4 s time 0.2 s
+below-2d b1 100x300x100 scalar 0.01357 shared16 0.01342 shared32 0.01384 shared64 0.02623 shared128 0.05523 compile 0.4 s time 0.2 s
+below-2d b1 127x129x129 scalar 0.007145 shared16 0.007155 shared32 0.007262 shared64 0.01247 shared128 0.03174 compile 0.4 s time 0.2 s
+below-2d b1 127x300x129 scalar 0.01397 shared16 0.01364 shared32 0.01401 shared64 0.0265 shared128 0.06913 compile 0.4 s time 0.2 s
+below-2d b1 200x129x70 scalar 0.007203 shared16 0.007227 shared32 0.007253 shared64 0.01254 shared128 0.02256 compile 0.4 s time 0.2 s
+below-2d b1 200x300x70 scalar 0.01375 shared16 0.0136 shared32 0.014 shared64 0.02627 shared128 0.04765 compile 0.4 s time 0.2 s
+below b4 17x129x17 scalar 0.004477 shared16 0.005252 shared32 0.00693 shared64 0.007369 shared128 0.008087 compile 0.4 s time 0.1 s
+below b4 17x300x17 scalar 0.008554 shared16 0.009529 shared32 0.0143 shared64 0.01529 shared128 0.01645 compile 0.4 s time 0.1 s
+below b4 17x2049x17 scalar 0.0443 shared16 0.05606 shared32 0.082 shared64 0.08866 shared128 0.101 compile 0.4 s time 0.2 s
+below b4 33x257x65 scalar 0.00776 shared16 0.01206 shared32 0.01243 shared64 0.0196 shared128 0.02433 compile 0.4 s time 0.2 s
+below b4 33x1000x65 scalar 0.02457 shared16 0.04079 shared32 0.0421 shared64 0.07133 shared128 0.08645 compile 0.4 s time 0.2 s
+below b4 65x257x81 scalar 0.01706 shared16 0.0195 shared32 0.01269 shared64 0.02384 shared128 0.03616 compile 0.4 s time 0.2 s
+below b4 100x129x100 scalar 0.0146 shared16 0.01491 shared32 0.01099 shared64 0.01277 shared128 0.02774 compile 0.4 s time 0.2 s
+below b4 100x300x100 scalar 0.03142 shared16 0.03117 shared32 0.02222 shared64 0.02583 shared128 0.05438 compile 0.6 s time 0.2 s
+left-2d b1 16x128x16 copy_scalar 0.008651 copy16 0.006765 copy32 0.006765 copy64 0.006969 inplace16 0.005817 inplace32 0.005856 inplace64 0.006164 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008612 compile 0.7 s time 0.2 s
+left-2d b1 16x4096x16 copy_scalar 0.1809 copy16 0.1139 copy32 0.1148 copy64 0.1244 inplace16 0.1405 inplace32 0.1402 inplace64 0.1509 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1806 compile 0.7 s time 0.2 s
+left-2d b1 16x128x24 copy_scalar 0.00831 copy16 0.006766 copy32 0.00807 copy64 0.008199 inplace16 0.005688 inplace32 0.007141 inplace64 0.007273 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008253 compile 0.7 s time 0.2 s
+left-2d b1 16x4096x24 copy_scalar 0.1668 copy16 0.1141 copy32 0.1579 copy64 0.1621 inplace16 0.1384 inplace32 0.1829 inplace64 0.1882 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1668 compile 0.7 s time 0.3 s
+left-2d b1 16x128x32 copy_scalar 0.008656 copy16 0.00676 copy32 0.008072 copy64 0.0082 inplace16 0.005688 inplace32 0.007146 inplace64 0.007272 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008612 compile 0.7 s time 0.2 s
+left-2d b1 16x4096x32 copy_scalar 0.1814 copy16 0.1137 copy32 0.1579 copy64 0.163 inplace16 0.1382 inplace32 0.1844 inplace64 0.188 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1813 compile 0.7 s time 0.3 s
+left-2d b1 16x128x64 copy_scalar 0.008981 copy16 0.006771 copy32 0.008228 copy64 0.01085 inplace16 0.005839 inplace32 0.007299 inplace64 0.01009 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008925 compile 0.7 s time 0.2 s
+left-2d b1 16x4096x64 copy_scalar 0.1894 copy16 0.1163 copy32 0.1597 copy64 0.2485 inplace16 0.141 inplace32 0.187 inplace64 0.2755 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1893 compile 0.7 s time 0.3 s
+left-2d b1 16x128x128 copy_scalar 0.008984 copy16 0.006819 copy32 0.008388 copy64 0.01089 inplace16 0.005842 inplace32 0.007453 inplace64 0.01025 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008925 compile 0.7 s time 0.2 s
+left-2d b1 16x4096x128 copy_scalar 0.1873 copy16 0.1165 copy32 0.1625 copy64 0.2483 inplace16 0.1413 inplace32 0.19 inplace64 0.2792 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1879 compile 0.7 s time 0.3 s
+left-2d b1 16x128x256 copy_scalar 0.008964 copy16 0.006804 copy32 0.00831 copy64 0.011 inplace16 0.005996 inplace32 0.007456 inplace64 0.01031 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008872 compile 0.7 s time 0.2 s
+left-2d b1 24x16x16 copy_scalar 0.003651 copy16 0.003673 copy32 0.003679 copy64 0.003804 inplace16 0.002074 inplace32 0.002246 inplace64 0.002246 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003569 compile 0.7 s time 0.1 s
+left-2d b1 24x256x16 copy_scalar 0.01405 copy16 0.01022 copy32 0.01123 copy64 0.01152 inplace16 0.01021 inplace32 0.01234 inplace64 0.01308 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01401 compile 0.8 s time 0.2 s
+left-2d b1 24x16x24 copy_scalar 0.00365 copy16 0.003687 copy32 0.003848 copy64 0.003983 inplace16 0.002084 inplace32 0.002403 inplace64 0.002405 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003571 compile 0.7 s time 0.2 s
+left-2d b1 24x256x24 copy_scalar 0.01344 copy16 0.01037 copy32 0.01363 copy64 0.01392 inplace16 0.01038 inplace32 0.01534 inplace64 0.01606 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01339 compile 0.7 s time 0.2 s
+left-2d b1 24x16x32 copy_scalar 0.003667 copy16 0.003679 copy32 0.003842 copy64 0.003977 inplace16 0.002085 inplace32 0.002407 inplace64 0.002405 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003674 compile 0.7 s time 0.1 s
+left-2d b1 24x256x32 copy_scalar 0.01467 copy16 0.01037 copy32 0.01363 copy64 0.01417 inplace16 0.01036 inplace32 0.01549 inplace64 0.01591 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01465 compile 0.7 s time 0.2 s
+left-2d b1 24x16x64 copy_scalar 0.003653 copy16 0.003676 copy32 0.003871 copy64 0.004296 inplace16 0.002084 inplace32 0.00241 inplace64 0.002868 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003702 compile 0.7 s time 0.2 s
+left-2d b1 24x256x64 copy_scalar 0.01468 copy16 0.01043 copy32 0.01379 copy64 0.02038 inplace16 0.01037 inplace32 0.01549 inplace64 0.02139 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01464 compile 0.7 s time 0.2 s
+left-2d b1 24x16x128 copy_scalar 0.003819 copy16 0.003682 copy32 0.003998 copy64 0.004442 inplace16 0.002089 inplace32 0.002416 inplace64 0.002868 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003721 compile 0.7 s time 0.2 s
+left-2d b1 24x256x128 copy_scalar 0.01473 copy16 0.01049 copy32 0.01409 copy64 0.02021 inplace16 0.01039 inplace32 0.01573 inplace64 0.02155 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01464 compile 0.7 s time 0.3 s
+left-2d b1 24x16x256 copy_scalar 0.004099 copy16 0.003839 copy32 0.004001 copy64 0.004444 inplace16 0.002244 inplace32 0.002512 inplace64 0.002875 lcopy16 nan lcopy32 nan lcopy64 nan default 0.004047 compile 0.7 s time 0.2 s
+left-2d b1 24x256x256 copy_scalar 0.01473 copy16 0.01053 copy32 0.01404 copy64 0.02054 inplace16 0.01057 inplace32 0.01582 inplace64 0.02172 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01468 compile 0.7 s time 0.3 s
+left-2d b1 32x64x16 copy_scalar 0.006083 copy16 0.004982 copy32 0.005321 copy64 0.005538 inplace16 0.003173 inplace32 0.004306 inplace64 0.004444 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006081 compile 0.7 s time 0.2 s
+left-2d b1 32x1024x16 copy_scalar 0.0466 copy16 0.03123 copy32 0.035 copy64 0.03655 inplace16 0.03601 inplace32 0.04669 inplace64 0.04783 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04655 compile 0.7 s time 0.2 s
+left-2d b1 32x64x24 copy_scalar 0.00641 copy16 0.004986 copy32 0.00598 copy64 0.006161 inplace16 0.003227 inplace32 0.005084 inplace64 0.005223 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006551 compile 0.7 s time 0.2 s
+left-2d b1 32x1024x24 copy_scalar 0.04551 copy16 0.03199 copy32 0.04543 copy64 0.04648 inplace16 0.03588 inplace32 0.05709 inplace64 0.05934 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04548 compile 0.7 s time 0.3 s
+left-2d b1 32x64x32 copy_scalar 0.006242 copy16 0.004983 copy32 0.005978 copy64 0.006162 inplace16 0.003181 inplace32 0.005087 inplace64 0.005225 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003205 compile 0.7 s time 0.2 s
+left-2d b1 32x1024x32 copy_scalar 0.04937 copy16 0.03184 copy32 0.04579 copy64 0.04713 inplace16 0.03664 inplace32 0.0574 inplace64 0.05923 lcopy16 nan lcopy32 nan lcopy64 nan default 0.03663 compile 0.7 s time 0.3 s
+left-2d b1 32x64x64 copy_scalar 0.006233 copy16 0.004982 copy32 0.005978 copy64 0.007873 inplace16 0.003179 inplace32 0.005087 inplace64 0.006638 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003202 compile 0.7 s time 0.2 s
+left-2d b1 32x1024x64 copy_scalar 0.04915 copy16 0.03191 copy32 0.04592 copy64 0.07219 inplace16 0.03663 inplace32 0.05757 inplace64 0.0812 lcopy16 nan lcopy32 nan lcopy64 nan default 0.03662 compile 0.7 s time 0.3 s
+left-2d b1 32x64x128 copy_scalar 0.006349 copy16 0.004985 copy32 0.00614 copy64 0.007872 inplace16 0.003335 inplace32 0.005171 inplace64 0.006639 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003219 compile 0.7 s time 0.2 s
+left-2d b1 32x1024x128 copy_scalar 0.04821 copy16 0.03189 copy32 0.04668 copy64 0.0717 inplace16 0.03665 inplace32 0.05836 inplace64 0.08152 lcopy16 nan lcopy32 nan lcopy64 nan default 0.03665 compile 0.7 s time 0.3 s
+left-2d b1 32x128x256 copy_scalar 0.01008 copy16 0.007062 copy32 0.008824 copy64 0.01208 inplace16 0.006152 inplace32 0.008721 inplace64 0.01182 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006181 compile 0.7 s time 0.2 s
+left-2d b1 64x16x16 copy_scalar 0.003818 copy16 0.003833 copy32 0.003853 copy64 0.003982 inplace16 0.002081 inplace32 0.002251 inplace64 0.002561 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003744 compile 0.7 s time 0.1 s
+left-2d b1 64x256x16 copy_scalar 0.01504 copy16 0.01086 copy32 0.01151 copy64 0.01381 inplace16 0.01038 inplace32 0.01297 inplace64 0.01854 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01498 compile 0.7 s time 0.2 s
+left-2d b1 64x16x24 copy_scalar 0.003812 copy16 0.003841 copy32 0.004015 copy64 0.004144 inplace16 0.002086 inplace32 0.00241 inplace64 0.002866 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003813 compile 0.7 s time 0.2 s
+left-2d b1 64x256x24 copy_scalar 0.01424 copy16 0.01084 copy32 0.01411 copy64 0.01846 inplace16 0.01015 inplace32 0.01549 inplace64 0.02155 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01417 compile 0.7 s time 0.2 s
+left-2d b1 64x16x32 copy_scalar 0.003812 copy16 0.003832 copy32 0.004015 copy64 0.004225 inplace16 0.002081 inplace32 0.00241 inplace64 0.002871 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002097 compile 0.7 s time 0.2 s
+left-2d b1 64x256x32 copy_scalar 0.01511 copy16 0.01077 copy32 0.01426 copy64 0.01786 inplace16 0.01037 inplace32 0.0155 inplace64 0.02155 lcopy16 nan lcopy32 nan lcopy64 nan default 0.0103 compile 0.7 s time 0.2 s
+left-2d b1 64x16x64 copy_scalar 0.003974 copy16 0.003834 copy32 0.004172 copy64 0.004888 inplace16 0.002083 inplace32 0.00248 inplace64 0.003341 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002097 compile 0.7 s time 0.2 s
+left-2d b1 64x256x64 copy_scalar 0.01505 copy16 0.01081 copy32 0.01444 copy64 0.02342 inplace16 0.01037 inplace32 0.01581 inplace64 0.02736 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01034 compile 0.7 s time 0.3 s
+left-2d b1 64x64x128 copy_scalar 0.006643 copy16 0.005233 copy32 0.006175 copy64 0.008731 inplace16 0.003357 inplace32 0.005238 inplace64 0.008211 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003372 compile 0.7 s time 0.2 s
+left-2d b1 64x1024x128 copy_scalar 0.04928 copy16 0.03314 copy32 0.04787 copy64 0.08582 inplace16 0.03683 inplace32 0.05822 inplace64 0.1054 lcopy16 nan lcopy32 nan lcopy64 nan default 0.03681 compile 0.7 s time 0.3 s
+left-2d b1 64x128x256 copy_scalar 0.0107 copy16 0.008748 copy32 0.008965 copy64 0.01382 inplace16 0.00882 inplace32 0.008755 inplace64 0.01481 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008748 compile 0.7 s time 0.2 s
+left-2d b1 128x64x16 copy_scalar 0.006389 copy16 0.005136 copy32 0.005544 copy64 0.006013 inplace16 0.003188 inplace32 0.004462 inplace64 0.005853 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006268 compile 0.7 s time 0.2 s
+left-2d b1 128x1024x16 copy_scalar 0.05192 copy16 0.03464 copy32 0.03863 copy64 0.04849 inplace16 0.03681 inplace32 0.04808 inplace64 0.07018 lcopy16 nan lcopy32 nan lcopy64 nan default 0.05157 compile 0.7 s time 0.3 s
+left-2d b1 128x64x24 copy_scalar 0.00661 copy16 0.005268 copy32 0.006286 copy64 0.007173 inplace16 0.003333 inplace32 0.00509 inplace64 0.006636 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006555 compile 0.7 s time 0.2 s
+left-2d b1 128x1024x24 copy_scalar 0.04893 copy16 0.03476 copy32 0.04911 copy64 0.06476 inplace16 0.03603 inplace32 0.05774 inplace64 0.08127 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04858 compile 0.7 s time 0.3 s
+left-2d b1 128x64x32 copy_scalar 0.006389 copy16 0.005139 copy32 0.006291 copy64 0.007224 inplace16 0.003333 inplace32 0.005092 inplace64 0.006636 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003231 compile 0.7 s time 0.2 s
+left-2d b1 128x1024x32 copy_scalar 0.05254 copy16 0.03475 copy32 0.0495 copy64 0.06539 inplace16 0.03683 inplace32 0.05806 inplace64 0.08166 lcopy16 nan lcopy32 nan lcopy64 nan default 0.03681 compile 0.7 s time 0.3 s
+left-2d b1 128x128x64 copy_scalar 0.009667 copy16 0.007322 copy32 0.009128 copy64 0.01383 inplace16 0.006142 inplace32 0.008714 inplace64 0.01464 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006044 compile 0.7 s time 0.3 s
+left-2d b1 128x16x128 copy_scalar 0.004311 copy16 0.004172 copy32 0.004176 copy64 0.004766 inplace16 0.002557 inplace32 0.002561 inplace64 0.003496 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002566 compile 0.7 s time 0.2 s
+left-2d b1 128x256x128 copy_scalar 0.01637 copy16 0.01436 copy32 0.01485 copy64 0.02463 inplace16 0.01572 inplace32 0.01584 inplace64 0.02801 lcopy16 nan lcopy32 nan lcopy64 nan default 0.0157 compile 0.7 s time 0.2 s
+left-2d b1 128x128x256 copy_scalar 0.01506 copy16 0.01282 copy32 0.009312 copy64 0.014 inplace16 0.01422 inplace32 0.008896 inplace64 0.01497 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01426 compile 0.7 s time 0.2 s
+left-2d b1 256x64x16 copy_scalar 0.006562 copy16 0.00547 copy32 0.005761 copy64 0.006232 inplace16 0.003333 inplace32 0.00446 inplace64 0.006008 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006512 compile 0.7 s time 0.2 s
+left-2d b1 256x1024x16 copy_scalar 0.05516 copy16 0.03822 copy32 0.04192 copy64 0.05221 inplace16 0.037 inplace32 0.04782 inplace64 0.07084 lcopy16 nan lcopy32 nan lcopy64 nan default 0.05507 compile 0.7 s time 0.3 s
+left-2d b1 256x128x24 copy_scalar 0.009346 copy16 0.007794 copy32 0.009286 copy64 0.01136 inplace16 0.006149 inplace32 0.008609 inplace64 0.01166 lcopy16 nan lcopy32 nan lcopy64 nan default 0.0093 compile 0.7 s time 0.2 s
+left-2d b1 256x16x32 copy_scalar 0.004033 copy16 0.003997 copy32 0.00417 copy64 0.004296 inplace16 0.002237 inplace32 0.002561 inplace64 0.003 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002275 compile 0.7 s time 0.2 s
+left-2d b1 256x256x32 copy_scalar 0.01637 copy16 0.01206 copy32 0.01553 copy64 0.0196 inplace16 0.0107 inplace32 0.0157 inplace64 0.02176 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01064 compile 0.7 s time 0.3 s
+left-2d b1 256x64x64 copy_scalar 0.007212 copy16 0.006431 copy32 0.006478 copy64 0.008975 inplace16 0.004803 inplace32 0.00525 inplace64 0.008335 lcopy16 nan lcopy32 nan lcopy64 nan default 0.004793 compile 0.7 s time 0.2 s
+left-2d b1 256x16x128 copy_scalar 0.004808 copy16 0.004682 copy32 0.004191 copy64 0.004771 inplace16 0.003219 inplace32 0.002574 inplace64 0.003499 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003223 compile 0.7 s time 0.2 s
+left-2d b1 256x256x128 copy_scalar 0.02654 copy16 0.02264 copy32 0.01568 copy64 0.02539 inplace16 0.02669 inplace32 0.01601 inplace64 0.02805 lcopy16 nan lcopy32 nan lcopy64 nan default 0.02673 compile 0.7 s time 0.3 s
+left-2d b1 256x128x256 copy_scalar 0.02483 copy16 0.01887 copy32 0.01307 copy64 0.01449 inplace16 0.02273 inplace32 0.01423 inplace64 0.01499 lcopy16 nan lcopy32 nan lcopy64 nan default 0.02272 compile 0.7 s time 0.2 s
+left-2d b1 784x128x16 copy_scalar 0.01147 copy16 0.01045 copy32 0.009648 copy64 0.01113 inplace16 0.008823 inplace32 0.00775 inplace64 0.01026 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01143 compile 0.7 s time 0.2 s
+left-2d b1 784x16x24 copy_scalar 0.00425 copy16 0.00456 copy32 0.004358 copy64 0.004464 inplace16 0.003026 inplace32 0.002722 inplace64 0.003029 lcopy16 nan lcopy32 nan lcopy64 nan default 0.004215 compile 0.7 s time 0.2 s
+left-2d b1 784x256x24 copy_scalar 0.02037 copy16 0.02314 copy32 0.0202 copy64 0.02365 inplace16 0.02077 inplace32 0.01602 inplace64 0.02206 lcopy16 nan lcopy32 nan lcopy64 nan default 0.02033 compile 0.7 s time 0.2 s
+left-2d b1 784x128x32 copy_scalar 0.0136 copy16 0.01232 copy32 0.01096 copy64 0.01254 inplace16 0.01148 inplace32 0.009052 inplace64 0.012 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01142 compile 0.7 s time 0.2 s
+left-2d b1 784x64x64 copy_scalar 0.01205 copy16 0.01048 copy32 0.008798 copy64 0.009461 inplace16 0.01027 inplace32 0.008101 inplace64 0.00883 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01022 compile 0.7 s time 0.2 s
+right-2d b1 16x16x16 copy_scalar 0.003653 copy16 0.003522 copy32 0.003688 copy64 0.003672 inplace16 0.001917 inplace32 0.001932 inplace64 0.001932 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003573 compile 0.7 s time 0.1 s
+right-2d b1 16x256x16 copy_scalar 0.01383 copy16 0.01002 copy32 0.01008 copy64 0.01068 inplace16 0.008339 inplace32 0.008564 inplace64 0.008995 lcopy16 nan lcopy32 nan lcopy64 nan default 0.0138 compile 0.7 s time 0.2 s
+right-2d b1 16x16x24 copy_scalar 0.003678 copy16 0.003685 copy32 0.003861 copy64 0.003833 inplace16 0.001922 inplace32 0.002099 inplace64 0.002092 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003714 compile 0.7 s time 0.1 s
+right-2d b1 16x256x24 copy_scalar 0.01323 copy16 0.0102 copy32 0.01284 copy64 0.01317 inplace16 0.008887 inplace32 0.01124 inplace64 0.01152 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01329 compile 0.7 s time 0.2 s
+right-2d b1 16x16x32 copy_scalar 0.003791 copy16 0.003813 copy32 0.003861 copy64 0.003955 inplace16 0.001925 inplace32 0.002097 inplace64 0.002091 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003715 compile 0.7 s time 0.2 s
+right-2d b1 16x256x32 copy_scalar 0.01415 copy16 0.01018 copy32 0.01295 copy64 0.01318 inplace16 0.008497 inplace32 0.01093 inplace64 0.01165 lcopy16 nan lcopy32 nan lcopy64 nan default 0.014 compile 0.7 s time 0.2 s
+right-2d b1 16x16x64 copy_scalar 0.003818 copy16 0.003837 copy32 0.004008 copy64 0.004297 inplace16 0.001936 inplace32 0.002099 inplace64 0.002445 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003877 compile 0.7 s time 0.1 s
+right-2d b1 16x256x64 copy_scalar 0.0149 copy16 0.01052 copy32 0.01334 copy64 0.01879 inplace16 0.008658 inplace32 0.01108 inplace64 0.01683 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01477 compile 0.7 s time 0.2 s
+right-2d b1 16x16x128 copy_scalar 0.00382 copy16 0.003836 copy32 0.004019 copy64 0.004321 inplace16 0.001933 inplace32 0.002108 inplace64 0.002534 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003878 compile 0.7 s time 0.2 s
+right-2d b1 16x256x128 copy_scalar 0.01515 copy16 0.01089 copy32 0.01385 copy64 0.01915 inplace16 0.008662 inplace32 0.01127 inplace64 0.01701 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01501 compile 0.7 s time 0.2 s
+right-2d b1 16x16x256 copy_scalar 0.004299 copy16 0.004152 copy32 0.004285 copy64 0.004595 inplace16 0.00208 inplace32 0.002245 inplace64 0.002556 lcopy16 nan lcopy32 nan lcopy64 nan default 0.004202 compile 0.7 s time 0.2 s
+right-2d b1 16x256x256 copy_scalar 0.01558 copy16 0.01178 copy32 0.01474 copy64 0.02022 inplace16 0.008666 inplace32 0.01126 inplace64 0.01717 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01556 compile 0.7 s time 0.3 s
+right-2d b1 24x64x16 copy_scalar 0.006067 copy16 0.004968 copy32 0.005321 copy64 0.005386 inplace16 0.002711 inplace32 0.00352 inplace64 0.00373 lcopy16 nan lcopy32 nan lcopy64 nan default 0.005927 compile 0.7 s time 0.2 s
+right-2d b1 24x1024x16 copy_scalar 0.04573 copy16 0.03035 copy32 0.03424 copy64 0.03574 inplace16 0.03074 inplace32 0.03279 inplace64 0.03424 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04571 compile 0.7 s time 0.2 s
+right-2d b1 24x64x24 copy_scalar 0.006386 copy16 0.004977 copy32 0.005973 copy64 0.006157 inplace16 0.002858 inplace32 0.004304 inplace64 0.004451 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006245 compile 0.7 s time 0.3 s
+right-2d b1 24x1024x24 copy_scalar 0.04315 copy16 0.0307 copy32 0.04369 copy64 0.04537 inplace16 0.02881 inplace32 0.04387 inplace64 0.04522 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04303 compile 0.7 s time 0.3 s
+right-2d b1 24x64x32 copy_scalar 0.006267 copy16 0.004987 copy32 0.005976 copy64 0.00616 inplace16 0.002862 inplace32 0.004301 inplace64 0.004529 lcopy16 nan lcopy32 nan lcopy64 nan default 0.00624 compile 0.7 s time 0.2 s
+right-2d b1 24x1024x32 copy_scalar 0.04835 copy16 0.03101 copy32 0.04411 copy64 0.04659 inplace16 0.02976 inplace32 0.04275 inplace64 0.04613 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04828 compile 0.7 s time 0.3 s
+right-2d b1 24x64x64 copy_scalar 0.006345 copy16 0.005085 copy32 0.00607 copy64 0.007719 inplace16 0.002855 inplace32 0.004357 inplace64 0.005853 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006256 compile 0.7 s time 0.2 s
+right-2d b1 24x1024x64 copy_scalar 0.04917 copy16 0.03215 copy32 0.04566 copy64 0.07216 inplace16 0.03021 inplace32 0.04416 inplace64 0.06722 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04922 compile 0.7 s time 0.3 s
+right-2d b1 24x64x128 copy_scalar 0.006376 copy16 0.005207 copy32 0.006253 copy64 0.007744 inplace16 0.002863 inplace32 0.004458 inplace64 0.006013 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006402 compile 0.7 s time 0.2 s
+right-2d b1 24x1024x128 copy_scalar 0.04966 copy16 0.03341 copy32 0.04744 copy64 0.07267 inplace16 0.03023 inplace32 0.04466 inplace64 0.07054 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04978 compile 0.7 s time 0.3 s
+right-2d b1 24x64x256 copy_scalar 0.007346 copy16 0.005693 copy32 0.006653 copy64 0.008282 inplace16 0.002909 inplace32 0.004459 inplace64 0.006165 lcopy16 nan lcopy32 nan lcopy64 nan default 0.00719 compile 0.7 s time 0.2 s
+right-2d b1 24x1024x256 copy_scalar 0.05403 copy16 0.03899 copy32 0.05324 copy64 0.07893 inplace16 0.03023 inplace32 0.04472 inplace64 0.0713 lcopy16 nan lcopy32 nan lcopy64 nan default 0.05405 compile 0.7 s time 0.3 s
+right-2d b1 32x128x16 copy_scalar 0.008654 copy16 0.006761 copy32 0.007265 copy64 0.007407 inplace16 0.005053 inplace32 0.005496 inplace64 0.005852 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008605 compile 0.7 s time 0.2 s
+right-2d b1 32x4096x16 copy_scalar 0.1749 copy16 0.1132 copy32 0.1278 copy64 0.1346 inplace16 0.1133 inplace32 0.1274 inplace64 0.1367 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1748 compile 0.7 s time 0.2 s
+right-2d b1 32x128x24 copy_scalar 0.008572 copy16 0.006928 copy32 0.008596 copy64 0.008807 inplace16 0.005213 inplace32 0.006668 inplace64 0.007268 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008496 compile 0.7 s time 0.2 s
+right-2d b1 32x4096x24 copy_scalar 0.1691 copy16 0.1162 copy32 0.1699 copy64 0.174 inplace16 0.117 inplace32 0.1627 inplace64 0.181 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1691 compile 0.7 s time 0.3 s
+right-2d b1 32x128x32 copy_scalar 0.009071 copy16 0.00694 copy32 0.008594 copy64 0.008812 inplace16 0.005208 inplace32 0.006827 inplace64 0.007418 lcopy16 nan lcopy32 nan lcopy64 nan default 0.005236 compile 0.7 s time 0.2 s
+right-2d b1 32x4096x32 copy_scalar 0.1862 copy16 0.1168 copy32 0.1722 copy64 0.1781 inplace16 0.1153 inplace32 0.1685 inplace64 0.1833 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1154 compile 0.7 s time 0.3 s
+right-2d b1 32x128x64 copy_scalar 0.009138 copy16 0.007077 copy32 0.008743 copy64 0.01208 inplace16 0.005208 inplace32 0.006832 inplace64 0.01009 lcopy16 nan lcopy32 nan lcopy64 nan default 0.005169 compile 0.7 s time 0.2 s
+right-2d b1 32x4096x64 copy_scalar 0.1869 copy16 0.1192 copy32 0.1752 copy64 0.2805 inplace16 0.1157 inplace32 0.1699 inplace64 0.2684 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1155 compile 0.7 s time 0.3 s
+right-2d b1 32x128x128 copy_scalar 0.009393 copy16 0.007218 copy32 0.009132 copy64 0.01228 inplace16 0.005209 inplace32 0.006984 inplace64 0.01046 lcopy16 nan lcopy32 nan lcopy64 nan default 0.005131 compile 0.7 s time 0.2 s
+right-2d b1 32x16x256 copy_scalar 0.004483 copy16 0.004158 copy32 0.004335 copy64 0.004611 inplace16 0.002089 inplace32 0.002256 inplace64 0.002715 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002107 compile 0.7 s time 0.2 s
+right-2d b1 32x256x256 copy_scalar 0.01652 copy16 0.01186 copy32 0.01551 copy64 0.0221 inplace16 0.008673 inplace32 0.01226 inplace64 0.01937 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008739 compile 0.7 s time 0.3 s
+right-2d b1 64x64x16 copy_scalar 0.00623 copy16 0.004976 copy32 0.005319 copy64 0.00585 inplace16 0.002855 inplace32 0.003669 inplace64 0.004131 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006107 compile 0.7 s time 0.2 s
+right-2d b1 64x1024x16 copy_scalar 0.04818 copy16 0.03112 copy32 0.03421 copy64 0.04305 inplace16 0.02975 inplace32 0.03281 inplace64 0.04153 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04809 compile 0.7 s time 0.3 s
+right-2d b1 64x64x24 copy_scalar 0.006553 copy16 0.004978 copy32 0.005976 copy64 0.007108 inplace16 0.002859 inplace32 0.004298 inplace64 0.005067 lcopy16 nan lcopy32 nan lcopy64 nan default 0.0065 compile 0.7 s time 0.2 s
+right-2d b1 64x1024x24 copy_scalar 0.04492 copy16 0.03133 copy32 0.04484 copy64 0.06161 inplace16 0.03013 inplace32 0.04211 inplace64 0.05455 lcopy16 nan lcopy32 nan lcopy64 nan default 0.04484 compile 0.7 s time 0.3 s
+right-2d b1 64x64x32 copy_scalar 0.006239 copy16 0.004994 copy32 0.005978 copy64 0.007 inplace16 0.00286 inplace32 0.004301 inplace64 0.005225 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002883 compile 0.7 s time 0.2 s
+right-2d b1 64x1024x32 copy_scalar 0.04874 copy16 0.03147 copy32 0.04548 copy64 0.05949 inplace16 0.02974 inplace32 0.04336 inplace64 0.05656 lcopy16 nan lcopy32 nan lcopy64 nan default 0.02977 compile 0.7 s time 0.3 s
+right-2d b1 64x64x64 copy_scalar 0.006335 copy16 0.0051 copy32 0.006144 copy64 0.008497 inplace16 0.002864 inplace32 0.004456 inplace64 0.006968 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002885 compile 0.7 s time 0.3 s
+right-2d b1 64x1024x64 copy_scalar 0.04896 copy16 0.03187 copy32 0.0465 copy64 0.08184 inplace16 0.02954 inplace32 0.04399 inplace64 0.07894 lcopy16 nan lcopy32 nan lcopy64 nan default 0.02975 compile 0.7 s time 0.3 s
+right-2d b1 64x128x128 copy_scalar 0.009618 copy16 0.007305 copy32 0.009145 copy64 0.0139 inplace16 0.00522 inplace32 0.006997 inplace64 0.0115 lcopy16 nan lcopy32 nan lcopy64 nan default 0.005259 compile 0.7 s time 0.2 s
+right-2d b1 64x16x256 copy_scalar 0.005026 copy16 0.004342 copy32 0.004338 copy64 0.004952 inplace16 0.002396 inplace32 0.002259 inplace64 0.003059 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002422 compile 0.7 s time 0.2 s
+right-2d b1 64x256x256 copy_scalar 0.01775 copy16 0.01499 copy32 0.01552 copy64 0.02523 inplace16 0.01061 inplace32 0.01236 inplace64 0.02123 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01061 compile 0.7 s time 0.3 s
+right-2d b1 128x128x16 copy_scalar 0.008978 copy16 0.006911 copy32 0.007401 copy64 0.008405 inplace16 0.005211 inplace32 0.00572 inplace64 0.006913 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008922 compile 0.7 s time 0.2 s
+right-2d b1 128x4096x16 copy_scalar 0.1845 copy16 0.1157 copy32 0.1306 copy64 0.1683 inplace16 0.1157 inplace32 0.1303 inplace64 0.1692 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1844 compile 0.7 s time 0.3 s
+right-2d b1 128x128x24 copy_scalar 0.008559 copy16 0.006935 copy32 0.008743 copy64 0.01068 inplace16 0.005216 inplace32 0.006886 inplace64 0.008212 lcopy16 nan lcopy32 nan lcopy64 nan default 0.00853 compile 0.7 s time 0.2 s
+right-2d b1 128x4096x24 copy_scalar 0.1706 copy16 0.1166 copy32 0.1728 copy64 0.2422 inplace16 0.1172 inplace32 0.1671 inplace64 0.2107 lcopy16 nan lcopy32 nan lcopy64 nan default 0.1706 compile 0.7 s time 0.3 s
+right-2d b1 128x128x32 copy_scalar 0.009016 copy16 0.006935 copy32 0.008755 copy64 0.01081 inplace16 0.005213 inplace32 0.006984 inplace64 0.00868 lcopy16 nan lcopy32 nan lcopy64 nan default 0.005243 compile 0.7 s time 0.2 s
+right-2d b1 128x16x64 copy_scalar 0.004148 copy16 0.003841 copy32 0.004169 copy64 0.004787 inplace16 0.002083 inplace32 0.002251 inplace64 0.003029 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002096 compile 0.7 s time 0.2 s
+right-2d b1 128x256x64 copy_scalar 0.01506 copy16 0.0107 copy32 0.01433 copy64 0.02378 inplace16 0.008731 inplace32 0.01235 inplace64 0.02101 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008735 compile 0.7 s time 0.3 s
+right-2d b1 128x64x128 copy_scalar 0.007075 copy16 0.006141 copy32 0.006306 copy64 0.008819 inplace16 0.003832 inplace32 0.004457 inplace64 0.006797 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003863 compile 0.7 s time 0.2 s
+right-2d b1 128x16x256 copy_scalar 0.004992 copy16 0.004852 copy32 0.004359 copy64 0.004929 inplace16 0.002825 inplace32 0.002319 inplace64 0.003043 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002876 compile 0.7 s time 0.2 s
+right-2d b1 128x256x256 copy_scalar 0.0281 copy16 0.0226 copy32 0.01568 copy64 0.02533 inplace16 0.01895 inplace32 0.01245 inplace64 0.02124 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01896 compile 0.7 s time 0.3 s
+right-2d b1 256x128x16 copy_scalar 0.008978 copy16 0.006937 copy32 0.007354 copy64 0.008506 inplace16 0.005211 inplace32 0.005723 inplace64 0.006957 lcopy16 nan lcopy32 nan lcopy64 nan default 0.008925 compile 0.7 s time 0.2 s
+right-2d b1 256x16x24 copy_scalar 0.003844 copy16 0.0039 copy32 0.004037 copy64 0.00429 inplace16 0.002092 inplace32 0.002249 inplace64 0.002552 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003874 compile 0.7 s time 0.2 s
+right-2d b1 256x256x24 copy_scalar 0.01379 copy16 0.01053 copy32 0.01383 copy64 0.01802 inplace16 0.008826 inplace32 0.01204 inplace64 0.01488 lcopy16 nan lcopy32 nan lcopy64 nan default 0.01387 compile 0.7 s time 0.2 s
+right-2d b1 256x64x32 copy_scalar 0.006568 copy16 0.005295 copy32 0.006144 copy64 0.007254 inplace16 0.00297 inplace32 0.004455 inplace64 0.00538 lcopy16 nan lcopy32 nan lcopy64 nan default 0.002895 compile 0.7 s time 0.2 s
+right-2d b1 256x1024x32 copy_scalar 0.04899 copy16 0.03183 copy32 0.04612 copy64 0.0624 inplace16 0.02992 inplace32 0.04401 inplace64 0.05738 lcopy16 nan lcopy32 nan lcopy64 nan default 0.02984 compile 0.7 s time 0.3 s
+right-2d b1 256x128x64 copy_scalar 0.009918 copy16 0.008822 copy32 0.008931 copy64 0.0138 inplace16 0.006329 inplace32 0.007037 inplace64 0.0116 lcopy16 nan lcopy32 nan lcopy64 nan default 0.006295 compile 0.7 s time 0.2 s
+right-2d b1 256x64x128 copy_scalar 0.009065 copy16 0.00807 copy32 0.006477 copy64 0.008826 inplace16 0.005722 inplace32 0.00448 inplace64 0.006807 lcopy16 nan lcopy32 nan lcopy64 nan default 0.005752 compile 0.7 s time 8 s
+right-2d b1 256x16x256 copy_scalar 0.006288 copy16 0.005671 copy32 0.004994 copy64 0.004996 inplace16 0.003662 inplace32 0.002899 inplace64 0.003169 lcopy16 nan lcopy32 nan lcopy64 nan default 0.003691 compile 0.7 s time 0.2 s

@@ -51,7 +51,7 @@ constexpr std::uint32_t ring_entries = 1024, command_slot_bytes = 128;
 // Channel semaphores only reach 40 bit addresses, so everything stays below that.
 constexpr std::uint64_t address_base = 0x1000000000ull, address_bytes = (1ull << 40) - address_base;
 constexpr std::uint64_t channel_range_bytes = 0x4000000;
-enum Signal : unsigned { compute_slot, copy_slot, finished_stages_slot };
+enum Signal : unsigned { compute_slot, copy_slot };
 
 std::uint64_t round_up(std::uint64_t value, std::uint64_t to) { return (value + to - 1) / to * to; }
 
@@ -88,6 +88,25 @@ const char *error_name(std::uint32_t code) {
   case 69: return "a kernel hit an illegal instruction or state";
   default: return "the channel was reset";
   }
+}
+
+// Warp errors that RM's own kernel log named for the codes the SM reported, on
+// the GPUs Nerve was verified on. __trap() raises an illegal instruction
+// encoding, and a shared or local access out of range, such as a stack
+// overflow, an out-of-range address.
+const char *warp_error_name(std::uint32_t code) {
+  switch (code) {
+  case 0x9: return "an illegal instruction encoding";
+  case 0xe: return "an out-of-range address";
+  case 0xf: return "a misaligned address";
+  default: return nullptr;
+  }
+}
+
+std::string hex(std::uint64_t value) {
+  char text[24];
+  std::snprintf(text, sizeof text, "0x%llx", static_cast<unsigned long long>(value));
+  return text;
 }
 
 // NV_PFAULT_ACCESS_TYPE in NVIDIA's dev_fault.h, the same on Ampere and Blackwell.
@@ -430,11 +449,11 @@ void Gpu::give_control(Control &c) noexcept {
   c = {};
 }
 
-void Gpu::open_channel(Channel &c, std::uint32_t engine_class) {
+void Gpu::open_channel(Channel &c, std::uint32_t engine_class, std::uint32_t slots) {
   c.notifier = allocate_notifier();
   c.ring = take_control(ring_entries * 8, page);
   c.userd = take_control(page, page);
-  c.commands = take_control(command_slots * command_slot_bytes, page);
+  c.commands = take_control(slots * command_slot_bytes, page);
   std::memset(c.userd.host, 0, page);
   const Memory &slab = slabs[c.userd.slab].memory;
   NV_CHANNEL_ALLOC_PARAMS p{};
@@ -579,8 +598,8 @@ void Gpu::bring_up() {
   share_params.flags = NV_CTXSHARE_ALLOCATION_FLAGS_SUBCONTEXT_ASYNC;
   share = rm_alloc(group, FERMI_CONTEXT_SHARE_A, &share_params, "creating a context share");
 
-  open_channel(compute, generation->compute);
-  open_channel(copy, generation->copy);
+  open_channel(compute, generation->compute, command_slots);
+  open_channel(copy, generation->copy, 1);
   NV83DE_ALLOC_PARAMETERS attach{0, root, compute.object};
   debugger = rm_alloc(device, GT200_DEBUGGER, &attach, "attaching a debugger");
   NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS schedule{};
@@ -588,6 +607,8 @@ void Gpu::bring_up() {
   rm_control(group, NVA06C_CTRL_CMD_GPFIFO_SCHEDULE, schedule, "scheduling the channels");
 
   signal = allocate_pinned(page);
+  finished_stages = take_control(64, 64);
+  std::memset(finished_stages.host, 0, 64);
   staging = allocate_pinned(staging_bytes);
 }
 
@@ -669,28 +690,34 @@ void Gpu::wait(unsigned slot, std::uint32_t sequence) {
       // The channel stops at a fault, so the oldest unfinished submission faulted.
       const std::uint32_t oldest = signals[compute_slot] + 1;
       const bool queued = c == &compute && static_cast<std::int32_t>(submitted - oldest) >= 0;
-      const Submission running = queued ? submissions[oldest % command_slots] : Submission{};
-      poison = "error " + std::to_string(error.info32) + " while " +
-               (running.what ? *running.what : std::string(c == &compute ? "computing" : "copying")) + ": " +
-               error_name(error.info32);
-      // The SM error state would map the faulting program counter to a stage,
-      // but RM reads it only on virtual GPUs and refuses it here.
-      const std::uint32_t done = signals[finished_stages_slot];
-      const std::string stage = done < running.stages.size() ? "stage " + running.stages[done] : "";
+      const Work none{c == &compute ? "computing" : "copying", {}};
+      const Work &running = queued ? *submissions[oldest % command_slots] : none;
+      poison = "error " + std::to_string(error.info32) + " while " + running.what + ": " + error_name(error.info32);
+      const std::uint32_t done = *reinterpret_cast<const volatile std::uint32_t *>(finished_stages.host);
+      const std::string stage = done < running.stages.size() ? "stage " + running.stages[done].name : "";
       NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS faults{};
       try {
         rm_control(debugger, NV83DE_CTRL_CMD_DEBUG_READ_MMU_FAULT_INFO, faults, "reading the faulting address");
       } catch (const std::runtime_error &unread) {
         poison += std::string("; ") + unread.what();
       }
-      if (faults.count && faults.count <= std::size(faults.mmuFaultInfoList)) {
+      const bool mmu = faults.count && faults.count <= std::size(faults.mmuFaultInfoList);
+      if (mmu) {
         const auto &newest = faults.mmuFaultInfoList[faults.count - 1];
-        char address[24];
-        std::snprintf(address, sizeof address, "0x%llx", static_cast<unsigned long long>(newest.faultAddress));
-        poison += "; " + (stage.empty() ? std::string("the GPU") : stage) + " faulted " + access_name(newest.accessType) + " " + address;
-      } else if (!stage.empty()) {
-        poison += "; " + stage + " was running";
+        // The MMU reports the 4 KiB page an access hit, not its address.
+        poison += "; " + (stage.empty() ? std::string("the GPU") : stage) + " faulted " + access_name(newest.accessType) +
+                  " the page at " + hex(newest.faultAddress);
       }
+      // A misaligned access to an unmapped page raises both.
+      std::string warp, unread;
+      try {
+        if (c == &compute) warp = warp_error(running, done);
+      } catch (const std::runtime_error &e) {
+        unread = e.what();
+      }
+      if (!warp.empty()) poison += "; " + warp;
+      else if (!mmu && !stage.empty()) poison += "; " + stage + " was running";
+      if (!unread.empty()) poison += "; " + unread;
       fail("the GPU reported " + poison + "; the context is now unusable");
     }
     const auto now = std::chrono::steady_clock::now();
@@ -699,28 +726,66 @@ void Gpu::wait(unsigned slot, std::uint32_t sequence) {
   }
 }
 
-void Gpu::queue(const Commands &body, const std::string &what, std::span<const std::string> stages) {
+std::string Gpu::warp_error(const Work &running, size_t stage) {
+  auto mapping = std::make_unique<NV2080_CTRL_GR_GET_SM_TO_GPC_TPC_MAPPINGS_PARAMS>();
+  auto states = std::make_unique<NV83DE_CTRL_DEBUG_READ_ALL_SM_ERROR_STATES_PARAMS>();
+  rm_control(subdevice, NV2080_CTRL_CMD_GR_GET_SM_TO_GPC_TPC_MAPPINGS, *mapping, "counting the SMs");
+  const std::uint32_t sms = mapping->smCount;
+  std::optional<NV83DE_SM_ERROR_STATE_REGISTERS> first;
+  std::uint32_t reporting = 0;
+  for (std::uint32_t start = 0; start < sms; start += NV83DE_CTRL_DEBUG_MAX_SMS_PER_CALL) {
+    *states = {};
+    states->hTargetChannel = compute.handle;
+    states->startingSM = start;
+    states->numSMsToRead = std::min(sms - start, NV83DE_CTRL_DEBUG_MAX_SMS_PER_CALL);
+    rm_control(debugger, NV83DE_CTRL_CMD_DEBUG_READ_ALL_SM_ERROR_STATES, *states, "reading the SMs' error state");
+    for (std::uint32_t i = 0; i < states->numSMsToRead; ++i) {
+      const auto &sm = states->smErrorStateArray[i];
+      if (!(sm.hwwWarpEsr & WARP_ESR_ERROR_MASK)) continue;
+      ++reporting;
+      if (!first) first = sm;
+    }
+  }
+  if (!first) return "";
+  const std::uint32_t code = first->hwwWarpEsr & WARP_ESR_ERROR_MASK;
+  const std::uint64_t pc = first->hwwWarpEsrPc64;
+  auto holds = [&](size_t s) { return s < running.stages.size() && pc - running.stages[s].code_address < running.stages[s].code_bytes; };
+  for (size_t s = 0; !holds(stage) && s < running.stages.size(); ++s)
+    if (holds(s)) stage = s;
+  std::string text = stage < running.stages.size() ? "stage " + running.stages[stage].name : "the GPU";
+  const char *name = warp_error_name(code);
+  text += std::string(" stopped on ") + (name ? std::string(name) + " (warp error " + hex(code) + ")" : "warp error " + hex(code));
+  if (first->hwwEsrAddr) text += " accessing " + hex(first->hwwEsrAddr);
+  text += holds(stage) ? " at offset " + hex(pc - running.stages[stage].code_address) + " of its code" : " at " + hex(pc);
+  return text + ", on " + std::to_string(reporting) + (reporting == 1 ? " SM" : " SMs");
+}
+
+void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work, bool wait_for_idle) {
   const std::uint32_t sequence = submitted + 1;
   finish(sequence - command_slots);
   const std::uint64_t stages_word = finished_stages_signal(), sequence_word = signal.address + compute_slot * 4;
-  // Host methods run in channel order. The release at the end waits until this
-  // submission's launches finish, which also holds back the next submission's
-  // launches, so the reset at the start follows the previous launches.
+  // Host methods run in channel order. A submission's launches end with the
+  // channel's acquire of the finished-stages word (launch()), which holds
+  // back the release at the end and the next submission's commands until they
+  // finish, so the reset at the start follows the previous launches. One
+  // without launches, or whose launches also write timestamps, which the
+  // acquire does not order, waits for the GPU to go idle as well.
   Commands c;
   c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO, {low(stages_word), high(stages_word), 0, 0, NVC56F_SEM_EXECUTE_RELEASE});
   c.append(body);
   c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,
-        {low(sequence_word), high(sequence_word), sequence, 0, NVC56F_SEM_EXECUTE_RELEASE_WFI});
+        {low(sequence_word), high(sequence_word), sequence, 0,
+         wait_for_idle ? NVC56F_SEM_EXECUTE_RELEASE_WFI : NVC56F_SEM_EXECUTE_RELEASE});
   const std::uint64_t at = (sequence % command_slots) * command_slot_bytes;
   std::memcpy(compute.commands.host + at, c.words, c.count * 4);
-  submissions[sequence % command_slots] = {&what, stages};
   submit(compute, compute.commands.address + at, c.count);
+  // Copying the pointer on every launch cost a waited-for launch 0.08 us.
+  if (std::shared_ptr<const Work> &slot = submissions[sequence % command_slots]; slot != work) slot = work;
   submitted = sequence;
   ++compute_submissions;
 }
 
-void Gpu::launch(std::uint64_t descriptor, const std::string &what, std::span<const std::string> stages,
-                    std::uint64_t start_stamp) {
+void Gpu::launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp) {
   Commands c;
   if (caches_stale)
     c.add(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI,
@@ -732,7 +797,16 @@ void Gpu::launch(std::uint64_t descriptor, const std::string &what, std::span<co
            NVC56F_SEM_EXECUTE_RELEASE_WFI | NVC56F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT | NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_PCAS_A, {static_cast<std::uint32_t>(descriptor >> 8)});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SEND_SIGNALING_PCAS2_B, {NVC6C0_SEND_SIGNALING_PCAS2_B_PCAS_ACTION_PREFETCH_SCHEDULE});
-  queue(c, what, stages);
+  // Each launch descriptor counts itself into the finished-stages word as it
+  // finishes, so the word reaches the number of launches once the last one
+  // finished, its writes made visible to the host by its barrier. The channel
+  // waits for that here, as libcuda's channel waits for its kernel's release.
+  // A launch that raised a warp error makes no release, so the run reports its
+  // own error; on Blackwell it still counts as finished for a wait-for-idle.
+  const std::uint64_t stages_word = finished_stages_signal();
+  c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,
+        {low(stages_word), high(stages_word), static_cast<std::uint32_t>(work->stages.size()), 0, NVC56F_SEM_EXECUTE_ACQ_CIRC_GEQ});
+  queue(c, work, start_stamp != 0);
   caches_stale = false;
 }
 
@@ -752,7 +826,7 @@ void Gpu::drain_before_free() noexcept {
   }
 }
 
-std::uint64_t Gpu::finished_stages_signal() const { return signal.address + finished_stages_slot * 4; }
+std::uint64_t Gpu::finished_stages_signal() const { return finished_stages.address; }
 
 void Gpu::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes) {
   const std::uint64_t released = signal.address + copy_slot * 4;
@@ -794,7 +868,7 @@ void Gpu::need_stack(std::uint32_t bytes_per_thread) {
   bytes_per_thread = static_cast<std::uint32_t>(round_up(bytes_per_thread, 32));
   if (bytes_per_thread <= stack_bytes) return;
   const std::uint64_t per_tpc = round_up(round_up(std::uint64_t(bytes_per_thread) * 32, 0x200) * warps_per_sm * sms_per_tpc, 0x8000);
-  static const std::string configuring = "configuring kernel stack memory";
+  static const auto configuring = std::make_shared<const Work>(Work{"configuring kernel stack memory", {}});
   Memory grown = allocate(round_up(per_tpc * tpcs_per_gpc * gpcs, 0x20000));
   Commands c;
   if (!compute.bound) {
@@ -805,7 +879,7 @@ void Gpu::need_stack(std::uint32_t bytes_per_thread) {
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_A, {high(grown.address), low(grown.address)});
   c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_NON_THROTTLED_A, {high(per_tpc), low(per_tpc), 0xff});
   try {
-    queue(c, configuring, {});
+    queue(c, configuring, true);
     drain();
   } catch (...) {
     release(grown);

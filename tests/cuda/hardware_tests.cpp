@@ -1383,6 +1383,27 @@ static void automatic_tile(bool reuse) {
   auto kernel = CudaJitKernel::compile(std::move(generated), options);
   equal_bits(kernel.run(), std::vector<float>(512 * 512, expected), "automatic tiled fused values");
 }
+static void automatic_aligned_tiles(bool reuse) {
+  HostRandom rng(31);
+  for (auto [rows, inner, columns, right, tile] :
+       {std::tuple{128, 128, 128, false, 16}, {256, 128, 128, false, 32}, {16, 128, 1024, false, 16},
+        {16, 128, 1024, true, 16}, {128, 128, 112, false, 0}, {128, 112, 128, false, 0}, {65, 1024, 64, false, 0},
+        {128, 129, 128, false, 0}}) {
+    const auto lhs = host_random(rng, {rows, inner}), rhs = host_random(rng, {inner, columns});
+    const auto stored_rhs = right ? host_permute(rhs, {1, 0}) : rhs;
+    auto x = std::make_shared<Tensor>(lhs.shape, lhs.values);
+    auto y = std::make_shared<Tensor>(stored_rhs.shape, stored_rhs.values);
+    GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+    auto generated = generate(matmul(x, right ? transpose(y) : y), go);
+    const std::string tag = "automatic tile under the size threshold " + std::to_string(rows) + "x" +
+                            std::to_string(inner) + "x" + std::to_string(columns) + (right ? " right view" : "");
+    check(cuda_tile_of(generated.plan.stages.back()) == tile &&
+              generated.launches.size() == (right ? 2u : 1u),
+          tag + (tile ? " takes the " + std::to_string(tile) + " tile" : " stays scalar"));
+    auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+    equal_bits(run_poisoned(kernel, tag), host_matmul(lhs, rhs).values, tag);
+  }
+}
 static void automatic_view_tiles(bool reuse) {
   HostRandom rng(29);
   const int m = 520, k = 500, n = 517;
@@ -1414,7 +1435,8 @@ static void automatic_view_tiles(bool reuse) {
         generated.launches[0].grid_x == 81, "automatic view tile of one view on both sides reads in place");
   auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
   equal_bits(kernel.run(), host_matmul(square, square).values, "automatic view tile of one view on both sides");
-  for (auto [rows, inner, columns, tile] : {std::tuple{64, 1024, 1024, 32}, {64, 4096, 64, 16}, {24, 1024, 1024, 16}}) {
+  for (auto [rows, inner, columns, tile] : {std::tuple{64, 1024, 1024, 32}, {64, 4096, 64, 16}, {24, 1024, 1024, 16},
+                                             {32, 1024, 32, 16}, {128, 1024, 128, 16}, {64, 32768, 16, 16}}) {
     const auto lhs = host_random(rng, {rows, inner}), rhs = host_random(rng, {inner, columns});
     const auto stored_lhs = host_permute(lhs, {1, 0});
     auto x = std::make_shared<Tensor>(stored_lhs.shape, stored_lhs.values);
@@ -1425,6 +1447,53 @@ static void automatic_view_tiles(bool reuse) {
     check(copied.launches.size() == 2 && cuda_tile_of(copied.plan.stages.at(1)) == tile, tag + " tiles the copy");
     auto copied_kernel = CudaJitKernel::compile(std::move(copied), shared_options(reuse));
     equal_bits(run_poisoned(copied_kernel, tag), host_matmul(lhs, rhs).values, tag);
+  }
+}
+static void automatic_wide_left_views(bool reuse) {
+  HostRandom rng(41);
+  for (auto [batches, rows, inner, columns] : {std::tuple{1, 784, 512, 64}, {8, 64, 512, 64}}) {
+    const std::vector<int> lhs_shape = batches == 1 ? std::vector<int>{rows, inner} : std::vector<int>{batches, rows, inner};
+    const std::vector<int> rhs_shape = batches == 1 ? std::vector<int>{inner, columns} : std::vector<int>{batches, inner, columns};
+    const auto lhs = host_random(rng, lhs_shape), rhs = host_random(rng, rhs_shape);
+    const auto stored_lhs = host_permute(lhs, batches == 1 ? std::vector<int>{1, 0} : std::vector<int>{0, 2, 1});
+    auto x = std::make_shared<Tensor>(stored_lhs.shape, stored_lhs.values);
+    auto y = std::make_shared<Tensor>(rhs.shape, rhs.values);
+    GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+    auto generated = generate(matmul(transpose(x), y), go);
+    const std::string tag = "automatic 32x32 tile over a left view " + std::to_string(batches) + "x" +
+                            std::to_string(rows) + "x" + std::to_string(inner) + "x" + std::to_string(columns);
+    check(generated.launches.size() == 1 && cuda_tile_of(generated.plan.stages.at(0)) == 32, tag + " reads in place");
+    auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+    equal_bits(run_poisoned(kernel, tag), host_matmul(lhs, rhs).values, tag);
+  }
+}
+static void automatic_batched_right_views(bool reuse) {
+  HostRandom rng(43);
+  const int h = 4, t = 128, d = 32, qh = 8, qt = 64;
+  const auto a = host_random(rng, {h, 64, 256}), b = host_random(rng, {h, 64, 256});
+  const auto probs = host_random(rng, {h, t, t}), v = host_random(rng, {t, h * d});
+  const auto q = host_random(rng, {qt, qh * d}), k = host_random(rng, {qt, qh * d});
+  auto input = [](const HostTensor &x) { return std::make_shared<Tensor>(x.shape, x.values); };
+  auto host_heads = [&](const HostTensor &x, int heads) {
+    const int rows = x.shape[0];
+    return host_permute({{rows, heads, d}, x.values}, {1, 0, 2});
+  };
+  auto heads = [&](const HostTensor &x, int heads) {
+    return permute(reshape(input(x), {x.shape[0], heads, d}), {1, 0, 2});
+  };
+  const std::tuple<const char *, std::shared_ptr<Tensor>, HostTensor, int> cases[] = {
+      {"a @ transpose(b)", matmul(input(a), transpose(input(b))), host_matmul(a, host_permute(b, {0, 2, 1})), 16},
+      {"PV", matmul(input(probs), heads(v, h)), host_matmul(probs, host_heads(v, h)), 16},
+      {"QK^T", matmul(heads(q, qh), transpose(heads(k, qh))),
+       host_matmul(host_heads(q, qh), host_permute(host_heads(k, qh), {0, 2, 1})), 32}};
+  for (const auto &[what, root, expected, tile] : cases) {
+    const std::string tag = std::string("automatic batched tile under the size threshold over ") + what;
+    GenerateOptions go{genType::CUDA}; go.schedule = ScheduleMode::Default;
+    auto generated = generate(root, go);
+    check(generated.launches.size() == 1 && cuda_tile_of(generated.plan.stages.at(0)) == tile,
+          tag + " reads the views in place");
+    auto kernel = CudaJitKernel::compile(std::move(generated), shared_options(reuse));
+    equal_bits(run_poisoned(kernel, tag), expected.values, tag);
   }
 }
 static void automatic_batched_tiles(bool reuse) {
@@ -1915,9 +1984,12 @@ int main(int argc,char **argv) {
         runs += walked;
       }
       automatic_tile(reuse);
+      automatic_aligned_tiles(reuse);
       tiled_epilogue_oracle(reuse);
       for (int tile : {16, 64}) view_tiles(reuse, tile);
       automatic_view_tiles(reuse);
+      automatic_wide_left_views(reuse);
+      automatic_batched_right_views(reuse);
       automatic_batched_tiles(reuse);
       small_view_tiles(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})

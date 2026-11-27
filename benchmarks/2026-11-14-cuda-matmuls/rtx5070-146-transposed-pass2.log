@@ -1,0 +1,332 @@
+Default does not tile right-2d b1 16x1024x16 in place: scalar; scalar
+right-2d b1 16x1024x16 copy_scalar 0.02049 copy_tile 0.01953 copy_wide nan inplace_tile nan default nan compile 0.2 s time 5e+01 s
+Default does not tile right-2d b1 16x4096x16 in place: scalar; scalar
+right-2d b1 16x4096x16 copy_scalar 0.07753 copy_tile 0.07374 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 16x16384x16 in place: scalar; scalar
+right-2d b1 16x16384x16 copy_scalar 0.3054 copy_tile 0.2903 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 16x1024x24 in place: scalar; scalar
+right-2d b1 16x1024x24 copy_scalar 0.02064 copy_tile 0.01971 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 16x4096x24 in place: scalar; scalar
+right-2d b1 16x4096x24 copy_scalar 0.07807 copy_tile 0.07435 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 16x16384x24 in place: scalar; scalar
+right-2d b1 16x16384x24 copy_scalar 0.3079 copy_tile 0.2927 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.07 s
+Default does not tile right-2d b1 16x1024x31 in place: scalar; scalar
+right-2d b1 16x1024x31 copy_scalar 0.02066 copy_tile 0.02015 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile right-2d b1 16x4096x31 in place: scalar; scalar
+right-2d b1 16x4096x31 copy_scalar 0.07799 copy_tile 0.07595 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 16x16384x31 in place: scalar; scalar
+right-2d b1 16x16384x31 copy_scalar 0.3072 copy_tile 0.2991 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.08 s
+Default does not tile right-2d b1 16x1024x32 in place: scalar; scalar
+right-2d b1 16x1024x32 copy_scalar 0.02079 copy_tile 0.01988 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 16x4096x32 in place: scalar; scalar
+right-2d b1 16x4096x32 copy_scalar 0.07863 copy_tile 0.075 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 16x16384x32 in place: scalar; scalar
+right-2d b1 16x16384x32 copy_scalar 0.3097 copy_tile 0.2952 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.08 s
+Default does not tile right-2d b1 16x1024x64 in place: scalar; scalar
+right-2d b1 16x1024x64 copy_scalar 0.02021 copy_tile 0.02024 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 16x4096x64 in place: scalar; scalar
+right-2d b1 16x4096x64 copy_scalar 0.07552 copy_tile 0.07621 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.08 s
+right-2d b1 16x16384x64 copy_scalar 0.2969 copy_tile 0.3002 copy_wide nan inplace_tile 0.2909 default nan compile 0.3 s time 0.2 s
+Default does not tile right-2d b1 16x1024x256 in place: scalar; scalar
+right-2d b1 16x1024x256 copy_scalar 0.02458 copy_tile 0.02438 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.08 s
+right-2d b1 16x4096x256 copy_scalar 0.09259 copy_tile 0.09225 copy_wide nan inplace_tile 0.07331 default nan compile 0.3 s time 0.2 s
+right-2d b1 16x16384x256 copy_scalar 0.3854 copy_tile 0.3878 copy_wide nan inplace_tile 0.3156 default nan compile 0.3 s time 0.6 s
+right-2d b1 16x1024x1024 copy_scalar 0.04674 copy_tile 0.04073 copy_wide nan inplace_tile 0.02197 default nan compile 0.3 s time 0.2 s
+right-2d b1 16x4096x1024 copy_scalar 0.1804 copy_tile 0.1583 copy_wide nan inplace_tile 0.08761 default nan compile 0.3 s time 0.6 s
+right-2d b1 16x16384x1024 copy_scalar 1.063 copy_tile 0.9417 copy_wide nan inplace_tile 0.5421 default nan compile 0.4 s time 2 s
+Default does not tile right-2d b1 24x1024x16 in place: scalar; scalar
+right-2d b1 24x1024x16 copy_scalar 0.0205 copy_tile 0.01957 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 24x4096x16 in place: scalar; scalar
+right-2d b1 24x4096x16 copy_scalar 0.07749 copy_tile 0.07376 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 24x16384x16 in place: scalar; scalar
+right-2d b1 24x16384x16 copy_scalar 0.3054 copy_tile 0.2906 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 24x1024x24 in place: scalar; scalar
+right-2d b1 24x1024x24 copy_scalar 0.02069 copy_tile 0.01972 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 24x4096x24 in place: scalar; scalar
+right-2d b1 24x4096x24 copy_scalar 0.07825 copy_tile 0.07438 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 24x16384x24 in place: scalar; scalar
+right-2d b1 24x16384x24 copy_scalar 0.3083 copy_tile 0.2926 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.08 s
+Default does not tile right-2d b1 24x1024x31 in place: scalar; scalar
+right-2d b1 24x1024x31 copy_scalar 0.02078 copy_tile 0.02018 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 24x4096x31 in place: scalar; scalar
+right-2d b1 24x4096x31 copy_scalar 0.0781 copy_tile 0.07595 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 24x16384x31 in place: scalar; scalar
+right-2d b1 24x16384x31 copy_scalar 0.308 copy_tile 0.2991 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.09 s
+Default does not tile right-2d b1 24x1024x32 in place: scalar; scalar
+right-2d b1 24x1024x32 copy_scalar 0.02079 copy_tile 0.01989 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 24x4096x32 in place: scalar; scalar
+right-2d b1 24x4096x32 copy_scalar 0.0786 copy_tile 0.07485 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 24x16384x32 in place: scalar; scalar
+right-2d b1 24x16384x32 copy_scalar 0.3098 copy_tile 0.2948 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.1 s
+Default does not tile right-2d b1 24x1024x64 in place: scalar; scalar
+right-2d b1 24x1024x64 copy_scalar 0.02025 copy_tile 0.02016 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 24x4096x64 in place: scalar; scalar
+right-2d b1 24x4096x64 copy_scalar 0.07555 copy_tile 0.07583 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.09 s
+right-2d b1 24x16384x64 copy_scalar 0.2969 copy_tile 0.2987 copy_wide nan inplace_tile 0.2905 default nan compile 0.3 s time 0.3 s
+Default does not tile right-2d b1 24x1024x256 in place: scalar; scalar
+right-2d b1 24x1024x256 copy_scalar 0.02468 copy_tile 0.02433 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.09 s
+right-2d b1 24x4096x256 copy_scalar 0.09273 copy_tile 0.09197 copy_wide nan inplace_tile 0.07348 default nan compile 0.3 s time 0.3 s
+right-2d b1 24x16384x256 copy_scalar 0.388 copy_tile 0.3896 copy_wide nan inplace_tile 0.3154 default nan compile 0.3 s time 0.8 s
+right-2d b1 24x1024x1024 copy_scalar 0.04784 copy_tile 0.05366 copy_wide nan inplace_tile 0.03293 default nan compile 0.3 s time 0.3 s
+right-2d b1 24x4096x1024 copy_scalar 0.1872 copy_tile 0.2086 copy_wide nan inplace_tile 0.1279 default nan compile 0.3 s time 0.9 s
+right-2d b1 24x16384x1024 copy_scalar 1.067 copy_tile 0.9392 copy_wide nan inplace_tile 0.5493 default nan compile 0.4 s time 3 s
+Default does not tile right-2d b1 31x1024x16 in place: scalar; scalar
+right-2d b1 31x1024x16 copy_scalar 0.02054 copy_tile 0.0196 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile right-2d b1 31x4096x16 in place: scalar; scalar
+right-2d b1 31x4096x16 copy_scalar 0.07763 copy_tile 0.07388 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 31x16384x16 in place: scalar; scalar
+right-2d b1 31x16384x16 copy_scalar 0.3056 copy_tile 0.2909 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 31x1024x24 in place: scalar; scalar
+right-2d b1 31x1024x24 copy_scalar 0.02068 copy_tile 0.0197 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 31x4096x24 in place: scalar; scalar
+right-2d b1 31x4096x24 copy_scalar 0.07826 copy_tile 0.07433 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 31x16384x24 in place: scalar; scalar
+right-2d b1 31x16384x24 copy_scalar 0.3083 copy_tile 0.2927 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.09 s
+Default does not tile right-2d b1 31x1024x31 in place: scalar; scalar
+right-2d b1 31x1024x31 copy_scalar 0.02074 copy_tile 0.02016 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 31x4096x31 in place: scalar; scalar
+right-2d b1 31x4096x31 copy_scalar 0.07812 copy_tile 0.07595 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 31x16384x31 in place: scalar; scalar
+right-2d b1 31x16384x31 copy_scalar 0.308 copy_tile 0.2991 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.1 s
+Default does not tile right-2d b1 31x1024x32 in place: scalar; scalar
+right-2d b1 31x1024x32 copy_scalar 0.02082 copy_tile 0.01987 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 31x4096x32 in place: scalar; scalar
+right-2d b1 31x4096x32 copy_scalar 0.07858 copy_tile 0.07485 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.07 s
+Default does not tile right-2d b1 31x16384x32 in place: scalar; scalar
+right-2d b1 31x16384x32 copy_scalar 0.3098 copy_tile 0.2948 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.1 s
+Default does not tile right-2d b1 31x1024x64 in place: scalar; scalar
+right-2d b1 31x1024x64 copy_scalar 0.02023 copy_tile 0.02016 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 31x4096x64 in place: scalar; scalar
+right-2d b1 31x4096x64 copy_scalar 0.07555 copy_tile 0.07583 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.1 s
+right-2d b1 31x16384x64 copy_scalar 0.2969 copy_tile 0.2988 copy_wide nan inplace_tile 0.2905 default nan compile 0.3 s time 0.3 s
+Default does not tile right-2d b1 31x1024x256 in place: scalar; scalar
+right-2d b1 31x1024x256 copy_scalar 0.02468 copy_tile 0.02427 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.1 s
+right-2d b1 31x4096x256 copy_scalar 0.09287 copy_tile 0.09196 copy_wide nan inplace_tile 0.07345 default nan compile 0.3 s time 0.3 s
+right-2d b1 31x16384x256 copy_scalar 0.3856 copy_tile 0.3872 copy_wide nan inplace_tile 0.3128 default nan compile 0.3 s time 1 s
+right-2d b1 31x1024x1024 copy_scalar 0.06089 copy_tile 0.0537 copy_wide nan inplace_tile 0.03307 default nan compile 0.2 s time 0.4 s
+right-2d b1 31x4096x1024 copy_scalar 0.2369 copy_tile 0.2078 copy_wide nan inplace_tile 0.1282 default nan compile 0.3 s time 1 s
+right-2d b1 31x16384x1024 copy_scalar 1.073 copy_tile 0.9368 copy_wide nan inplace_tile 0.5499 default nan compile 0.4 s time 4 s
+Default does not tile right-2d b1 32x1024x16 in place: scalar; scalar
+right-2d b1 32x1024x16 copy_scalar 0.02054 copy_tile 0.01976 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 32x4096x16 in place: scalar; scalar
+right-2d b1 32x4096x16 copy_scalar 0.07758 copy_tile 0.07457 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 32x16384x16 in place: scalar; scalar
+right-2d b1 32x16384x16 copy_scalar 0.3058 copy_tile 0.2936 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.07 s
+Default does not tile right-2d b1 32x1024x24 in place: scalar; scalar
+right-2d b1 32x1024x24 copy_scalar 0.02065 copy_tile 0.0199 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 32x4096x24 in place: scalar; scalar
+right-2d b1 32x4096x24 copy_scalar 0.07827 copy_tile 0.0752 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile right-2d b1 32x16384x24 in place: scalar; scalar
+right-2d b1 32x16384x24 copy_scalar 0.3083 copy_tile 0.2968 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.09 s
+Default does not tile right-2d b1 32x1024x31 in place: scalar; scalar
+right-2d b1 32x1024x31 copy_scalar 0.02081 copy_tile 0.02023 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 32x4096x31 in place: scalar; scalar
+right-2d b1 32x4096x31 copy_scalar 0.07811 copy_tile 0.07627 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.07 s
+Default does not tile right-2d b1 32x16384x31 in place: scalar; scalar
+right-2d b1 32x16384x31 copy_scalar 0.308 copy_tile 0.3005 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.1 s
+right-2d b1 32x1024x32 copy_scalar 0.02084 copy_tile 0.01999 copy_wide 0.02821 inplace_tile 0.01898 default nan compile 0.3 s time 0.1 s
+right-2d b1 32x4096x32 copy_scalar 0.07855 copy_tile 0.07542 copy_wide 0.1084 inplace_tile 0.07381 default nan compile 0.3 s time 0.1 s
+right-2d b1 32x16384x32 copy_scalar 0.3097 copy_tile 0.2975 copy_wide 0.429 inplace_tile 0.2931 default nan compile 0.3 s time 0.2 s
+right-2d b1 32x1024x64 copy_scalar 0.02019 copy_tile 0.02047 copy_wide 0.02913 inplace_tile 0.01898 default nan compile 0.3 s time 0.1 s
+right-2d b1 32x4096x64 copy_scalar 0.07563 copy_tile 0.07641 copy_wide 0.1119 inplace_tile 0.07381 default nan compile 0.3 s time 0.2 s
+right-2d b1 32x16384x64 copy_scalar 0.309 copy_tile 0.3204 copy_wide 0.4628 inplace_tile 0.3112 default nan compile 0.3 s time 0.4 s
+right-2d b1 32x1024x256 copy_scalar 0.02469 copy_tile 0.02474 copy_wide 0.03329 inplace_tile 0.01902 default nan compile 0.3 s time 0.2 s
+right-2d b1 32x4096x256 copy_scalar 0.09382 copy_tile 0.09365 copy_wide 0.1284 inplace_tile 0.07518 default nan compile 0.3 s time 0.4 s
+right-2d b1 32x16384x256 copy_scalar 0.3877 copy_tile 0.3958 copy_wide 0.5363 inplace_tile 0.3212 default nan compile 0.4 s time 1 s
+right-2d b1 32x1024x1024 copy_scalar 0.06019 copy_tile 0.05363 copy_wide 0.04802 inplace_tile 0.03327 default nan compile 0.3 s time 0.4 s
+right-2d b1 32x4096x1024 copy_scalar 0.2315 copy_tile 0.2056 copy_wide 0.1891 inplace_tile 0.1287 default nan compile 0.4 s time 1 s
+right-2d b1 32x16384x1024 copy_scalar 1.054 copy_tile 0.94 copy_wide 1.07 inplace_tile 0.5431 default nan compile 0.4 s time 4 s
+Default does not tile right-2d b1 64x1024x16 in place: scalar; scalar
+right-2d b1 64x1024x16 copy_scalar 0.0206 copy_tile 0.01975 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 64x4096x16 in place: scalar; scalar
+right-2d b1 64x4096x16 copy_scalar 0.07771 copy_tile 0.07457 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+right-2d b1 64x16384x16 copy_scalar 0.3061 copy_tile 0.2938 copy_wide nan inplace_tile 0.293 default nan compile 0.2 s time 0.1 s
+Default does not tile right-2d b1 64x1024x24 in place: scalar; scalar
+right-2d b1 64x1024x24 copy_scalar 0.02072 copy_tile 0.01988 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 64x4096x24 in place: scalar; scalar
+right-2d b1 64x4096x24 copy_scalar 0.07832 copy_tile 0.07523 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.07 s
+right-2d b1 64x16384x24 copy_scalar 0.3086 copy_tile 0.2968 copy_wide nan inplace_tile 0.2953 default nan compile 0.3 s time 0.2 s
+Default does not tile right-2d b1 64x1024x31 in place: scalar; scalar
+right-2d b1 64x1024x31 copy_scalar 0.02077 copy_tile 0.02025 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile right-2d b1 64x4096x31 in place: scalar; scalar
+right-2d b1 64x4096x31 copy_scalar 0.07828 copy_tile 0.07631 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.08 s
+right-2d b1 64x16384x31 copy_scalar 0.3083 copy_tile 0.3007 copy_wide nan inplace_tile 0.298 default nan compile 0.3 s time 0.2 s
+right-2d b1 64x1024x32 copy_scalar 0.02082 copy_tile 0.01999 copy_wide 0.02889 inplace_tile 0.01899 default nan compile 0.3 s time 0.1 s
+right-2d b1 64x4096x32 copy_scalar 0.07871 copy_tile 0.07549 copy_wide 0.111 inplace_tile 0.07388 default nan compile 0.3 s time 0.1 s
+right-2d b1 64x16384x32 copy_scalar 0.31 copy_tile 0.2977 copy_wide 0.4402 inplace_tile 0.2934 default nan compile 0.3 s time 0.2 s
+right-2d b1 64x1024x64 copy_scalar 0.02018 copy_tile 0.02048 copy_wide 0.02916 inplace_tile 0.01899 default nan compile 0.3 s time 0.1 s
+right-2d b1 64x4096x64 copy_scalar 0.07566 copy_tile 0.07648 copy_wide 0.1119 inplace_tile 0.07393 default nan compile 0.3 s time 0.2 s
+right-2d b1 64x16384x64 copy_scalar 0.3114 copy_tile 0.3221 copy_wide 0.4642 inplace_tile 0.3126 default nan compile 0.3 s time 0.6 s
+right-2d b1 64x1024x256 copy_scalar 0.03224 copy_tile 0.02588 copy_wide 0.03331 inplace_tile 0.02277 default nan compile 0.3 s time 0.2 s
+right-2d b1 64x4096x256 copy_scalar 0.1217 copy_tile 0.09909 copy_wide 0.1283 inplace_tile 0.08951 default nan compile 0.3 s time 0.6 s
+right-2d b1 64x16384x256 copy_scalar 0.4955 copy_tile 0.4255 copy_wide 0.5456 inplace_tile 0.3797 default nan compile 0.4 s time 2 s
+right-2d b1 64x256x1024 copy_scalar 0.02499 copy_tile 0.02088 copy_wide 0.01714 inplace_tile 0.01549 default nan compile 0.3 s time 0.1 s
+right-2d b1 64x1024x1024 copy_scalar 0.1002 copy_tile 0.0793 copy_wide 0.06288 inplace_tile 0.05923 default nan compile 0.3 s time 0.6 s
+right-2d b1 64x4096x1024 copy_scalar 0.4025 copy_tile 0.3109 copy_wide 0.2508 inplace_tile 0.2352 default nan compile 0.4 s time 2 s
+right-2d b1 64x16384x1024 copy_scalar 1.63 copy_tile 1.394 copy_wide 1.066 inplace_tile 1.029 default nan compile 0.4 s time 8 s
+Default does not tile left-2d b1 16x1024x16 in place: scalar; scalar
+left-2d b1 16x1024x16 copy_scalar 0.02063 copy_tile 0.01964 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 16x4096x16 in place: scalar; scalar
+left-2d b1 16x4096x16 copy_scalar 0.07755 copy_tile 0.07384 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 16x16384x16 in place: scalar; scalar
+left-2d b1 16x16384x16 copy_scalar 0.3066 copy_tile 0.2916 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 16x1024x24 in place: scalar; scalar
+left-2d b1 16x1024x24 copy_scalar 0.02076 copy_tile 0.01976 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 16x4096x24 in place: scalar; scalar
+left-2d b1 16x4096x24 copy_scalar 0.07793 copy_tile 0.07411 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 16x16384x24 in place: scalar; scalar
+left-2d b1 16x16384x24 copy_scalar 0.3077 copy_tile 0.2927 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile left-2d b1 16x1024x31 in place: scalar; scalar
+left-2d b1 16x1024x31 copy_scalar 0.02068 copy_tile 0.02006 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 16x4096x31 in place: scalar; scalar
+left-2d b1 16x4096x31 copy_scalar 0.07754 copy_tile 0.0754 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 16x16384x31 in place: scalar; scalar
+left-2d b1 16x16384x31 copy_scalar 0.3057 copy_tile 0.2976 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile left-2d b1 16x1024x32 in place: scalar; scalar
+left-2d b1 16x1024x32 copy_scalar 0.02077 copy_tile 0.01982 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 16x4096x32 in place: scalar; scalar
+left-2d b1 16x4096x32 copy_scalar 0.07796 copy_tile 0.07433 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 16x16384x32 in place: scalar; scalar
+left-2d b1 16x16384x32 copy_scalar 0.308 copy_tile 0.2932 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile left-2d b1 16x1024x64 in place: scalar; scalar
+left-2d b1 16x1024x64 copy_scalar 0.01986 copy_tile 0.01981 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 16x4096x64 in place: scalar; scalar
+left-2d b1 16x4096x64 copy_scalar 0.07375 copy_tile 0.07442 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+left-2d b1 16x16384x64 copy_scalar 0.2906 copy_tile 0.2939 copy_wide nan inplace_tile 0.3558 default 0.294 compile 0.3 s time 0.1 s
+Default does not tile left-2d b1 16x1024x256 in place: scalar; scalar
+left-2d b1 16x1024x256 copy_scalar 0.02 copy_tile 0.01983 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+left-2d b1 16x4096x256 copy_scalar 0.0746 copy_tile 0.07448 copy_wide nan inplace_tile 0.08962 default 0.07446 compile 0.3 s time 0.1 s
+left-2d b1 16x16384x256 copy_scalar 0.3298 copy_tile 0.3136 copy_wide nan inplace_tile 0.3804 default 0.3135 compile 0.4 s time 0.2 s
+left-2d b1 16x1024x1024 copy_scalar 0.0277 copy_tile 0.02137 copy_wide nan inplace_tile 0.03514 default 0.02142 compile 0.3 s time 0.1 s
+left-2d b1 16x4096x1024 copy_scalar 0.1042 copy_tile 0.08145 copy_wide nan inplace_tile 0.139 default 0.08133 compile 0.4 s time 0.2 s
+left-2d b1 16x16384x1024 copy_scalar 0.6388 copy_tile 0.5341 copy_wide nan inplace_tile 0.6312 default 0.5343 compile 0.4 s time 0.3 s
+Default does not tile left-2d b1 24x1024x16 in place: scalar; scalar
+left-2d b1 24x1024x16 copy_scalar 0.02074 copy_tile 0.0198 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 24x4096x16 in place: scalar; scalar
+left-2d b1 24x4096x16 copy_scalar 0.07805 copy_tile 0.0743 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 24x16384x16 in place: scalar; scalar
+left-2d b1 24x16384x16 copy_scalar 0.3091 copy_tile 0.2944 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile left-2d b1 24x1024x24 in place: scalar; scalar
+left-2d b1 24x1024x24 copy_scalar 0.02087 copy_tile 0.01987 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 24x4096x24 in place: scalar; scalar
+left-2d b1 24x4096x24 copy_scalar 0.07849 copy_tile 0.07459 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 24x16384x24 in place: scalar; scalar
+left-2d b1 24x16384x24 copy_scalar 0.3108 copy_tile 0.2952 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile left-2d b1 24x1024x31 in place: scalar; scalar
+left-2d b1 24x1024x31 copy_scalar 0.02078 copy_tile 0.02012 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 24x4096x31 in place: scalar; scalar
+left-2d b1 24x4096x31 copy_scalar 0.07804 copy_tile 0.07579 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 24x16384x31 in place: scalar; scalar
+left-2d b1 24x16384x31 copy_scalar 0.3093 copy_tile 0.3002 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 24x1024x32 in place: scalar; scalar
+left-2d b1 24x1024x32 copy_scalar 0.02086 copy_tile 0.01985 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 24x4096x32 in place: scalar; scalar
+left-2d b1 24x4096x32 copy_scalar 0.07841 copy_tile 0.07459 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 24x16384x32 in place: scalar; scalar
+left-2d b1 24x16384x32 copy_scalar 0.3106 copy_tile 0.2956 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile left-2d b1 24x1024x64 in place: scalar; scalar
+left-2d b1 24x1024x64 copy_scalar 0.01985 copy_tile 0.01983 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 24x4096x64 in place: scalar; scalar
+left-2d b1 24x4096x64 copy_scalar 0.07419 copy_tile 0.07441 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+left-2d b1 24x16384x64 copy_scalar 0.2934 copy_tile 0.2952 copy_wide nan inplace_tile 0.3546 default 0.2951 compile 0.3 s time 0.1 s
+Default does not tile left-2d b1 24x1024x256 in place: scalar; scalar
+left-2d b1 24x1024x256 copy_scalar 0.02028 copy_tile 0.01986 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+left-2d b1 24x4096x256 copy_scalar 0.07516 copy_tile 0.07455 copy_wide nan inplace_tile 0.08935 default 0.07456 compile 0.3 s time 0.1 s
+left-2d b1 24x16384x256 copy_scalar 0.3325 copy_tile 0.3151 copy_wide nan inplace_tile 0.3761 default 0.315 compile 0.3 s time 0.2 s
+left-2d b1 24x1024x1024 copy_scalar 0.02873 copy_tile 0.03447 copy_wide nan inplace_tile 0.04733 default 0.03443 compile 0.3 s time 0.1 s
+left-2d b1 24x4096x1024 copy_scalar 0.1113 copy_tile 0.1323 copy_wide nan inplace_tile 0.1866 default 0.1326 compile 0.3 s time 0.2 s
+left-2d b1 24x16384x1024 copy_scalar 0.6416 copy_tile 0.5464 copy_wide nan inplace_tile 0.735 default 0.547 compile 0.4 s time 0.3 s
+Default does not tile left-2d b1 31x1024x16 in place: scalar; scalar
+left-2d b1 31x1024x16 copy_scalar 0.02112 copy_tile 0.02012 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 31x4096x16 in place: scalar; scalar
+left-2d b1 31x4096x16 copy_scalar 0.07888 copy_tile 0.0752 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 31x16384x16 in place: scalar; scalar
+left-2d b1 31x16384x16 copy_scalar 0.3132 copy_tile 0.2985 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 31x1024x24 in place: scalar; scalar
+left-2d b1 31x1024x24 copy_scalar 0.02116 copy_tile 0.02013 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 31x4096x24 in place: scalar; scalar
+left-2d b1 31x4096x24 copy_scalar 0.07927 copy_tile 0.0754 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 31x16384x24 in place: scalar; scalar
+left-2d b1 31x16384x24 copy_scalar 0.3143 copy_tile 0.2988 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 31x1024x31 in place: scalar; scalar
+left-2d b1 31x1024x31 copy_scalar 0.02109 copy_tile 0.02049 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 31x4096x31 in place: scalar; scalar
+left-2d b1 31x4096x31 copy_scalar 0.0787 copy_tile 0.07654 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 31x16384x31 in place: scalar; scalar
+left-2d b1 31x16384x31 copy_scalar 0.3129 copy_tile 0.3039 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile left-2d b1 31x1024x32 in place: scalar; scalar
+left-2d b1 31x1024x32 copy_scalar 0.02117 copy_tile 0.02017 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 31x4096x32 in place: scalar; scalar
+left-2d b1 31x4096x32 copy_scalar 0.0792 copy_tile 0.07542 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 31x16384x32 in place: scalar; scalar
+left-2d b1 31x16384x32 copy_scalar 0.3143 copy_tile 0.2993 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+Default does not tile left-2d b1 31x1024x64 in place: scalar; scalar
+left-2d b1 31x1024x64 copy_scalar 0.0202 copy_tile 0.02017 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 31x4096x64 in place: scalar; scalar
+left-2d b1 31x4096x64 copy_scalar 0.07498 copy_tile 0.0753 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+left-2d b1 31x16384x64 copy_scalar 0.297 copy_tile 0.3001 copy_wide nan inplace_tile 0.3621 default 0.2988 compile 0.4 s time 0.1 s
+Default does not tile left-2d b1 31x1024x256 in place: scalar; scalar
+left-2d b1 31x1024x256 copy_scalar 0.02072 copy_tile 0.02013 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+left-2d b1 31x4096x256 copy_scalar 0.07602 copy_tile 0.07542 copy_wide nan inplace_tile 0.09055 default 0.07542 compile 0.3 s time 0.1 s
+left-2d b1 31x16384x256 copy_scalar 0.3399 copy_tile 0.321 copy_wide nan inplace_tile 0.384 default 0.321 compile 0.4 s time 0.2 s
+left-2d b1 31x1024x1024 copy_scalar 0.04194 copy_tile 0.03478 copy_wide nan inplace_tile 0.04797 default 0.03486 compile 0.3 s time 0.1 s
+left-2d b1 31x4096x1024 copy_scalar 0.1597 copy_tile 0.1324 copy_wide nan inplace_tile 0.1894 default 0.1325 compile 0.3 s time 0.2 s
+left-2d b1 31x16384x1024 copy_scalar 0.6564 copy_tile 0.5521 copy_wide nan inplace_tile 0.7414 default 0.5515 compile 0.4 s time 0.3 s
+Default does not tile left-2d b1 32x1024x16 in place: scalar; scalar
+left-2d b1 32x1024x16 copy_scalar 0.02117 copy_tile 0.02032 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 32x4096x16 in place: scalar; scalar
+left-2d b1 32x4096x16 copy_scalar 0.07908 copy_tile 0.07599 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 32x16384x16 in place: scalar; scalar
+left-2d b1 32x16384x16 copy_scalar 0.3138 copy_tile 0.3016 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 32x1024x24 in place: scalar; scalar
+left-2d b1 32x1024x24 copy_scalar 0.02126 copy_tile 0.02043 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 32x4096x24 in place: scalar; scalar
+left-2d b1 32x4096x24 copy_scalar 0.07938 copy_tile 0.07637 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 32x16384x24 in place: scalar; scalar
+left-2d b1 32x16384x24 copy_scalar 0.315 copy_tile 0.3036 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 32x1024x31 in place: scalar; scalar
+left-2d b1 32x1024x31 copy_scalar 0.02116 copy_tile 0.02063 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.04 s
+Default does not tile left-2d b1 32x4096x31 in place: scalar; scalar
+left-2d b1 32x4096x31 copy_scalar 0.079 copy_tile 0.07707 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 32x16384x31 in place: scalar; scalar
+left-2d b1 32x16384x31 copy_scalar 0.3134 copy_tile 0.3059 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.06 s
+left-2d b1 32x1024x32 copy_scalar 0.02119 copy_tile 0.02037 copy_wide 0.02861 inplace_tile 0.02286 default nan compile 0.3 s time 0.1 s
+left-2d b1 32x4096x32 copy_scalar 0.0793 copy_tile 0.07608 copy_wide 0.1091 inplace_tile 0.08932 default nan compile 0.3 s time 0.1 s
+left-2d b1 32x16384x32 copy_scalar 0.3149 copy_tile 0.3024 copy_wide 0.434 inplace_tile 0.3556 default 0.3026 compile 0.4 s time 0.1 s
+left-2d b1 32x1024x64 copy_scalar 0.02028 copy_tile 0.02054 copy_wide 0.0292 inplace_tile 0.02283 default nan compile 0.3 s time 0.1 s
+left-2d b1 32x4096x64 copy_scalar 0.07515 copy_tile 0.07577 copy_wide 0.1114 inplace_tile 0.0893 default nan compile 0.3 s time 0.1 s
+left-2d b1 32x16384x64 copy_scalar 0.2993 copy_tile 0.3032 copy_wide 0.4444 inplace_tile 0.3576 default 0.3031 compile 0.4 s time 0.2 s
+left-2d b1 32x1024x256 copy_scalar 0.02068 copy_tile 0.02058 copy_wide 0.02916 inplace_tile 0.02285 default nan compile 0.3 s time 0.1 s
+left-2d b1 32x4096x256 copy_scalar 0.07612 copy_tile 0.0762 copy_wide 0.1114 inplace_tile 0.08929 default 0.0762 compile 0.4 s time 0.2 s
+left-2d b1 32x16384x256 copy_scalar 0.3406 copy_tile 0.325 copy_wide 0.4667 inplace_tile 0.3774 default 0.3253 compile 0.4 s time 0.2 s
+left-2d b1 32x1024x1024 copy_scalar 0.04139 copy_tile 0.03487 copy_wide 0.02927 inplace_tile 0.04729 default 0.02928 compile 0.4 s time 0.2 s
+left-2d b1 32x4096x1024 copy_scalar 0.1572 copy_tile 0.1322 copy_wide 0.114 inplace_tile 0.1865 default 0.1141 compile 0.4 s time 0.2 s
+left-2d b1 32x16384x1024 copy_scalar 0.6535 copy_tile 0.5487 copy_wide 0.6646 inplace_tile 0.7373 default 0.6631 compile 0.5 s time 0.4 s
+Default does not tile left-2d b1 64x1024x16 in place: scalar; scalar
+left-2d b1 64x1024x16 copy_scalar 0.02169 copy_tile 0.02096 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 64x4096x16 in place: scalar; scalar
+left-2d b1 64x4096x16 copy_scalar 0.08136 copy_tile 0.07826 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+left-2d b1 64x16384x16 copy_scalar 0.3266 copy_tile 0.3107 copy_wide nan inplace_tile 0.3568 default 0.3107 compile 0.3 s time 0.1 s
+Default does not tile left-2d b1 64x1024x24 in place: scalar; scalar
+left-2d b1 64x1024x24 copy_scalar 0.02182 copy_tile 0.021 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 64x4096x24 in place: scalar; scalar
+left-2d b1 64x4096x24 copy_scalar 0.08157 copy_tile 0.0785 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+left-2d b1 64x16384x24 copy_scalar 0.3288 copy_tile 0.3125 copy_wide nan inplace_tile 0.3574 default 0.3124 compile 0.3 s time 0.1 s
+Default does not tile left-2d b1 64x1024x31 in place: scalar; scalar
+left-2d b1 64x1024x31 copy_scalar 0.02177 copy_tile 0.0212 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+Default does not tile left-2d b1 64x4096x31 in place: scalar; scalar
+left-2d b1 64x4096x31 copy_scalar 0.08123 copy_tile 0.07929 copy_wide nan inplace_tile nan default nan compile 0.2 s time 0.05 s
+left-2d b1 64x16384x31 copy_scalar 0.3246 copy_tile 0.3149 copy_wide nan inplace_tile 0.3626 default 0.3149 compile 0.3 s time 0.1 s
+left-2d b1 64x1024x32 copy_scalar 0.02182 copy_tile 0.02093 copy_wide 0.0299 inplace_tile 0.02284 default nan compile 0.3 s time 0.1 s
+left-2d b1 64x4096x32 copy_scalar 0.0815 copy_tile 0.07831 copy_wide 0.114 inplace_tile 0.08925 default nan compile 0.3 s time 0.1 s
+left-2d b1 64x16384x32 copy_scalar 0.3246 copy_tile 0.3158 copy_wide 0.4599 inplace_tile 0.3608 default 0.3136 compile 0.4 s time 0.2 s
+left-2d b1 64x1024x64 copy_scalar 0.02088 copy_tile 0.0211 copy_wide 0.02981 inplace_tile 0.02281 default nan compile 0.3 s time 0.1 s
+left-2d b1 64x4096x64 copy_scalar 0.07736 copy_tile 0.07823 copy_wide 0.1137 inplace_tile 0.08931 default 0.07824 compile 0.4 s time 0.1 s
+left-2d b1 64x16384x64 copy_scalar 0.3335 copy_tile 0.3281 copy_wide 0.4673 inplace_tile 0.37 default 0.3246 compile 0.4 s time 0.2 s
+left-2d b1 64x1024x256 copy_scalar 0.02883 copy_tile 0.02234 copy_wide 0.02982 inplace_tile 0.03519 default 0.02232 compile 0.4 s time 0.1 s
+left-2d b1 64x4096x256 copy_scalar 0.1068 copy_tile 0.0837 copy_wide 0.1136 inplace_tile 0.1383 default 0.0835 compile 0.4 s time 0.2 s
+left-2d b1 64x16384x256 copy_scalar 0.4576 copy_tile 0.3569 copy_wide 0.4832 inplace_tile 0.5525 default 0.3572 compile 0.4 s time 0.2 s
+left-2d b1 64x256x1024 copy_scalar 0.02074 copy_tile 0.01663 copy_wide 0.01287 inplace_tile 0.02238 default 0.01285 compile 0.4 s time 0.2 s
+left-2d b1 64x1024x1024 copy_scalar 0.08225 copy_tile 0.061 copy_wide 0.04472 inplace_tile 0.08717 default 0.04472 compile 0.4 s time 0.2 s
+left-2d b1 64x4096x1024 copy_scalar 0.3294 copy_tile 0.2378 copy_wide 0.1781 inplace_tile 0.3461 default 0.1781 compile 0.4 s time 0.3 s
+left-2d b1 64x16384x1024 copy_scalar 1.228 copy_tile 1.009 copy_wide 0.6886 inplace_tile 1.419 default 0.6904 compile 0.5 s time 0.5 s

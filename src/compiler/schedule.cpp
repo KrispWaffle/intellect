@@ -510,6 +510,7 @@ struct Partition {
   Views views;
   std::unordered_map<const IOp *, RowGroup> row_groups;
   std::unordered_set<const IOp *> attention_values;
+  std::unordered_set<const IOp *> copied_views;
 };
 
 std::unordered_map<const IOp *, const IOp *> epilogue_regions(const std::vector<IOpPtr> &order,
@@ -1684,6 +1685,10 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
   const auto views = automatic_views(graph, backend, mode);
   auto reread = stored_reread_values(graph, backend);
   const auto rereadable = rereadable_values(graph);
+  std::unordered_set<const IOp *> copied_views;
+  for (const auto &[operand, matmul] : select_views(graph))
+    if (!views.count(operand))
+      copied_views.insert(operand);
   auto result = partition(roots, graph.order, {}, {}, views);
   std::vector<Attention> attentions;
   if (backend == genType::WGSL && sum_order(mode, backend) == SumOrder::Reordered)
@@ -1720,6 +1725,7 @@ Partition select_partition(std::span<const IOpPtr> roots, const GraphInfo &graph
     const Fusions joined = result.epilogues;
     result = partition(roots, graph.order, result.epilogues, result.prologues, joined_views,
                        row_reductions, reread, rereadable);
+    result.copied_views = copied_views;
     if (backend == genType::WGSL)
       cap_wgsl_reads(result, roots, graph.order, reread, rereadable);
     std::unordered_set<const IOp *> materialized;
@@ -1804,7 +1810,7 @@ StagePlan selected_stage(const IOpPtr &value, const Partition &selected, genType
       stage.compute = fused->second;
     stage.schedule = mode == ScheduleMode::Baseline
                          ? baseline_recipe(stage, backend, stage.reason)
-                         : default_recipe(stage, backend, materialized, stage.reason);
+                         : default_recipe(stage, backend, materialized, stage.reason, selected.copied_views);
   }
   if (stage.compute && stage.compute != stage.value)
     stage.reason += stage.compute->op == Op::REDUCE

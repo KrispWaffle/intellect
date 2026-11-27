@@ -1,0 +1,6 @@
+cuda trap, good run, 0.120 ms: no error; output 0.000000
+cuda trap, faulting run, 106.340 ms: cuda device: cuEventSynchronize: CUDA_ERROR_LAUNCH_FAILED unspecified launch failure
+[trap exit 0]
+cuda misaligned, good run, 0.148 ms: no error; output 0.000000
+cuda misaligned, faulting run, 32.011 ms: cuda device: cuEventSynchronize: CUDA_ERROR_MISALIGNED_ADDRESS misaligned address
+[misaligned exit 0]

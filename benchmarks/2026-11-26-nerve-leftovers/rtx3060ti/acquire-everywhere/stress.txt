@@ -1,0 +1,5 @@
+NVIDIA GeForce RTX 3060 Ti, 575.57.08
+Nerve as it is:
+10000 calls of 64 launches of 512 blocks, plain loads: 0 stale reads in 83886080000
+no data cache invalidate at each launch (control):
+500 calls of 64 launches of 512 blocks, plain loads: 98243792 stale reads in 4194304000

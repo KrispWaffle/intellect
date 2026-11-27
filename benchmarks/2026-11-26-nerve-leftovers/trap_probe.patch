@@ -1,0 +1,68 @@
+diff --git a/src/backends/nerve/device.cpp b/src/backends/nerve/device.cpp
+index 937eaddb..b3a7cd45 100644
+--- a/src/backends/nerve/device.cpp
++++ b/src/backends/nerve/device.cpp
+@@ -603,6 +603,25 @@ void Gpu::bring_up() {
+   open_channel(copy, generation->copy, 1);
+   NV83DE_ALLOC_PARAMETERS attach{0, root, compute.object};
+   debugger = rm_alloc(device, GT200_DEBUGGER, &attach, "attaching a debugger");
++  // Probe only, never merged: NERVE_PROBE names settings to try on a trap.
++  if (const char *knobs = std::getenv("NERVE_PROBE")) {
++    const std::string probe = knobs;
++    auto has = [&](const char *k) { return probe.find(k) != std::string::npos; };
++    std::uint32_t mask = has("mask-none") ? 0 : has("mask-fatal") ? 1 : has("mask-trap") ? 3 : has("mask-all") ? 0xffff : ~0u;
++    if (mask != ~0u) rm_control(debugger, 0x83de0309, mask, "setting the exception mask");
++    if (has("keep-rc") || has("drop-rc")) {
++      std::uint8_t drop = has("drop-rc");
++      try {
++        rm_control(debugger, 0x83de0329, drop, "setting deferred RC");
++      } catch (const std::exception &e) {
++        std::fprintf(stderr, "probe: %s\n", e.what());
++      }
++    }
++    if (has("no-debugger")) {
++      rm_free(debugger);
++      debugger = 0;
++    }
++  }
+   NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS schedule{};
+   schedule.bEnable = 1;
+   rm_control(group, NVA06C_CTRL_CMD_GPFIFO_SCHEDULE, schedule, "scheduling the channels");
+@@ -855,6 +874,15 @@ void Gpu::download(void *data, std::uint64_t address, std::uint64_t bytes) {
+   }
+ }
+ 
++void Gpu::probe_trap_handler(std::uint64_t address) {
++  Commands c;
++  c.add(SUBCHANNEL_COMPUTE, 0x25f8, {high(address)});
++  c.add(SUBCHANNEL_COMPUTE, 0x25fc, {low(address)});
++  static const auto probing = std::make_shared<const Work>(Work{"setting a trap handler", {}});
++  queue(c, probing);
++  drain();
++}
++
+ void Gpu::need_stack(std::uint32_t bytes_per_thread) {
+   bytes_per_thread = static_cast<std::uint32_t>(round_up(bytes_per_thread, 32));
+   if (bytes_per_thread <= stack_bytes) return;
+@@ -864,6 +892,8 @@ void Gpu::need_stack(std::uint32_t bytes_per_thread) {
+   Commands c;
+   if (!compute.bound) {
+     c.add(SUBCHANNEL_COMPUTE, SET_OBJECT, {generation->compute});
++    if (const char *knobs = std::getenv("NERVE_PROBE"); knobs && std::string(knobs).find("shader-exceptions") != std::string::npos)
++      c.add(SUBCHANNEL_COMPUTE, 0x1528, {1});
+     c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_LOCAL_MEMORY_WINDOW_A, {high(stack_window), low(stack_window)});
+     c.add(SUBCHANNEL_COMPUTE, NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A, {high(shared_window), low(shared_window)});
+   }
+diff --git a/src/backends/nerve/device_internal.hpp b/src/backends/nerve/device_internal.hpp
+index 31779d4a..46230d49 100644
+--- a/src/backends/nerve/device_internal.hpp
++++ b/src/backends/nerve/device_internal.hpp
+@@ -104,6 +104,8 @@ struct Gpu {
+   static constexpr std::uint32_t start_stamp_payload = 1;
+   void launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp = 0);
+   void drain();
++  // Probe only, never merged.
++  void probe_trap_handler(std::uint64_t address);
+   // What the SMs' error state says about the last error, as a GPU error's
+   // message names it; empty when no SM holds one. nerve.hardware also reads it
+   // after a run that reported nothing.

@@ -26,7 +26,7 @@ ctest --preset debug -R '^deep\.'            # by name
 | `tests/schedule/` | Kernel plans, loop transformations, prologue fusion, numeric cases under the default schedule, schedule moves and search | `schedule.*` |
 | `tests/execution/` | The device-first `Kernel` API, the function JIT, programs and their plans and storage, and the CLI on top of them | `execution`, `execution.*` |
 | `tests/cuda/` | CUDA source, metadata and tuning keys; NVRTC; GPU hardware | `cuda.*` |
-| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, address and access; f16 and bf16 inputs; functions with placed tensors | `nerve.unit`, `nerve.hardware`, `nerve.storage`, `nerve.placement` |
+| `tests/nerve/` | Nerve: the device-code reader, generation selection, cubin cache keys and address ranges without a GPU; kernels, hand-written kernels, transfers, device buffers, queued runs, stage timing, the cubin cache, runs beside a CUDA context, and GPU faults that name their stage, page and access in any launch of a kernel or program; f16 and bf16 inputs; functions with placed tensors | `nerve.unit`, `nerve.hardware`, `nerve.storage`, `nerve.placement` |
 | `tests/webgpu/` | WGSL source, browser export and `intellect export`; Dawn and headless Chromium runs on the GPU | `webgpu.*` |
 | `tests/tools/` | `tools/` scripts, and the policy check of the suite itself | `tools.*` |
 | `tests/examples/` | The programs in `examples/`, run through the CLI, the benchmark workers, and the benchmark artifact validator | `example.*` |
@@ -547,8 +547,12 @@ properties.
   compiler it checks a schedule search's trace against what `search_schedule`
   returned: each source line and each plan's source listed once, the requested
   plan's source equal to the kernel's source step and the selected plan's to
-  the returned kernel's, and, in a search whose trial compiles may take 1 ms,
-  every moved plan rejected with a reason that says it timed out. `viz.layout`
+  the returned kernel's, in a search whose trial compiles may take 1 ms,
+  every moved plan rejected with a reason that says it timed out, and in a
+  search whose budget ends its first batch while it times it, that batch
+  listed with each plan it compiled and none timed. A child the program starts
+  holds neither viz's port, a connection it accepted, nor its upload's
+  connection to a relay. `viz.layout`
   runs the viewer's layout code under Node.js when it is installed, then opens
   the Metrics tab of a trace with training and system metrics, opened from a
   file with a long name, in Chromium
@@ -564,7 +568,8 @@ properties.
   too many to line up.
   `viz.stages` checks stage entries and their merging, with a rejection case
   per rule, that merged stages in the trace `viz` writes have the same
-  code, and that closing and reopening a kernel list entry keeps the selection. `example.viz` writes the viewer page.
+  code, that closing and reopening a kernel list entry keeps the selection,
+  and that a schedule search's batch the budget ended selects no plan. `example.viz` writes the viewer page.
   `viz.relay` starts `intellect relay` in a directory of its own, uploads a
   `VIZ=1` trace to it and opens it by code. A live run's later chunks carry
   only the source lines and plan sources it has not sent, and a clear or a
@@ -659,6 +664,17 @@ properties.
   default schedule. A C or LLVM kernel that
   [splits a sum](performance.md#cpu-split-sums) is checked bit for bit against
   a reference that adds in the same order, and the split kernels are counted.
+  They are the only test that compiles the `Default` plan of every numeric
+  case each of C, LLVM and assembly supports: 534 of their 1,934 C kernels (184 of them forced-block
+  and forced-lane variants), 534 of 1,934 LLVM and 150 of 1,236 assembly
+  kernels differ from the Baseline groups' (split sums, lanes, fused stages),
+  and the rest are byte-identical to them. On the RTX 5070 machine the four
+  that run there take 87 to 91 s of test time, 4% of the full suite's 2,232 s,
+  which ran in 16 minutes at `--parallel 4`. Each backend group
+  compiles its kernels as one file, so by the identical kernels' share of
+  them, skipping those would save roughly 27 s, too little for the code to
+  skip them
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
 - `schedule.prologue.plan`, `schedule.prologue.native`,
   `schedule.prologue.cuda`: which permutes, broadcasts and random draws a
   reduction or matmul fuses as its prologue on each backend, and which it

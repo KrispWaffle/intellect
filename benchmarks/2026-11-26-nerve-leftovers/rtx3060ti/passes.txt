@@ -1,0 +1,286 @@
+start pass 1 2026-11-26T17:40:12-08:00 load 1.48 1.79 2.47
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 0 %
+pass 1 main chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.64 us  (min 4.58, max 4.69; 7 rounds)
+nerve, queued                      median     2.26 us  (min 2.26, max 2.27; 7 rounds)
+libcuda graph, waits               median     4.08 us  (min 4.06, max 4.13; 7 rounds)
+pass 1 main chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    57.96 us  (min 56.56, max 66.31; 7 rounds)
+nerve, queued                      median    55.49 us  (min 54.28, max 63.90; 7 rounds)
+libcuda graph, waits               median    57.62 us  (min 56.71, max 61.03; 7 rounds)
+pass 1 main chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   132.32 us  (min 131.45, max 151.36; 7 rounds)
+nerve, queued                      median   130.68 us  (min 129.87, max 137.66; 7 rounds)
+libcuda graph, waits               median   134.01 us  (min 133.15, max 136.24; 7 rounds)
+pass 1 main step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.32 us  (min 129.93, max 138.11; 9 rounds)
+cuda backend, direct, function call median   129.21 us  (min 128.85, max 136.88; 9 rounds)
+cuda backend, direct, program run() median   120.59 us  (min 120.32, max 127.62; 9 rounds)
+cuda backend, graphs               median   114.89 us  (min 114.47, max 119.60; 9 rounds)
+cuda backend, graphs, function call median   113.80 us  (min 113.43, max 118.41; 9 rounds)
+cuda backend, graphs, program run() median   104.91 us  (min 104.69, max 109.05; 9 rounds)
+nerve                              median   109.33 us  (min 109.01, max 113.38; 9 rounds)
+nerve, function call               median   108.38 us  (min 108.07, max 112.37; 9 rounds)
+nerve, program run()               median   107.91 us  (min 107.61, max 111.88; 9 rounds)
+pass 1 head chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.04 us  (min 4.03, max 4.19; 7 rounds)
+nerve, queued                      median     1.64 us  (min 1.63, max 1.67; 7 rounds)
+libcuda graph, waits               median     4.07 us  (min 4.05, max 4.10; 7 rounds)
+pass 1 head chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    56.61 us  (min 56.27, max 65.75; 7 rounds)
+nerve, queued                      median    54.23 us  (min 54.00, max 63.27; 7 rounds)
+libcuda graph, waits               median    57.02 us  (min 56.98, max 61.52; 7 rounds)
+pass 1 head chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   131.84 us  (min 131.78, max 152.68; 7 rounds)
+nerve, queued                      median   130.11 us  (min 130.10, max 137.61; 7 rounds)
+libcuda graph, waits               median   134.07 us  (min 134.01, max 136.59; 7 rounds)
+pass 1 head step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.91 us  (min 130.36, max 137.70; 9 rounds)
+cuda backend, direct, function call median   129.72 us  (min 129.23, max 136.51; 9 rounds)
+cuda backend, direct, program run() median   120.93 us  (min 120.60, max 127.27; 9 rounds)
+cuda backend, graphs               median   115.10 us  (min 114.57, max 119.72; 9 rounds)
+cuda backend, graphs, function call median   113.95 us  (min 113.44, max 118.51; 9 rounds)
+cuda backend, graphs, program run() median   105.09 us  (min 104.69, max 109.20; 9 rounds)
+nerve                              median   109.25 us  (min 108.91, max 113.34; 9 rounds)
+nerve, function call               median   108.26 us  (min 107.93, max 112.26; 9 rounds)
+nerve, program run()               median   107.80 us  (min 107.48, max 111.76; 9 rounds)
+pass 1 no-finished-stages chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.55 us  (min 4.52, max 4.61; 7 rounds)
+nerve, queued                      median     2.23 us  (min 2.23, max 2.24; 7 rounds)
+libcuda graph, waits               median     4.08 us  (min 4.06, max 4.10; 7 rounds)
+pass 1 no-finished-stages chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    57.99 us  (min 56.87, max 66.43; 7 rounds)
+nerve, queued                      median    55.55 us  (min 54.69, max 63.93; 7 rounds)
+libcuda graph, waits               median    57.72 us  (min 57.04, max 61.25; 7 rounds)
+pass 1 no-finished-stages chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   132.41 us  (min 132.30, max 152.00; 7 rounds)
+nerve, queued                      median   130.67 us  (min 130.65, max 138.09; 7 rounds)
+libcuda graph, waits               median   133.99 us  (min 133.97, max 136.79; 7 rounds)
+pass 1 no-finished-stages step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.37 us  (min 129.90, max 137.39; 9 rounds)
+cuda backend, direct, function call median   129.27 us  (min 128.82, max 136.28; 9 rounds)
+cuda backend, direct, program run() median   120.61 us  (min 120.32, max 127.22; 9 rounds)
+cuda backend, graphs               median   114.50 us  (min 114.29, max 119.07; 9 rounds)
+cuda backend, graphs, function call median   113.46 us  (min 113.25, max 118.02; 9 rounds)
+cuda backend, graphs, program run() median   104.74 us  (min 104.57, max 108.76; 9 rounds)
+nerve                              median   109.33 us  (min 109.18, max 113.30; 9 rounds)
+nerve, function call               median   108.38 us  (min 108.24, max 112.34; 9 rounds)
+nerve, program run()               median   107.93 us  (min 107.79, max 111.88; 9 rounds)
+pass 1 no-acquire chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.60 us  (min 4.58, max 4.68; 7 rounds)
+nerve, queued                      median     2.28 us  (min 2.28, max 2.29; 7 rounds)
+libcuda graph, waits               median     4.10 us  (min 4.08, max 4.18; 7 rounds)
+pass 1 no-acquire chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    58.25 us  (min 56.95, max 66.34; 7 rounds)
+nerve, queued                      median    55.71 us  (min 54.70, max 63.96; 7 rounds)
+libcuda graph, waits               median    57.85 us  (min 57.06, max 60.95; 7 rounds)
+pass 1 no-acquire chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   132.33 us  (min 132.30, max 150.57; 7 rounds)
+nerve, queued                      median   130.66 us  (min 130.66, max 137.79; 7 rounds)
+libcuda graph, waits               median   134.03 us  (min 133.99, max 136.25; 7 rounds)
+pass 1 no-acquire step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.99 us  (min 130.04, max 137.21; 9 rounds)
+cuda backend, direct, function call median   129.73 us  (min 128.89, max 136.04; 9 rounds)
+cuda backend, direct, program run() median   120.88 us  (min 120.31, max 127.11; 9 rounds)
+cuda backend, graphs               median   115.23 us  (min 114.39, max 119.23; 9 rounds)
+cuda backend, graphs, function call median   114.03 us  (min 113.27, max 118.10; 9 rounds)
+cuda backend, graphs, program run() median   105.11 us  (min 104.64, max 108.92; 9 rounds)
+nerve                              median   109.80 us  (min 109.39, max 113.43; 9 rounds)
+nerve, function call               median   108.72 us  (min 108.39, max 112.43; 9 rounds)
+nerve, program run()               median   108.21 us  (min 107.92, max 111.93; 9 rounds)
+pass 1 program-queued chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.06 us  (min 4.04, max 4.12; 7 rounds)
+nerve, queued                      median     1.63 us  (min 1.62, max 1.67; 7 rounds)
+libcuda graph, waits               median     4.06 us  (min 4.05, max 4.10; 7 rounds)
+pass 1 program-queued chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    56.53 us  (min 56.33, max 65.69; 7 rounds)
+nerve, queued                      median    54.14 us  (min 54.03, max 62.08; 7 rounds)
+libcuda graph, waits               median    57.10 us  (min 57.03, max 60.58; 7 rounds)
+pass 1 program-queued chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   131.76 us  (min 131.72, max 150.82; 7 rounds)
+nerve, queued                      median   130.06 us  (min 130.05, max 137.06; 7 rounds)
+libcuda graph, waits               median   133.99 us  (min 133.97, max 136.07; 7 rounds)
+pass 1 program-queued step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.65 us  (min 130.38, max 137.45; 9 rounds)
+cuda backend, direct, function call median   129.40 us  (min 129.14, max 136.21; 9 rounds)
+cuda backend, direct, program run() median   120.73 us  (min 120.50, max 127.12; 9 rounds)
+cuda backend, graphs               median   114.92 us  (min 114.64, max 119.54; 9 rounds)
+cuda backend, graphs, function call median   113.72 us  (min 113.42, max 118.33; 9 rounds)
+cuda backend, graphs, program run() median   104.81 us  (min 104.72, max 109.02; 9 rounds)
+nerve                              median   109.02 us  (min 108.92, max 113.17; 9 rounds)
+nerve, function call               median   107.96 us  (min 107.87, max 112.09; 9 rounds)
+nerve, program run()               median     1.77 us  (min 1.75, max 1.87; 9 rounds)
+pass 1 head waits
+4-byte download, nothing queued: median 3.28 us
+4-byte download after 16 queued launches: median 306.35 us
+waiting for 16 queued launches and downloading their result: median 309.98 us
+201 rounds; every download read its value and every queued launch ran
+pass 1 download-no-drain waits
+4-byte download, nothing queued: median 3.38 us
+4-byte download after 16 queued launches: median 3.14 us
+waiting for 16 queued launches and downloading their result: median 309.36 us
+201 rounds; every download read its value and every queued launch ran
+end pass 1 2026-11-26T17:41:09-08:00 load 1.21 1.66 2.38
+start pass 2 2026-11-26T17:41:09-08:00 load 1.21 1.66 2.38
+NVIDIA GeForce RTX 3060 Ti, 575.57.08, 84 %
+pass 2 main chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.60 us  (min 4.58, max 4.75; 7 rounds)
+nerve, queued                      median     2.27 us  (min 2.26, max 2.27; 7 rounds)
+libcuda graph, waits               median     4.09 us  (min 4.06, max 4.18; 7 rounds)
+pass 2 main chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    58.10 us  (min 56.97, max 66.40; 7 rounds)
+nerve, queued                      median    55.76 us  (min 54.71, max 63.95; 7 rounds)
+libcuda graph, waits               median    57.66 us  (min 57.02, max 62.34; 7 rounds)
+pass 2 main chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   132.34 us  (min 132.29, max 152.57; 7 rounds)
+nerve, queued                      median   130.64 us  (min 130.64, max 138.34; 7 rounds)
+libcuda graph, waits               median   134.01 us  (min 134.00, max 137.07; 7 rounds)
+pass 2 main step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.44 us  (min 129.86, max 137.24; 9 rounds)
+cuda backend, direct, function call median   129.31 us  (min 128.79, max 136.10; 9 rounds)
+cuda backend, direct, program run() median   120.64 us  (min 120.33, max 127.03; 9 rounds)
+cuda backend, graphs               median   114.45 us  (min 114.24, max 119.22; 9 rounds)
+cuda backend, graphs, function call median   113.39 us  (min 113.20, max 118.13; 9 rounds)
+cuda backend, graphs, program run() median   104.67 us  (min 104.56, max 108.81; 9 rounds)
+nerve                              median   109.19 us  (min 108.91, max 113.15; 9 rounds)
+nerve, function call               median   108.23 us  (min 107.97, max 112.20; 9 rounds)
+nerve, program run()               median   107.72 us  (min 107.51, max 111.72; 9 rounds)
+pass 2 head chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.03 us  (min 4.03, max 4.07; 7 rounds)
+nerve, queued                      median     1.62 us  (min 1.62, max 1.63; 7 rounds)
+libcuda graph, waits               median     4.06 us  (min 4.06, max 4.19; 7 rounds)
+pass 2 head chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    56.56 us  (min 56.30, max 65.69; 7 rounds)
+nerve, queued                      median    54.22 us  (min 54.03, max 63.27; 7 rounds)
+libcuda graph, waits               median    57.15 us  (min 57.00, max 61.51; 7 rounds)
+pass 2 head chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   131.78 us  (min 131.75, max 152.52; 7 rounds)
+nerve, queued                      median   130.08 us  (min 130.06, max 137.55; 7 rounds)
+libcuda graph, waits               median   134.00 us  (min 133.98, max 136.53; 7 rounds)
+pass 2 head step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.42 us  (min 130.17, max 137.63; 9 rounds)
+cuda backend, direct, function call median   129.27 us  (min 129.01, max 136.45; 9 rounds)
+cuda backend, direct, program run() median   120.71 us  (min 120.48, max 127.35; 9 rounds)
+cuda backend, graphs               median   114.66 us  (min 114.46, max 119.14; 9 rounds)
+cuda backend, graphs, function call median   113.52 us  (min 113.32, max 117.99; 9 rounds)
+cuda backend, graphs, program run() median   104.87 us  (min 104.68, max 108.80; 9 rounds)
+nerve                              median   108.94 us  (min 108.91, max 113.00; 9 rounds)
+nerve, function call               median   107.96 us  (min 107.93, max 112.03; 9 rounds)
+nerve, program run()               median   107.50 us  (min 107.46, max 111.55; 9 rounds)
+pass 2 no-finished-stages chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.54 us  (min 4.53, max 4.67; 7 rounds)
+nerve, queued                      median     2.24 us  (min 2.23, max 2.24; 7 rounds)
+libcuda graph, waits               median     4.07 us  (min 4.05, max 4.16; 7 rounds)
+pass 2 no-finished-stages chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    58.00 us  (min 56.89, max 66.28; 7 rounds)
+nerve, queued                      median    55.57 us  (min 54.70, max 63.94; 7 rounds)
+libcuda graph, waits               median    57.44 us  (min 57.08, max 62.31; 7 rounds)
+pass 2 no-finished-stages chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   132.34 us  (min 132.31, max 152.73; 7 rounds)
+nerve, queued                      median   130.68 us  (min 130.65, max 138.37; 7 rounds)
+libcuda graph, waits               median   134.03 us  (min 134.00, max 137.51; 7 rounds)
+pass 2 no-finished-stages step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.15 us  (min 129.92, max 137.30; 9 rounds)
+cuda backend, direct, function call median   129.07 us  (min 128.84, max 136.13; 9 rounds)
+cuda backend, direct, program run() median   120.51 us  (min 120.33, max 127.06; 9 rounds)
+cuda backend, graphs               median   114.48 us  (min 114.30, max 119.02; 9 rounds)
+cuda backend, graphs, function call median   113.41 us  (min 113.24, max 117.96; 9 rounds)
+cuda backend, graphs, program run() median   104.71 us  (min 104.63, max 108.80; 9 rounds)
+nerve                              median   109.29 us  (min 109.18, max 113.31; 9 rounds)
+nerve, function call               median   108.33 us  (min 108.25, max 112.36; 9 rounds)
+nerve, program run()               median   107.88 us  (min 107.80, max 111.91; 9 rounds)
+pass 2 no-acquire chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.60 us  (min 4.59, max 4.64; 7 rounds)
+nerve, queued                      median     2.28 us  (min 2.28, max 2.30; 7 rounds)
+libcuda graph, waits               median     4.09 us  (min 4.08, max 4.11; 7 rounds)
+pass 2 no-acquire chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    57.86 us  (min 56.83, max 66.34; 7 rounds)
+nerve, queued                      median    55.56 us  (min 54.69, max 63.94; 7 rounds)
+libcuda graph, waits               median    57.67 us  (min 57.04, max 61.63; 7 rounds)
+pass 2 no-acquire chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   132.36 us  (min 132.32, max 152.46; 7 rounds)
+nerve, queued                      median   130.70 us  (min 130.68, max 138.39; 7 rounds)
+libcuda graph, waits               median   134.07 us  (min 133.99, max 137.47; 7 rounds)
+pass 2 no-acquire step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.43 us  (min 130.02, max 137.40; 9 rounds)
+cuda backend, direct, function call median   129.27 us  (min 128.86, max 136.22; 9 rounds)
+cuda backend, direct, program run() median   120.64 us  (min 120.34, max 127.03; 9 rounds)
+cuda backend, graphs               median   114.53 us  (min 114.37, max 119.61; 9 rounds)
+cuda backend, graphs, function call median   113.42 us  (min 113.27, max 118.46; 9 rounds)
+cuda backend, graphs, program run() median   104.71 us  (min 104.62, max 109.03; 9 rounds)
+nerve                              median   109.35 us  (min 109.29, max 113.39; 9 rounds)
+nerve, function call               median   108.37 us  (min 108.31, max 112.39; 9 rounds)
+nerve, program run()               median   107.91 us  (min 107.84, max 111.92; 9 rounds)
+pass 2 program-queued chain add 1
+add chain, 1 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median     4.04 us  (min 4.03, max 4.15; 7 rounds)
+nerve, queued                      median     1.64 us  (min 1.63, max 1.65; 7 rounds)
+libcuda graph, waits               median     4.07 us  (min 4.05, max 4.09; 7 rounds)
+pass 2 program-queued chain add 64
+add chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median    56.69 us  (min 56.52, max 65.70; 7 rounds)
+nerve, queued                      median    54.26 us  (min 54.26, max 63.28; 7 rounds)
+libcuda graph, waits               median    57.34 us  (min 57.27, max 61.49; 7 rounds)
+pass 2 program-queued chain mean 64
+mean chain, 64 launches per call: every path's every round matched the host bit for bit from a poisoned output, and the GPU counted every call
+nerve, waits                       median   132.24 us  (min 132.21, max 152.12; 7 rounds)
+nerve, queued                      median   130.55 us  (min 130.54, max 137.38; 7 rounds)
+libcuda graph, waits               median   134.48 us  (min 134.44, max 136.47; 7 rounds)
+pass 2 program-queued step
+adam step, 30 stages: all 2750 losses equal CUDA's bit for bit on every path, 2.31149 to 1.1824e-05
+cuda backend, direct               median   130.06 us  (min 129.98, max 137.26; 9 rounds)
+cuda backend, direct, function call median   128.90 us  (min 128.83, max 136.04; 9 rounds)
+cuda backend, direct, program run() median   120.44 us  (min 120.37, max 127.04; 9 rounds)
+cuda backend, graphs               median   114.32 us  (min 114.25, max 119.11; 9 rounds)
+cuda backend, graphs, function call median   113.20 us  (min 113.14, max 118.00; 9 rounds)
+cuda backend, graphs, program run() median   104.58 us  (min 104.55, max 108.81; 9 rounds)
+nerve                              median   108.86 us  (min 108.77, max 112.88; 9 rounds)
+nerve, function call               median   107.89 us  (min 107.80, max 111.91; 9 rounds)
+nerve, program run()               median     1.76 us  (min 1.75, max 1.81; 9 rounds)
+pass 2 head waits
+4-byte download, nothing queued: median 3.29 us
+4-byte download after 16 queued launches: median 306.30 us
+waiting for 16 queued launches and downloading their result: median 309.91 us
+201 rounds; every download read its value and every queued launch ran
+pass 2 download-no-drain waits
+4-byte download, nothing queued: median 3.27 us
+4-byte download after 16 queued launches: median 3.07 us
+waiting for 16 queued launches and downloading their result: median 309.94 us
+201 rounds; every download read its value and every queued launch ran
+end pass 2 2026-11-26T17:42:05-08:00 load 1.37 1.62 2.32

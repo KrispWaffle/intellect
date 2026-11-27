@@ -1246,7 +1246,7 @@ struct State {
       int round = 0;
       size_t stage = 0;
       std::vector<Plan> plans;
-      bool confirms = false;
+      viz::Batch kind = viz::Batch::Moves;
     };
     std::vector<Batch> batches;
     double requested_ms = 0, selected_ms = 0;
@@ -1763,7 +1763,10 @@ std::string trace_json(State &s, bool delta = false) {
       const State::Search::Batch &batch = q.batches[b];
       out += b ? ",{" : "{";
       out += "\"round\":" + std::to_string(batch.round) + ",\"stage\":" + std::to_string(batch.stage) +
-             (batch.confirms ? ",\"confirms\":true" : "") + ",\"plans\":[";
+             (batch.kind == viz::Batch::Confirms      ? ",\"confirms\":true"
+              : batch.kind == viz::Batch::Interrupted ? ",\"interrupted\":true"
+                                                      : "") +
+             ",\"plans\":[";
       for (size_t i = 0; i < batch.plans.size(); i++) {
         const State::Search::Plan &plan = batch.plans[i];
         out += i ? ",{\"schedules\":[" : "{\"schedules\":[";
@@ -2333,7 +2336,7 @@ static State::Search *find_search(State &s, std::uint64_t search) {
 }
 
 void search_batch(std::uint64_t search, int round, std::size_t stage, std::vector<SearchPlan> plans,
-                  bool confirms) {
+                  Batch kind) {
   if (!search)
     return;
   State &s = state();
@@ -2347,7 +2350,7 @@ void search_batch(std::uint64_t search, int round, std::size_t stage, std::vecto
     rows.push_back({std::move(plan.schedules), plan.ms,
                     plan.source.empty() ? std::nullopt : std::optional(s.plan_sources.intern(plan.source)),
                     std::move(plan.rejected), plan.kept});
-  q.batches.push_back({round, stage, std::move(rows), confirms});
+  q.batches.push_back({round, stage, std::move(rows), kind});
   q.sent = false;
 }
 

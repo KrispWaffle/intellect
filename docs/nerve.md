@@ -149,8 +149,13 @@ int main() {
   after another, in the order they were queued. `upload` and `download` of a
   nonempty buffer, `run`, a program call, freeing a buffer or kernel, and a
   `run_device` that changes a kernel's buffers first wait for every queued
-  launch. Operations on one
-  context serialize.
+  launch, as a synchronous copy does on a CUDA stream. A context is one queue
+  in order: a download of a buffer no queued launch touches still waits for
+  them, 306 µs behind 16 queued launches where it could take 3.1 µs on the
+  RTX 3060 Ti, since the copy engine runs beside queued launches. Overlapping
+  them would take a second queue in the API
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
+  Operations on one context serialize.
 
 ## Run a hand-written kernel
 
@@ -238,8 +243,16 @@ int main() {
   such as one whose batch stays the same, is then one compute submission and
   nothing else. State a resident program swaps stays in GPU
   memory at any size.
+- A call returns once its launches finish. A step reads its loss and a
+  function its outputs right after, so a call that returned once queued
+  would only wait in that read instead: an Adam step took 108.9 µs that way
+  and 109.1 µs as it is on the RTX 3060 Ti
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
+  A resident function that only updates its state reads nothing, and its
+  call's own wait is what reports a GPU error before the call commits the
+  new state.
 - A GPU error names the stage that faulted, counted across the whole program,
-  and the address and access, as [for a kernel](#errors).
+  and the page and access, as [for a kernel](#errors).
 - `cuda_timings()` and `cuda_graphs()` throw on Nerve, as they do on the CPU.
   `nerve_timings()` returns the program's [stage times](#time-each-stage).
 - `nerve.compile_cache_directory` reaches every stage, so a second compile of
@@ -267,9 +280,10 @@ kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
   not once they are queued. Untimed runs queued before it finish first.
 - Without the option, a run sends no extra command and its launch descriptors
   write no timestamps.
-- The timestamps do not wait for the GPU to go idle, as the run's final write
-  does, so every timed run checks that each one landed and throws
-  `std::runtime_error` naming the stage whose timestamp did not.
+- A timed run's final write waits for the GPU to go idle, which an untimed
+  run's does not need to, so its timestamps have landed by then. Every timed
+  run checks that each one did and throws `std::runtime_error` naming the
+  stage whose timestamp did not.
 - The RTX 3060 Ti records the end of a launch to 1.024 µs and the run's start
   to 32 ns, so a stage time is good to about a microsecond. A launch that ends
   within that microsecond of the timestamp before it reads 0.
@@ -304,46 +318,54 @@ RTX 3060 Ti (Ampere), driver 575:
 
 | | Nerve | libcuda graph | CUDA backend | CUDA backend, graphs |
 |---|---:|---:|---:|---:|
-| One launch, queued | 2.26 | 1.63 | | |
-| One launch, waited for | 4.60 | 4.12 | 7.40 | 7.13 |
-| 64 dependent launches of an add-one kernel | 57.01 | 57.06 | 106.40 | 62.36 |
-| 64 dependent launches of a mean kernel | 132.40 | 134.05 | 197.34 | 153.61 |
-| A resident Adam step of a 784-128-10 MLP, batch 64 | 110.03 | | 131.95 | 115.79 |
+| One launch, queued | 1.63 | 1.63 | | |
+| One launch, waited for | 4.04 | 4.12 | 7.40 | 7.13 |
+| 64 dependent launches of an add-one kernel | 56.59 | 57.06 | 106.40 | 62.36 |
+| 64 dependent launches of a mean kernel | 131.81 | 134.05 | 197.34 | 153.61 |
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 109.09 | | 131.95 | 115.79 |
 
 RTX 5070 (Blackwell), driver 595:
 
 | | Nerve | libcuda graph | CUDA backend | CUDA backend, graphs |
 |---|---:|---:|---:|---:|
-| One launch, queued | 1.33 | 2.05 | | |
-| One launch, waited for | 4.24 | 4.47 | 7.23 | 6.54 |
-| 64 dependent launches of an add-one kernel | 43.01 | 42.89 | 94.11 | 48.15 |
-| 64 dependent launches of a mean kernel | 95.17 | 94.93 | 113.16 | 103.61 |
-| A resident Adam step of a 784-128-10 MLP, batch 64 | 53.06 | | 65.09 | 61.26 |
+| One launch, queued | 2.05 | 2.05 | | |
+| One launch, waited for | 5.12 | 4.47 | 7.23 | 6.54 |
+| 64 dependent launches of an add-one kernel | 44.03 | 42.89 | 94.11 | 48.15 |
+| 64 dependent launches of a mean kernel | 96.00 | 94.93 | 113.16 | 103.61 |
+| A resident Adam step of a 784-128-10 MLP, batch 64 | 53.27 | | 65.09 | 61.26 |
 
-Every row comes from the
-[constant prefetch run](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-nerve-shared-memory-launches),
-which runs that benchmark's program and rounds on each GPU.
+The Nerve column comes from the [runs that changed how a run
+completes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers) (two passes each), the other columns from the
+[constant prefetch run](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-nerve-shared-memory-launches);
+both run that benchmark's program and rounds on each GPU.
 
 - A Nerve run returns once its launches are queued; "waited for" adds a wait
   until they finish, which is what the CUDA backend's `run_device` always
   does. The libcuda column is `cuGraphLaunch` of the same cubin, then
   `cuStreamSynchronize`.
-- **One launch.** On the RTX 5070 Nerve waits for a launch faster than
-  libcuda does; on the RTX 3060 Ti libcuda is faster.
+- **One launch.** On the RTX 3060 Ti Nerve waits for a launch as fast as a
+  libcuda graph does (4.04 against 4.06 µs in the same processes). On the RTX
+  5070 it trails by about 0.7 µs (5.12 against 4.43): there a run ends with
+  the channel's acquire of the finished-stages word, which makes a run whose
+  kernel faulted [report its own error](#what-a-run-does), and the acquire
+  costs a run 0.7 to 0.9 µs on that GPU against a wait for idle. Acquiring
+  once, at the wait, for every launch queued since, instead of in every
+  submission, might recover that.
 - **Chained launches.** Nerve chains its launches on the GPU as a libcuda
   graph does, with the same [barriers](#what-a-run-does) and the same
   prefetch of the next launch's constants. On the RTX 3060 Ti 64 add-one
-  launches tie a libcuda graph, and 64 mean launches take 1.2% less time. On
-  the RTX 5070 both chains tie a libcuda graph, within the spread between
-  passes. There the add-one tie took task chasing, which libcuda's links
-  enable there and Ampere's descriptors have no field for; a link costs 0.076
-  µs more without it.
-- **The training step.** Nerve is the fastest on both GPUs: a step takes 5%
-  less time than with the CUDA backend's graphs on the RTX 3060 Ti and 13% less
-  on the RTX 5070, and 17% and 18% less than with its direct launches. Its
-  program's `run()`, the call that queues the stages and waits for them, takes
-  108.7 against a CUDA graph's 105.9 µs on the RTX 3060 Ti, and 51.7 against
-  52.0 µs on the RTX 5070. Most of Nerve's lead is the host's part of a step,
+  launches take 0.9% less time than a libcuda graph and 64 mean launches 1.7%
+  less. On the RTX 5070 both trail it by about 1 µs, the acquire's cost. There
+  the add-one chain also takes task chasing, which libcuda's links enable
+  there and Ampere's descriptors have no field for; a link costs 0.076 µs
+  more without it.
+- **The training step.** Nerve is the fastest on both GPUs: in the same
+  processes a step takes 5% less time than with the CUDA backend's graphs on
+  the RTX 3060 Ti (109.09 against 114.88 µs) and 11% less on the RTX 5070
+  (53.27 against 59.73 µs), and 17% less than with its direct launches on
+  both. Its program's `run()`, the call that queues the stages and waits for
+  them, takes 107.7 against a CUDA graph's 105.0 µs on the RTX 3060 Ti, and
+  51.9 against 50.3 µs on the RTX 5070. Most of Nerve's lead is the host's part of a step,
   its uploads, the loss's download and checks, because a step makes no
   copy-engine transfer: 8.8 µs with CUDA graphs and 0.5 µs on Nerve on the RTX
   3060 Ti, and 8.4 and 0.5 µs on the RTX 5070. The
@@ -351,6 +373,11 @@ which runs that benchmark's program and rounds on each GPU.
   saved 6.1 µs on each GPU.
 - Every path computes the same results bit for bit, the step's losses
   included.
+- **A language model.** SmolLM2-135M-Instruct's real bf16 checkpoint decodes
+  454 tokens a second on Nerve against 397 on the CUDA backend on the RTX 3060
+  Ti, and 678 against 636 on the RTX 5070, through its cached decode step, with
+  the same logits bit for bit
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-smollm2-135m-nerve)).
 
 Before Nerve prefetched the next stage's constants, the same cubin's 64 mean
 launches took 147.7 µs on Nerve against 133.4 µs in a libcuda graph on the RTX
@@ -423,28 +450,45 @@ flowchart LR
   constant buffer as its own constant buffer 5 and has the GPU fetch it while
   it runs, as libcuda's graph links do, so the next stage finds its
   parameters cached. Each
-  descriptor but the last also writes the number of stages finished to a word
-  in host memory, which each run first sets to zero. It names the stage that
-  was running if the GPU reports an error.
+  descriptor also writes the number of stages finished to a word in GPU
+  memory, which each run first sets to zero. The run waits for it to count
+  every launch, and it names the stage that was running if the GPU reports an
+  error.
 - **Submission.** The host writes the run's few commands into one of 64
   slots, puts one entry in the channel's ring, advances the put index, reads
   it back and writes the doorbell. These are memory accesses, with no system
   call. The read returns once the GPU has taken the writes before it; a
   doorbell that arrives ahead of them is lost, which happens when another
   process is using the GPU. A 65th queued run waits for the oldest to finish.
-- **Completion.** The run's last command waits until the GPU is idle and then
-  writes the run's sequence number to a word in host memory. That wait also
-  holds back the next queued run, so runs never overlap. The host waits for a
-  run by polling the word until it reaches the run's number. A wait that
-  outlasts about a millisecond starts yielding the CPU between polls.
+- **Completion.** After its launches the channel waits until the
+  finished-stages word counts all of them, as libcuda's channel waits for its
+  kernel's release, then writes the run's sequence number to a word in host
+  memory. That wait also holds back the next queued run, so runs never
+  overlap; the last launch's barrier has made its writes visible to the host
+  by then. The host waits for a run by polling the word until it reaches the
+  run's number. A wait that outlasts about a millisecond starts yielding the
+  CPU between polls.
+- **A fault.** A launch that raised a warp error, such as a trap, makes neither
+  its release nor its dependent launch, so the channel stops at that wait and
+  the run that faulted reports its own error, once the kernel module resets
+  the channel. Waiting instead for the GPU to go idle, as Nerve did before,
+  passed such a launch on Blackwell, which counts it as finished: the run
+  reported success and the error reached the next one about 17 ms later.
+  Polling the word in GPU memory instead of a wait for idle takes about 0.6
+  µs off a one-launch run on the RTX 3060 Ti and adds 0.7 to 0.9 µs on the
+  RTX 5070
+  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
 - **Timestamps.** With [stage timing](#time-each-stage), each launch
   descriptor also writes the launch's number and then the GPU's nanosecond
   timer to pinned host memory as the launch finishes. A command before the
   first launch waits for the GPU to go idle and writes the run's start the same way. The host clears them
   before the run and reads them after the run's sequence number arrives.
-- **Transfers.** `upload` and `download` go through 8 MiB of pinned host
-  memory and the GPU's copy engine, one piece at a time. A program's small
-  inputs and outputs [skip the copy engine](#run-a-program).
+- **Transfers.** `upload` and `download` of a device buffer, the inputs and
+  output `run` moves, and a program's values over 4 KiB go through 8 MiB of
+  pinned host memory and the GPU's copy engine, one piece at a time. Each
+  piece is a submission on a channel of its own that the host waits for
+  before writing the next, so that channel has one command slot. A program's
+  small inputs and outputs [skip the copy engine](#run-a-program).
 
 `run_device` with the buffers of the previous call rewrites nothing. With
 other buffers it waits for the queued runs, then rewrites their addresses in
@@ -473,11 +517,36 @@ scratch buffers.
 |---|---|
 | Validation, before submission | Throws `std::invalid_argument`. Buffers are unchanged. |
 | NVRTC rejects the source, or the device code needs something the backend does not load | Throws `std::runtime_error`. The context stays usable. |
-| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel, the stage and the error code and, when the GPU reports an access to an unmapped address, the address and whether it was read or written. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
+| The GPU reports an error while a kernel runs, such as a write to an unmapped address | Throws `std::runtime_error` naming the kernel, the stage and the error code and, when the GPU reports an access to an unmapped address, the 4 KiB page the access hit and whether it read or wrote it, and, when an SM raised the error, what it raised and where in the stage's code. The context is unusable from then on and says so; other contexts and other processes are unaffected. |
 
 For example: `nerve: the GPU reported error 31 while running fault: a kernel
 read or wrote an address nothing is mapped at; stage kernel_stage_1 faulted
-writing 0x7f0000000000; the context is now unusable`.
+writing the page at 0x7f0000000000; the context is now unusable`.
+
+An error an SM raises, error 13, such as `__trap()`, a misaligned access, or
+a shared or local access out of range, also names the warp error the SM
+reports, the offset into the stage's code of the instruction that raised it,
+the address that instruction accessed, when it accessed one, and how many SMs
+reported an error: `nerve: the GPU reported error 13 while running fault: a
+kernel raised a graphics engine exception; stage kernel_s0_l3 stopped on an
+illegal instruction encoding (warp error 0x9) at offset 0x150 of its code, on
+1 SM; the context is now unusable`.
+
+- The offset is the one `cuobjdump -sass` prints for the stage's function in
+  the cubin NVRTC builds from the kernel's source; 0x150 above is that
+  kernel's `BPT.TRAP`. A trap accesses nothing, so it names no address.
+- Nerve names the codes it saw RM's own kernel log name on the RTX 3060 Ti,
+  which the RTX 5070 reports for the same kernels: 0x9, an illegal
+  instruction encoding, which `__trap()` raises; 0xe, an out-of-range
+  address, which a shared access past its allocation and a stack overflow
+  raise; and 0xf, a misaligned address. Another code is reported as a number.
+- The SM error state names no block or thread, and the first SM that reports
+  an error is the one described. A misaligned access to an unmapped page
+  raises an MMU fault, and on the RTX 3060 Ti in some runs also the warp
+  error; the error names what was raised. The RTX 5070 has raised the MMU
+  fault alone, error 31.
+- Nerve reads it from the debugger object, with RM's count of the SMs, once
+  the error has reached the host: 3 to 9 ms more on the RTX 3060 Ti.
 
 A fault in a queued `run_device` is thrown by the next operation that waits
 for it, such as a `download`. The error names the kernel and stage that
@@ -485,8 +554,9 @@ faulted, not the operation that waited or the runs queued after it.
 
 The kernel module resets the faulting channel and logs the same code as an
 `Xid` in the kernel log. The error reaches the waiting host within tens of
-milliseconds. The address comes from a debugger object each context attaches
-to its compute engine.
+milliseconds. The page comes from a debugger object each context attaches to
+its compute engine. The GPU's MMU records the page, not the address: a write
+to `0x7f0000000124` names the page at `0x7f0000000000` on both GPUs.
 
 ## Limits
 

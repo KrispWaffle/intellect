@@ -79,6 +79,7 @@ public:
     std::string source, rejected;
   };
   const Trial &trial(const KernelPlan &plan) const;
+  const Trial *find(const KernelPlan &plan) const;
   std::function<GeneratedKernel(KernelPlan)> render;
 
 private:

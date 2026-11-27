@@ -331,6 +331,43 @@ struct NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS {
 };
 static_assert(sizeof(NV83DE_ALLOC_PARAMETERS) == 12 && sizeof(NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_ENTRY) == 16);
 static_assert(sizeof(NV83DE_CTRL_DEBUG_READ_MMU_FAULT_INFO_PARAMS) == 72);
+// The SM error state RM keeps for a channel: each SM's warp error, the
+// program counter of the warp that raised it and, for an access, its address.
+inline constexpr std::uint32_t NV83DE_CTRL_CMD_DEBUG_READ_ALL_SM_ERROR_STATES = 0x83de030c, NV83DE_CTRL_DEBUG_MAX_SMS_PER_CALL = 100;
+struct NV83DE_SM_ERROR_STATE_REGISTERS {
+  std::uint32_t hwwGlobalEsr, hwwWarpEsr, hwwWarpEsrPc, hwwGlobalEsrReportMask, hwwWarpEsrReportMask;
+  std::uint64_t hwwEsrAddr, hwwWarpEsrPc64;
+  std::uint32_t hwwCgaEsr, hwwCgaEsrReportMask;
+};
+struct NV83DE_MMU_FAULT_INFO {
+  std::uint8_t valid;
+  std::uint32_t faultInfo;
+};
+struct NV83DE_CTRL_DEBUG_READ_ALL_SM_ERROR_STATES_PARAMS {
+  NvHandle hTargetChannel;
+  std::uint32_t numSMsToRead;
+  NV83DE_SM_ERROR_STATE_REGISTERS smErrorStateArray[NV83DE_CTRL_DEBUG_MAX_SMS_PER_CALL];
+  std::uint32_t mmuFaultInfo;
+  NV83DE_MMU_FAULT_INFO mmuFault;
+  std::uint32_t startingSM;
+};
+// RM's numbering of the SMs, which the SM error state uses; it refuses to read more SMs than there are.
+inline constexpr std::uint32_t NV2080_CTRL_CMD_GR_GET_SM_TO_GPC_TPC_MAPPINGS = 0x2080120f;
+struct NV2080_CTRL_GR_GET_SM_TO_GPC_TPC_MAPPINGS_PARAMS {
+  struct {
+    std::uint32_t gpcId, tpcId;
+  } smId[240];
+  std::uint32_t smCount;
+  struct {
+    std::uint32_t flags;
+    alignas(8) std::uint64_t route;
+  } grRouteInfo;
+};
+static_assert(sizeof(NV2080_CTRL_GR_GET_SM_TO_GPC_TPC_MAPPINGS_PARAMS) == 1944);
+// NV_PGRAPH_PRI_GPC0_TPC0_SM0_HWW_WARP_ESR_ERROR, the low half of hwwWarpEsr.
+inline constexpr std::uint32_t WARP_ESR_ERROR_MASK = 0xffff;
+static_assert(sizeof(NV83DE_SM_ERROR_STATE_REGISTERS) == 48 && sizeof(NV83DE_MMU_FAULT_INFO) == 8);
+static_assert(sizeof(NV83DE_CTRL_DEBUG_READ_ALL_SM_ERROR_STATES_PARAMS) == 4824);
 
 struct NvNotification {
   std::uint64_t timeStamp;
@@ -351,7 +388,8 @@ inline constexpr std::uint32_t SET_OBJECT = 0x0;
 // The methods after SEM_ADDR_LO take the address's high 8 bits, the payload's
 // low and high words, and SEM_EXECUTE.
 inline constexpr std::uint32_t NVC56F_SEM_ADDR_LO = 0x5c;
-inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_RELEASE = 1u, NVC56F_SEM_EXECUTE_RELEASE_WFI = 1u | (1u << 20);
+inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_RELEASE = 1u, NVC56F_SEM_EXECUTE_RELEASE_WFI = 1u | (1u << 20),
+                               NVC56F_SEM_EXECUTE_ACQ_CIRC_GEQ = 3u;
 // A release with the timestamp bit writes the payload, then the GPU's nanosecond timer.
 inline constexpr std::uint32_t NVC56F_SEM_EXECUTE_PAYLOAD_SIZE_64BIT = 1u << 24, NVC56F_SEM_EXECUTE_RELEASE_TIMESTAMP = 1u << 25;
 inline constexpr std::uint32_t NVC6C0_SET_SHADER_SHARED_MEMORY_WINDOW_A = 0x2a0, NVC6C0_SEND_PCAS_A = 0x2b4,
