@@ -295,6 +295,41 @@ How the rules were narrowed, on these passes:
   1.33 times main's time on the RTX 5070 and 1.26 on the RTX 3060 Ti, so a right
   view read in place alone keeps the 16x16 tile.
 
+### Default with the rules, timed
+
+The release build of the stack's top, with all four rules, reran the parts
+they change (`<gpu>-rules-146-*`, two passes), so its `default` column is the
+new `Default`, and `card146.py --check-plans` on that build gives the four
+rules' plan on all 1,233 inventory rows. `below1` to `below3` and `aligned` were
+timed with an earlier build of rules 1 to 3; their rows' plans are the same in
+both builds, which `--confirm` checks row by row.
+
+```sh
+for pass in pass1 pass2; do
+  for part in below1 below2 below3 beyond wideviews aligned; do
+    ./card146.sh rtx3060ti-rules $part $pass
+  done
+done
+python3 card146.py --confirm rtx3060ti
+```
+
+`Default` with the rules over main's `Default`, on the shapes each rule changes
+on top of the ones before it:
+
+| Rule | Shapes | RTX 3060 Ti |
+|---|---:|---|
+| 1 | 38 | 0.39 to 0.87, median 0.66 |
+| 2 | 55 | 0.49 to 0.98, median 0.87 |
+| 3 | 32 | 0.58 to 0.90, median 0.71 |
+| 4 | 40 | 0.37 to 0.83, median 0.69 |
+| All | 165 | 0.37 to 0.98, median 0.75 |
+
+Every one of the 165 shapes is faster by more than its spread. Of the example
+programs (`programs-rules.csv`, `programs.cpp` on that build), only the
+transformer at context 256 and width 64 changes: four of its gradient matmuls,
+256x256x64 and 64x256x256 over stored operands, move from the scalar stage to
+the 16x16 tile under rule 1.
+
 ### Classes that keep main's plan
 
 - Batched left views alone under the size threshold: `Default` copies them and
