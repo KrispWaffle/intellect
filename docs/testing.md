@@ -479,7 +479,8 @@ properties.
   mapped, dropout, and
   resuming a run bit for bit; it is also the worker the PyTorch module and
   dropout scripts drive. `nn.resident_training`: resident steps against host
-  steps, checkpoints, the optimizer lease, lifetimes and rejected inputs.
+  steps, checkpoints, the optimizer lease, lifetimes, rejected inputs, and
+  a loss of shape `[1]` trained like the same scalar loss.
 - `nn.cuda`, `nn.detach.cuda`, `nn.learning_rate.cuda` and
   `nn.resident_training.cuda` repeat their CPU tests on a GPU.
   `nn.learning_rate.graphs` and `nn.resident_training.graphs` run them with

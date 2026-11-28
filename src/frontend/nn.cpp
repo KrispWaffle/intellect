@@ -1303,7 +1303,7 @@ struct TrainStep::Impl {
   using Targets = std::vector<Array<Tensor>>;
   struct Function {
     CompiledFunction function;
-    TensorPtr loss = zeros({});
+    TensorPtr loss;
     float run(const Targets &) {
       function.call_into({}, {loss});
       return loss->values()[0];
@@ -1549,7 +1549,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
         roots.push_back(update.value);
       for (const auto &array : arrays(std::move(roots)))
         reads.push_back({array, array->shape});
-      return Impl::Function{std::move(function)};
+      return Impl::Function{std::move(function), zeros(recipe.loss->shape)};
     }
     Impl::Kernels kernels{std::move(*loss_kernel), {}, {}, {}};
     for (size_t i = 0; i < recipe.materialized.size(); i++) {
