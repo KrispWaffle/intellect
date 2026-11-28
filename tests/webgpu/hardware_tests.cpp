@@ -726,6 +726,18 @@ static void empty_outputs() {
   check(out.at(0)->numel() == 0 && out.at(1)->values()[0] == 0, "an empty output beside a reduction of it");
 }
 
+static void failed_readback() {
+  auto p = tensor({4}, {1, 2, 3, 4});
+  FunctionOptions options = Device::webgpu();
+  options.resident = true;
+  auto f = jit([&](const TensorList &) -> TensorList { return {p * tensor(2.0f)}; }, options);
+  webgpu_detail::test::fail_next_readback();
+  rejects<std::runtime_error>([&] { f({}); }, "a download whose readback buffer Dawn refuses");
+  const auto out = f({})[0];
+  check(std::vector<float>(out->values().begin(), out->values().end()) == std::vector<float>{2, 4, 6, 8},
+        "the next download replaces the refused readback buffer");
+}
+
 #ifdef __linux__
 static long status_kb(const char *field) {
   std::ifstream status("/proc/self/status");
@@ -794,6 +806,7 @@ int main(int argc, char **argv) {
     resident_program_storage();
     resident_uploads();
     empty_outputs();
+    failed_readback();
 #ifdef __linux__
     upload_memory();
 #endif

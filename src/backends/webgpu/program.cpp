@@ -1,9 +1,11 @@
 #include "backends/webgpu/program.hpp"
 #include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
+#include "backends/webgpu/runtime_test.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "runtime/program_storage.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
@@ -12,10 +14,13 @@
 namespace webgpu_detail {
 namespace {
 using program_detail::ValueId;
+std::atomic<bool> fail_readback{false};
 [[noreturn]] void reject(const std::string &what) {
   throw std::invalid_argument("webgpu program: " + what);
 }
 }
+
+void test::fail_next_readback() noexcept { fail_readback = true; }
 
 ProgramLayout lay_out(const program_detail::ProgramPlan &plan,
                       std::span<const std::pair<ValueId, ValueId>> swaps) {
@@ -238,7 +243,8 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
   std::lock_guard lock(state.mutex);
   scoped(lock, state, "downloading program values", [&] {
     if (self.readback_bytes < total) {
-      self.readback = create_buffer(state, total, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+      self.readback = create_buffer(state, fail_readback.exchange(false) ? state.limits.maxBufferSize + 4 : total,
+                                    WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
       self.readback_bytes = total;
     }
     auto encoder = self.encoder();
