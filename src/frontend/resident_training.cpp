@@ -27,7 +27,7 @@ struct ResidentTrainStep::Impl {
   detail::TrainingRecipe recipe;
   ResidentLease lease;
   CompiledFunction function;
-  TensorPtr loss = zeros({});
+  TensorPtr loss;
   Device selected_device;
   ResidentProgramInfo summary;
   std::uint64_t first_id = 0, last_id = 0;
@@ -36,7 +36,7 @@ struct ResidentTrainStep::Impl {
   Impl(detail::TrainingRecipe prepared, const CompileOptions &options)
       : recipe(std::move(prepared)), lease(recipe.state),
         function(detail::step_function(recipe, options, true)),
-        selected_device(options.device.value_or(Device::cpu())) {
+        loss(zeros(recipe.loss->shape)), selected_device(options.device.value_or(Device::cpu())) {
     const auto before = source_capture::last_id;
     function.compile({});
     first_id = before + 1;

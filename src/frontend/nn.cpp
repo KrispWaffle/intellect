@@ -1300,11 +1300,11 @@ struct TrainStep::Impl {
     std::shared_ptr<T> tensor;
     std::vector<int> shape;
   };
-  using Spans = std::span<const std::span<float>>;
+  using Targets = std::vector<Array<Tensor>>;
   struct Function {
     CompiledFunction function;
-    TensorPtr loss = zeros({});
-    float run(Spans) {
+    TensorPtr loss;
+    float run(const Targets &) {
       function.call_into({}, {loss});
       return loss->values()[0];
     }
@@ -1314,20 +1314,20 @@ struct TrainStep::Impl {
     std::vector<std::pair<TensorPtr, Kernel>> materialized;
     std::vector<Kernel> updates;
     std::vector<std::vector<float>> next;
-    float run(Spans destinations) {
+    float run(const Targets &targets) {
       const float value = loss.run().at(0);
       for (auto &[buffer, kernel] : materialized)
         kernel.run_into(buffer->values());
       for (size_t i = 0; i < updates.size(); ++i)
         updates[i].run_into(next[i]);
       for (size_t i = 0; i < updates.size(); ++i)
-        std::copy(next[i].begin(), next[i].end(), destinations[i].begin());
+        std::copy(next[i].begin(), next[i].end(), targets[i].tensor->values().begin());
       return value;
     }
   };
   std::shared_ptr<detail::StepState> state;
   std::vector<Array<const Tensor>> reads;
-  std::vector<Array<Tensor>> targets;
+  Targets targets;
   std::variant<Function, Kernels> executor;
   std::vector<TensorPtr> resampled;
   std::uint64_t first_id = 0, last_id = 0;
@@ -1357,12 +1357,9 @@ float TrainStep::operator()() {
   for (const auto &array : resampled)
     array->resample(array->values());
   check();
-  std::vector<std::span<float>> destinations;
-  for (const auto &array : targets)
-    destinations.push_back(array.tensor->values());
   const float loss = [&] {
     source_capture::Profile profile(source_capture::Kind::Step, first_id, last_id);
-    return std::visit([&](auto &compiled) { return compiled.run(destinations); }, executor);
+    return std::visit([&](auto &compiled) { return compiled.run(targets); }, executor);
   }();
   state->commit();
   viz::loss(loss_series, loss);
@@ -1527,7 +1524,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
                            : backend == Backend::CUDA;
   using Impl = TrainStep::Impl;
   std::vector<Impl::Array<const Tensor>> reads;
-  std::vector<Impl::Array<Tensor>> targets;
+  Impl::Targets targets;
   std::unordered_set<const Tensor *> seen;
   auto compile = [&](const TensorPtr &output, const std::string &label) {
     viz::Scope scope(label);
@@ -1552,7 +1549,7 @@ TrainStep Optimizer::compile(const TensorPtr &loss,
         roots.push_back(update.value);
       for (const auto &array : arrays(std::move(roots)))
         reads.push_back({array, array->shape});
-      return Impl::Function{std::move(function)};
+      return Impl::Function{std::move(function), zeros(recipe.loss->shape)};
     }
     Impl::Kernels kernels{std::move(*loss_kernel), {}, {}, {}};
     for (size_t i = 0; i < recipe.materialized.size(); i++) {
