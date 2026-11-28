@@ -922,7 +922,12 @@ properties.
   `webgpu.hardware` runs kernels, functions and training steps on a GPU
   through Dawn against host references. On Linux it also fails when a
   kernel's first run over 1 GiB of inputs raises the process's peak memory by
-  512 MB or more, as it did while Dawn held a staging copy of every input. `webgpu.smollm_cache` runs SmolLM2's
+  512 MB or more, as it did while Dawn held a staging copy of every input.
+  A resident function downloads an empty output beside a reduction of it,
+  which the `sanitize` preset fails on if the download copies into the empty
+  output's null span, and calls again after
+  `webgpu_detail::test::fail_next_readback()` made Dawn refuse its readback
+  buffer; the second call must succeed. `webgpu.smollm_cache` runs SmolLM2's
   cached decoding and its whole-context step on a small random model and
   compares them. It also places the two middle layers on the GPU, decodes
   with a step compiled for the CPU, and compares the logits and the caches

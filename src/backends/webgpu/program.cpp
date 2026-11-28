@@ -1,9 +1,11 @@
 #include "backends/webgpu/program.hpp"
 #include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
+#include "backends/webgpu/runtime_test.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "runtime/program_storage.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <optional>
 #include <stdexcept>
@@ -12,10 +14,13 @@
 namespace webgpu_detail {
 namespace {
 using program_detail::ValueId;
+std::atomic<bool> fail_readback{false};
 [[noreturn]] void reject(const std::string &what) {
   throw std::invalid_argument("webgpu program: " + what);
 }
 }
+
+void test::fail_next_readback() noexcept { fail_readback = true; }
 
 ProgramLayout lay_out(const program_detail::ProgramPlan &plan,
                       std::span<const std::pair<ValueId, ValueId>> swaps) {
@@ -236,21 +241,29 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
   DeviceState &state = *self.state;
   std::vector<char> staged(total);
   std::lock_guard lock(state.mutex);
+  Ref<WGPUBuffer> grown;
   scoped(lock, state, "downloading program values", [&] {
-    if (self.readback_bytes < total) {
-      self.readback = create_buffer(state, total, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
-      self.readback_bytes = total;
-    }
+    if (self.readback_bytes < total)
+      grown = create_buffer(state, fail_readback.exchange(false) ? state.limits.maxBufferSize + 4 : total,
+                            WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+    WGPUBuffer readback = grown.get() ? grown.get() : self.readback.get();
     auto encoder = self.encoder();
     for (size_t i = 0; i < outputs.size(); ++i)
       if (const size_t bytes = self.bytes[outputs[i].value])
-        p.CommandEncoderCopyBufferToBuffer(encoder.get(), self.buffer(outputs[i].value), 0, self.readback.get(),
-                                           offsets[i], buffer_bytes(bytes));
+        p.CommandEncoderCopyBufferToBuffer(encoder.get(), self.buffer(outputs[i].value), 0, readback, offsets[i],
+                                           buffer_bytes(bytes));
     self.submit(encoder.get());
   });
+  // Dawn returns an error buffer when allocation fails, so a new buffer is
+  // kept for later downloads only after its scope reported no error.
+  if (grown.get()) {
+    self.readback = std::move(grown);
+    self.readback_bytes = total;
+  }
   read_back(state, self.readback.get(), total, staged.data(), "program values");
   for (size_t i = 0; i < outputs.size(); ++i)
-    std::memcpy(outputs[i].data.data(), staged.data() + offsets[i], self.bytes[outputs[i].value]);
+    if (const size_t bytes = self.bytes[outputs[i].value])
+      std::memcpy(outputs[i].data.data(), staged.data() + offsets[i], bytes);
 }
 
 void ProgramExecutor::run() {
