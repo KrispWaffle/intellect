@@ -718,6 +718,14 @@ static void resident_uploads() {
   check(values() == std::vector<float>{15, 21}, "values() marks the tensor changed");
 }
 
+static void empty_outputs() {
+  FunctionOptions options = Device::webgpu();
+  options.resident = true;
+  auto f = jit([](const TensorList &in) -> TensorList { return {exp(in.at(0)), sum(exp(in.at(0)))}; }, options);
+  const auto out = f({zeros({0, 3})});
+  check(out.at(0)->numel() == 0 && out.at(1)->values()[0] == 0, "an empty output beside a reduction of it");
+}
+
 #ifdef __linux__
 static long status_kb(const char *field) {
   std::ifstream status("/proc/self/status");
@@ -785,6 +793,7 @@ int main(int argc, char **argv) {
     resident_function();
     resident_program_storage();
     resident_uploads();
+    empty_outputs();
 #ifdef __linux__
     upload_memory();
 #endif
