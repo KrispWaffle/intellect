@@ -389,6 +389,23 @@ void optimized_and_empty() {
   check(empty_adam.steps() == 1, "no-parameter Adam restores exported count");
 }
 
+void single_element_loss() {
+  const float tolerance = gpu ? 2e-6f : 0;
+  auto p = tensor({2}, {1.0f, 2.0f}), q = tensor({2}, {1.0f, 2.0f}), r = tensor({2}, {1.0f, 2.0f});
+  nn::SGD host_optimizer({p}, 0.1f), resident_optimizer({q}, 0.1f), reference({r}, 0.1f);
+  auto host = host_optimizer.compile(sum(p * p, {0}, true), options);
+  auto resident = nn::compile_resident(resident_optimizer, sum(q * q, {0}, true), options);
+  auto expected = reference.compile(sum(r * r), options);
+  for (int step = 0; step < 3; ++step) {
+    const float want = expected();
+    check(same(host(), want, tolerance), "shape-[1] loss from a host step");
+    check(same(resident(), want, tolerance), "shape-[1] loss from a resident step");
+  }
+  resident.download_state();
+  compare(p->values(), r->values(), "shape-[1] loss host update", tolerance);
+  compare(q->values(), r->values(), "shape-[1] loss resident update", tolerance);
+}
+
 void numerical() {
   const float tiny = std::numeric_limits<float>::denorm_min();
   auto p = tensor({4}, {4097.0f, 1.0000001192092896f, -0.0f, tiny});
@@ -492,6 +509,7 @@ int main(int argc, char **argv) {
     rejection_recovery();
     failed_compile_releases_lease();
     optimized_and_empty();
+    single_element_loss();
     numerical();
     unsupported();
     std::printf("Resident training: %d checks passed (%s%s)\n", checks,
