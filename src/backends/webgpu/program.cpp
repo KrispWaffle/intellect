@@ -250,7 +250,8 @@ void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> 
   });
   read_back(state, self.readback.get(), total, staged.data(), "program values");
   for (size_t i = 0; i < outputs.size(); ++i)
-    std::memcpy(outputs[i].data.data(), staged.data() + offsets[i], self.bytes[outputs[i].value]);
+    if (const size_t bytes = self.bytes[outputs[i].value])
+      std::memcpy(outputs[i].data.data(), staged.data() + offsets[i], bytes);
 }
 
 void ProgramExecutor::run() {
