@@ -124,6 +124,8 @@ void apply(LoopNest &nest, const Transform &t) {
   case TransformKind::Group:
     if (axis.kind != AxisKind::Reduce || nest.shared_steps())
       reject("needs the reduce axis of a nest with no shared axis");
+    if (nest.steps == 1)
+      reject("a reduction of 1 step has nothing to group");
     if (nest.groups().size() == static_cast<size_t>(max_group_axes))
       reject("the nest has " + std::to_string(max_group_axes) + " group axes already");
     if (t.amount < 2 || t.amount > max_group || (t.amount & (t.amount - 1)))

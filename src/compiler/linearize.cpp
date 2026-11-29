@@ -1543,7 +1543,7 @@ void Linearizer::finish_stage(std::vector<IOpPtr> loops, std::vector<IOpPtr> tai
                      (r.update->op == Op::ADD || r.update->op == Op::MINIMUM ||
                       r.update->op == Op::MAXIMUM) &&
                      r.update->src[0]->op == Op::READ_ACC && r.update->src[0]->src[0] == r.acc;
-  if (single && r.acc && (r.loop ? folds : !r.update))
+  if (single && r.acc && r.loop && folds)
     stage.reduction = std::move(r);
   stage_specs.push_back(std::move(stage));
   vars.clear();

@@ -831,8 +831,9 @@ requires the plan and checks the launch against the stage's nest.
 A reduction whose schedule has
 [`Group` transformations](performance.md#groups) reduces each output with one
 thread per partial, its lanes: 32, or 64 to 1024 as a second group of 2 to 32
-warps. `tree_reduction_schedule(threads, blocks)` writes the groups. Any
-nonempty reduction layout is legal, including nonadjacent axes.
+warps. `tree_reduction_schedule(threads, blocks)` writes the groups. A
+reduction of 2 or more terms is legal in any layout, including nonadjacent
+axes. A reduction of one term takes no tree.
 
 ```mermaid
 flowchart LR

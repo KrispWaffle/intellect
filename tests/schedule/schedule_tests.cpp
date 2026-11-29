@@ -3766,8 +3766,6 @@ static void tree_tampering() {
   accepted_and_rejected(cpu, tree_on_c, genType::C, "tree on C");
 }
 
-// Over one term the linearizer emits no step loop for min or max, so a tree
-// would have nothing to fold (#212).
 static void one_term_groups() {
   using RK = ReduceKind;
   const char *kind_names[] = {"sum", "mean", "min", "max"};

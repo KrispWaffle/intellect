@@ -586,6 +586,11 @@ collapsed. -->
       connection open. On Linux and the BSDs viz's sockets are now close-on-exec from
       the moment they are created. On Windows, viz initializes COM before it opens a
       browser with `ShellExecuteW`, as Microsoft asks. ([#335](https://github.com/KrispWaffle/intellect/pull/335))
+    - `validate_plan` rejects a `Group` of a reduction of one term on every backend.
+      Before, a CUDA tree of a min or max over one term rendered with no tree:
+      every block of a split stored the output, and the counter and partials it
+      declared stayed unused. The value was right. WGSL threw only at render, and
+      the schedule search proposed such trees.
 
     ### Testing and CI
 

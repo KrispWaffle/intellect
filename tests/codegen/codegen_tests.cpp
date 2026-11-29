@@ -2362,9 +2362,7 @@ static void test_group_placement() {
 
   Linearizer one, maxima, elementwise;
   one.linearize(planned(cg.lower((min)(ones({4, 1}), {1})), genType::CUDA, {}), genType::CUDA);
-  check(one.stage_specs[0].reduction && !one.stage_specs[0].reduction->loop &&
-            !one.stage_specs[0].reduction->update,
-        "groups: a one-term min has an accumulator and no step loop");
+  check(!one.stage_specs[0].reduction, "groups: a one-term min has no step loop, so no reduction");
   maxima.linearize(planned(cg.lower((max)(ones({4, 100}), {1})), genType::CUDA, {}), genType::CUDA);
   check(maxima.stage_specs[0].reduction && maxima.stage_specs[0].reduction->update->op == Op::MAXIMUM,
         "groups: a max updates with MAXIMUM");

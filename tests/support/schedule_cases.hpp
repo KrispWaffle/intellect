@@ -966,7 +966,7 @@ inline bool strict_schedule_legal(const StagePlan &stage, genType backend,
     return width <= outputs && (cpu || outputs % width == 0);
   }
   if (groups_steps(s))
-    return backend == genType::CUDA && reduction &&
+    return backend == genType::CUDA && reduction_size(in, axes) > 1 &&
            checked_numel(c->shape) <= 65536 / cuda_tree(s)->blocks;
   const bool tile = choice.tile || s == cuda_tile_transforms(checked_numel(stage.value->shape));
   if (!tile || backend != genType::CUDA || !reduction) return false;

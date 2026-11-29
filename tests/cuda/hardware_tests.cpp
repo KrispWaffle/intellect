@@ -2098,7 +2098,7 @@ int main(int argc,char **argv) {
     tree_negative_controls();
     unwritten_output_control();
     check(reductions == 78, "forced reduction tiles on 78 strict stages: " + std::to_string(reductions));
-    check(trees == 1110, "forced tree reductions on 1110 stages: " + std::to_string(trees));
+    check(trees == 1010, "forced tree reductions on 1010 stages: " + std::to_string(trees));
     std::cout<<"CUDA hardware: "<<(schedule_only?0:cases.size())<<" corpus cases, "
              <<schedules.size()<<" schedule cases, "<<stricts.size()<<" strict cases, "<<runs
              <<" configurations, "<<reductions<<" forced reduction stages, "<<trees
