@@ -590,8 +590,8 @@ collapsed. -->
     ### Testing and CI
 
     - Tests draw their random inputs in the order they are written, so a GCC
-      build and a clang build test the same numbers; before, 21 numeric corpus
-      cases drew different inputs in each. `webgpu.hardware` holds
+      build and a clang build test the same numbers; before, nine numeric corpus
+      cases and twelve strict schedule cases drew different inputs in each. `webgpu.hardware` holds
       `conv2d_padded_bias`, whose sums the shader compiler fuses, to the
       rounding bound of its sums, so a clang build passes. (#228)
     - Exported pages run in headless Chromium on machines with a GPU. ([#211](https://github.com/KrispWaffle/intellect/pull/211))

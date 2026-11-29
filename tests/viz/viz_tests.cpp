@@ -150,20 +150,22 @@ int main(int argc, char **argv) {
       GenerateOptions options;
       options.backend = genType::CUDA;
       options.schedule = ScheduleMode::Default;
-      generate(matmul(nn::rand({512, 512}), nn::rand({512, 512})) + nn::rand({512}),
-               options);
+      const auto a = nn::rand({512, 512}), b = nn::rand({512, 512}), bias = nn::rand({512});
+      generate(matmul(a, b) + bias, options);
     }
     {
       viz::Scope scope("wgsl");
       GenerateOptions options;
       options.backend = genType::WGSL;
-      generate(matmul(nn::rand({64, 64}), nn::rand({64, 64})) + nn::rand({64}), options);
+      const auto a = nn::rand({64, 64}), b = nn::rand({64, 64}), bias = nn::rand({64});
+      generate(matmul(a, b) + bias, options);
     }
     {
       viz::Scope scope("cuda ragged");
       GenerateOptions options;
       options.backend = genType::CUDA;
-      generate(matmul(nn::rand({520, 500}), nn::rand({500, 517})), options);
+      const auto a = nn::rand({520, 500}), b = nn::rand({500, 517});
+      generate(matmul(a, b), options);
     }
     {
       viz::Scope scope("cuda tree");
@@ -226,7 +228,8 @@ int main(int argc, char **argv) {
     }
     {
       viz::Scope scope("fusion");
-      generate(maximum(matmul(nn::rand({8, 4}), nn::rand({4, 2})) + nn::rand({2}), tensor(0.0f)));
+      const auto a = nn::rand({8, 4}), b = nn::rand({4, 2}), bias = nn::rand({2});
+      generate(maximum(matmul(a, b) + bias, tensor(0.0f)));
     }
     {
       viz::Scope scope("deep");

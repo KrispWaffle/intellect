@@ -329,7 +329,8 @@ void rejection_cases(const Target &device, const fs::path &root) {
 
   {
     auto g = graph();
-    const auto sum = g.binary('+', g.input({4, 8}), g.input({4, 8}));
+    const auto left = g.input({4, 8}), right = g.input({4, 8});
+    const auto sum = g.binary('+', left, right);
     auto generated = generate(sum.tensor, baseline);
     return_first(generated);
     const auto message = rejects([&] { device.run_poisoned(generated, prefix + "a kernel that writes nothing"); },

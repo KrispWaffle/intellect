@@ -87,24 +87,6 @@ static std::string fused_sums_mismatch(const NumericCase &c, const std::vector<f
   return {};
 }
 
-static void fused_sums_reject() {
-  for (const auto &c : numeric_cases()) {
-    const auto difference = documented_differences.find(c.name);
-    if (difference == documented_differences.end() || difference->second != Difference::FusedSums)
-      continue;
-    const auto want = c.ref(c.inputs).values;
-    const auto bounds = sum_of_products_bounds(c);
-    check(fused_sums_mismatch(c, want).empty(), c.name + " matches its own reference");
-    size_t rejected = 0;
-    for (size_t i = 0; i < want.size(); ++i) {
-      auto moved = want;
-      moved[i] = std::nextafter(static_cast<float>(want[i] + bounds[i]), INFINITY);
-      rejected += fused_sums_mismatch(c, moved).starts_with("output " + std::to_string(i) + " ");
-    }
-    check(rejected == want.size(), c.name + " fails when any one output lies just past its bound");
-  }
-}
-
 static std::string documented_mismatch(const NumericCase &c, Difference difference,
                                        const std::vector<float> &got) {
   const float tolerance = c.calls_math_library ? 1e-4f : 1e-5f;
@@ -131,6 +113,24 @@ static std::string documented_mismatch(const NumericCase &c, Difference differen
   for (size_t i = 0; i < angles.size(); ++i)
     if (std::isfinite(angles[i]) && std::fabs(angles[i]) > 1e5f) kept[i] = want[i] = 0;
   return mismatch(kept, want, tolerance);
+}
+
+static void fused_sums_reject() {
+  for (const auto &c : numeric_cases()) {
+    const auto difference = documented_differences.find(c.name);
+    if (difference == documented_differences.end() || difference->second != Difference::FusedSums)
+      continue;
+    const auto want = c.ref(c.inputs).values;
+    const auto bounds = sum_of_products_bounds(c);
+    check(documented_mismatch(c, difference->second, want).empty(), c.name + " matches its own reference");
+    size_t rejected = 0;
+    for (size_t i = 0; i < want.size(); ++i) {
+      auto moved = want;
+      moved[i] = std::nextafter(static_cast<float>(want[i] + bounds[i]), INFINITY);
+      rejected += documented_mismatch(c, difference->second, moved).starts_with("output " + std::to_string(i) + " ");
+    }
+    check(rejected == want.size(), c.name + " fails when any one output lies just past its bound");
+  }
 }
 
 static size_t force_blocks(GeneratedKernel &g) {
