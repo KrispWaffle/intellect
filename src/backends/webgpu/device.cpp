@@ -150,7 +150,6 @@ std::string adapter_type(WGPUAdapterType type) {
 
 // Dawn does not synchronize an instance's adapter requests: two threads making
 // the first one both create its Vulkan connection, and the process crashes.
-// Every adapter request and device creation holds this mutex.
 std::mutex adapter_mutex;
 
 struct Adapter {

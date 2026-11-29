@@ -9,10 +9,8 @@
 #include <thread>
 #include <vector>
 
-// Dawn does not synchronize an instance's adapter requests, and the first
-// request creates its backend's connection. Several threads making the
-// process's first requests at once crashed it before intellect serialized
-// them, so this runs before anything else asks for an adapter.
+// Dawn races only on an instance's first adapter requests, so nothing may ask
+// for an adapter before this.
 static std::vector<std::string> first_adapter_requests() {
   constexpr int count = 8;
   std::atomic<int> ready{0};
@@ -46,9 +44,6 @@ static void check_first_requests(const std::vector<std::string> &seen) {
   check(seen[1] != "0 adapters", "the threads found an adapter");
 }
 
-// DeviceState::lost needs no lock of its own only while Dawn reports a loss
-// inside the call that notices it. This loses the process's device, so it
-// runs last.
 static void loss_reaches_the_next_call() {
   const auto kernel = WebGpuKernel::compile(generate(tensor({4}, {1, 2, 3, 4}) * tensor(2.0f), {genType::WGSL}));
   const auto state = webgpu_detail::device(0);
