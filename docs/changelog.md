@@ -502,9 +502,13 @@ collapsed. -->
       another NaN than the first: every invocation started from the first
       term, and the tree broke a tie toward the higher invocation instead of
       the later term. Each invocation now carries the step of its selection
-      through the tree, so `Default` matches `Baseline` bit for bit. A forced
-      group on a min or max of one term, which the validator accepts, now
-      runs instead of failing to generate (#214).
+      through the tree, so `Default` matches `Baseline` bit for bit. On an
+      RTX 5070 a call costs the same at `[1, 64]`, `[256, 4096]` and
+      `[1024, 1024]` and 0.8% to 2% more at `[1, 1048576]` in seven of eight
+      pairs (8.8% in one). On an RTX 3060 Ti, a call with the fold's first
+      form cost a few percent to about 10% more at the middle two shapes
+      ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-29-wgsl-minmax-tree.md))
+      (#214).
     - On an RTX 50 series GPU, a Nerve run whose kernel raised a warp error,
       such as a trap or a misaligned access, reported success with a wrong
       result, and the error reached the next run about 17 ms later. The
