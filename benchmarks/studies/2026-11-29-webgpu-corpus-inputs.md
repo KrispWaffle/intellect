@@ -101,6 +101,25 @@ allowance. With the inputs every build now draws, the largest undocumented
 case is 0.198. Output 147 of `conv2d_padded_bias` lies at 0.005 of its
 bound.
 
+## The RTX 5070
+
+The same program ran on anja: RTX 5070 (driver 595.99.02, Vulkan), Dawn of
+2026-11-08, debug builds of the fix by clang 21.1.8 and by GCC 15.2.0 with
+CUDA on. Its raw outputs are on the branch `data/handback-228-anja`.
+
+- Output 147 has the bits of the clang column above in both builds, including
+  WebGPU's `c31f9d1c` and CUDA's `c31f9c9a`: the RTX 5070's shader compiler
+  fuses the sum the same way.
+- Every input digest equals user1pc's, in both builds.
+- The margins of the conv2d cases equal user1pc's. The largest undocumented
+  case is `log_softmax_rows`, at 0.414 of its math-function allowance.
+- `ctest -L '^(webgpu|cuda|nerve)$'` ran 68 tests in each build.
+  `webgpu.hardware` passed. `webgpu.pages` and `webgpu.browser` failed because
+  the configure line named no Chromium while requiring the WebGPU tests;
+  rerun with `INTELLECT_CHROMIUM` configured, both passed in each build.
+  `nn.pytorch_optimizers.cuda` skipped, because the configure line named no
+  torch.
+
 ## Ruled out
 
 - FMA contraction in the host reference: its products are `volatile` and its
