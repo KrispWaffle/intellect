@@ -1,0 +1,40 @@
+Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 1000000 to 16 to fit dynamic offset allocation limit.
+term  0  x    85.000000  w    79.571426  x*w    6763.571289
+term  1  x    12.571428  w     4.285714  x*w      53.877548
+term  2  x   -80.571426  w   -57.857143  x*w    4661.632812
+term  3  x    43.000000  w  -127.857140  x*w   -5497.856934
+term  4  x    67.857140  w     2.285714  x*w     155.102036
+term  5  x     8.428572  w   -60.428570  x*w    -509.326538
+term  6  x    80.428574  w    59.428570  x*w    4779.754883
+term  7  x   123.142860  w    68.714287  x*w    8461.673828
+term  8  x    48.000000  w   136.857147  x*w    6569.143066
+term  9  x  -112.142860  w    90.000000  x*w  -10092.857422
+term 10  x     7.714286  w   116.428574  x*w     898.163269
+term 11  x  -126.714287  w     4.000000  x*w    -506.857147
+term 12  x    91.714287  w   138.000000  x*w   12656.571289
+term 13  x    88.142860  w  -138.428574  x*w  -12201.490234
+term 14  x    45.000000  w   -74.000000  x*w   -3330.000000
+term 15  x   -29.000000  w    15.857142  x*w    -459.857117
+term 16  x    61.285713  w   -67.285713  x*w   -4123.652832
+term 17  x   -19.142857  w  -104.000000  x*w    1990.857056
+term 18  x   -36.714287  w   132.714279  x*w   -4872.510254
+term 19  x   -19.142857  w    22.714285  x*w    -434.816284
+term 20  x    76.285713  w   107.857140  x*w    8227.958984
+term 21  x    83.571426  w   -95.428574  x*w   -7975.102051
+term 22  x   120.428574  w    44.285713  x*w    5333.265137
+term 23  x   -52.571430  w   108.857140  x*w   -5722.775391
+term 24  x    16.857143  w  -113.714287  x*w   -1916.898071
+term 25  x    43.000000  w   -22.000000  x*w    -946.000000
+term 26  x    19.714285  w  -101.857140  x*w   -2008.040649
+output 147: batch 1, filter 3, row 1, column 2; bias -113.142860
+host reference (the corpus's ref)            c31f9c9a -159.611725
+sequential float sum + bias                  c31f9c9a -159.611725
+sequential fma(x, w, acc) + bias             c31f9d1c -159.613708
+double sum of exact products + bias, rounded c31f9cd8 -159.612671
+webgpu baseline                              c31f9d1c -159.613708
+webgpu default                               c31f9d1c -159.613708
+cuda baseline                                c31f9c9a -159.611725
+cuda default                                 c31f9c9a -159.611725
+sum |x*w| 121149.609, largest partial sum 28392.592, |result| 159.612
+|webgpu - reference| 0.00198364; allowance 1e-6 + 1e-5 * |want| = 0.00159712; 2 gamma_29 (sum |x*w| + |bias|) = 0.419214
+--- baseline WGSL
