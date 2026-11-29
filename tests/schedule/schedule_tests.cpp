@@ -1992,6 +1992,16 @@ static void native_transformations(const JitOptions &cc, const JitOptions &clang
                        host_reduce(host_binary('*', x, w), ReduceKind::Max, {1}, false), Op::REDUCE,
                        wgsl_block_schedule(2, 4, 0, 1)});
     }
+    {
+      HostTensor zeros{{8, 6, 1}, {}}, ones{{1, 6, 4}, std::vector<float>(24, 1.0f)};
+      for (int i = 0; i < 8; ++i)
+        for (int k = 0; k < 6; ++k) zeros.values.push_back((i + k) % 2 ? -0.0f : 0.0f);
+      for (const auto kind : {ReduceKind::Min, ReduceKind::Max})
+        cases.push_back({kind == ReduceKind::Min ? "min keeps the later tied zero" : "max keeps the later tied zero",
+                         reduce(input(zeros) * input(ones), kind, std::vector<int>{1}),
+                         host_reduce(host_binary('*', zeros, ones), kind, {1}, false), Op::REDUCE,
+                         wgsl_block_schedule(2, 4, 0, 1)});
+    }
     struct Tail { const char *name; TensorPtr out; HostTensor want; int lanes; };
     std::vector<Tail> tails;
     {
