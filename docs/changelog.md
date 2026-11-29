@@ -593,7 +593,7 @@ collapsed. -->
       build and a clang build test the same numbers; before, nine numeric corpus
       cases and twelve strict schedule cases drew different inputs in each. `webgpu.hardware` holds
       `conv2d_padded_bias`, whose sums the shader compiler fuses, to the
-      rounding bound of its sums, so a clang build passes. (#228)
+      rounding bound of its sums, so a clang build passes. ([#357](https://github.com/KrispWaffle/intellect/pull/357))
     - Exported pages run in headless Chromium on machines with a GPU. ([#211](https://github.com/KrispWaffle/intellect/pull/211))
     - `codegen.fuzz` draws convolutions, math functions and softmax, and its graph
       fuzzer compares bits. ([#199](https://github.com/KrispWaffle/intellect/pull/199), [#212](https://github.com/KrispWaffle/intellect/pull/212))
