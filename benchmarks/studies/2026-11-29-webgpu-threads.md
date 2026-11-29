@@ -7,9 +7,8 @@ first, the device-lost callback, registered with
 `~ProgramExecutor` release Dawn objects without `DeviceState::mutex`. This
 study tests both on `main` (`6d54631e`). It found neither. It found a third
 race, with the same cause, that crashes the process: threads requesting
-adapters at once. PR #215's fix serializes those requests, and its
-`webgpu.threads` test checks both the fix and the Dawn behavior that rules out
-the first race.
+adapters at once. The fix serializes those requests, and the `webgpu.threads`
+test checks both the fix and the Dawn behavior that rules out the first race.
 
 Machine: anja, Ryzen 7 7800X3D, RTX 5070 (driver 595), Dawn
 `v20261016.190333` (commit `67d4d6e6`) on Vulkan, clang 21. Dawn source
@@ -34,9 +33,11 @@ which completes an `AllowSpontaneous` event at once, on the calling thread
 (`src/dawn/native/EventManager.cpp:212`). The calls that can notice a loss are
 `wgpuDeviceForceLoss`, a wait in `wgpuInstanceWaitAny`, a tick, and any call
 that gets a device-lost error from the backend. Async pipeline workers store
-their errors and complete only their own events. Nothing turns on
-`SpontaneousQueueEvents`, Dawn's option to complete events from its own
-thread.
+their errors and complete only their own events. The Vulkan backend leaves
+`SpontaneousQueueEvents`, Dawn's option to complete queue events from another
+thread, off. Metal turns it on, but its command buffer completion handler only
+marks the device disconnecting and leaves the loss to the next call
+(`src/dawn/native/metal/QueueMTL.mm:289-302`); that is read, not run.
 
 Every call intellect makes that can notice a loss holds the device's mutex:
 submits, the waits in `pop_scopes`, `read_back` and `drain_uploads`, and
@@ -45,7 +46,9 @@ only under that mutex, and race 1 cannot happen. The callback must not lock
 the mutex, because it runs inside calls that already hold it.
 `webgpu.threads` forces a loss under the mutex. It fails if `lost` is not set
 before `wgpuDeviceForceLoss` returns, or if the next run does not name the
-loss. A Dawn release that delivers losses later or elsewhere fails that test.
+loss, so a Dawn release that delivers a forced loss after the call returns
+fails it. It does not check the callback's thread, or a loss the backend
+detects.
 
 ## Releases lock what they reach
 

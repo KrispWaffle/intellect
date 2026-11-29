@@ -152,9 +152,11 @@ crashed the process in 20 of 20 runs on an RTX 5070 before intellect
 serialized them
 ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-29-webgpu-threads.md)).
 
-When Dawn loses a device, every later call on it fails with `device lost:`
-and Dawn's reason. Dawn reports the loss inside the call that notices it, on
-that call's thread, which already holds the device's mutex.
+When Dawn loses a device, a later run on it fails with `device lost:` and
+Dawn's reason. Dawn reports the loss inside the call that notices it, on that
+call's thread, which already holds the device's mutex. That is measured on
+Vulkan; on Metal, Dawn's source leaves a loss its completion handler sees to
+the next call.
 
 ## Generate WGSL
 

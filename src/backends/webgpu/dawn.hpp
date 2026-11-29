@@ -74,7 +74,8 @@ struct DeviceState {
   // this mutex. Releases need not: Dawn locks what a last release reaches.
   std::mutex mutex;
   // Set by the device-lost callback, which Dawn runs inside the call that
-  // notices the loss, so under this mutex. The callback must not lock it.
+  // notices the loss, so under this mutex once the device is shared. The
+  // callback must not lock it.
   std::string lost;
   size_t queued_upload_bytes = 0;
 };

@@ -28,7 +28,7 @@ static std::vector<std::string> first_adapter_requests() {
           seen[t] = doubled == std::vector<float>{2, 4, 6, 8} ? "ran" : "wrong result";
         }
       } catch (const std::exception &e) {
-        seen[t] = e.what();
+        seen[t] = std::string("threw: ") + e.what();
       }
     });
   for (auto &thread : threads) thread.join();
@@ -41,7 +41,7 @@ static void check_first_requests(const std::vector<std::string> &seen) {
     check(seen[t] == (t % 2 ? seen[1] : "ran"),
           "thread " + std::to_string(t) + " of " + std::to_string(count) +
               " making the first adapter requests at once: " + seen[t]);
-  check(seen[1] != "0 adapters", "the threads found an adapter");
+  check(seen[1].rfind("threw: ", 0) != 0 && seen[1] != "0 adapters", "the threads found an adapter: " + seen[1]);
 }
 
 static void loss_reaches_the_next_call() {
