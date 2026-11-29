@@ -158,7 +158,10 @@ two follow the WebGPU rules of
   256 invocations per output: the [transformation](performance.md#groups)
   `{Group, 1, n}`. The invocations read neighboring terms and add their
   partial results in a tree, so a sum rounds differently from the sequential
-  loop.
+  loop. A min or max carries the step of each invocation's selection through
+  the tree, so the first NaN and the later of tied terms, signed zeros
+  included, win as in the sequential loop, and it matches `Baseline` bit for
+  bit ([numerical behavior](#numerical-behavior)).
 - An attention, `matmul(nn::softmax(scores), v)`, masked or not, runs as
   [one stage that stores no scores](#attention): an invocation per query row
   and a workgroup of 64 rows.
@@ -740,6 +743,10 @@ an RTX 3060 Ti with Vulkan:
   output keeps what its buffer held before the call. It folds `0 * x` to 0:
   leaky ReLU with slope 0 gives 0 for `-inf`, and `pow(-inf, 0.5)` gives NaN
   instead of `inf`. An infinity read from a buffer keeps its value.
+- A min or max copies one of its terms, so the bit comparison holds: under
+  `Default` and every group of 64 to 256 invocations over 2 or more terms, it
+  gives `Baseline`'s bits for tied `-0` and `+0` and keeps the first NaN's
+  payload, on an RTX 5070 with Vulkan on Linux (`webgpu.hardware`).
 
 `tests/webgpu/hardware_tests.cpp` lists each corpus case that differs, with its
 reason, and still runs it to check that every output whose reference is finite

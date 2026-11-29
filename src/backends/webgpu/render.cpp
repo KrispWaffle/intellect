@@ -186,7 +186,7 @@ public:
 
   void render() {
     if (groups_steps(launch.schedule)) {
-      if (!spec.reduction || !spec.reduction->loop)
+      if (!spec.reduction)
         throw std::invalid_argument(
             "WGSL: a grouped reduction needs one step loop that updates one accumulator");
       tree_loop = spec.reduction->loop;
@@ -194,10 +194,13 @@ public:
       tree_op = spec.reduction->update->op;
     }
     globals = declare_bindings(info, launch, index, out, used);
-    if (tree_loop)
+    if (tree_loop) {
       out << "var<workgroup> " << partial() << ": array<f32, " << launch.block_x << ">;\n";
-    else
+      if (tree_op != Op::ADD)
+        out << "var<workgroup> " << partial() << "_step: array<i32, " << launch.block_x << ">;\n";
+    } else {
       plan_tiles();
+    }
     for (const auto &tile : tiles)
       out << "var<workgroup> " << tile.name << ": array<f32, " << tile_entries(tile) << ">;\n";
     out << "@compute @workgroup_size(" << launch.block_x << ")\n"
@@ -248,21 +251,36 @@ private:
   std::unordered_map<size_t, std::string> globals;
   IOpPtr tree_loop, tree_acc;
   Op tree_op = Op::ADD;
+  std::string selected_step;
 
   std::string partial() const { return "s" + std::to_string(index) + "_partial"; }
   static int bound(const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); }
 
   void tree_combine(const std::string &acc) {
     const std::string slot = partial() + "[lid]", other = partial() + "[lid + offset]";
+    const std::string slot_step = partial() + "_step[lid]", other_step = partial() + "_step[lid + offset]";
     emit(slot, " = ", acc, ";");
+    if (tree_op != Op::ADD)
+      emit(slot_step, " = ", selected_step, ";");
     emit("workgroupBarrier();");
     emit("for (var offset = ", launch.block_x / 2, "u; offset > 0u; offset >>= 1u) {");
     emit("  if (lid < offset) {");
-    if (tree_op == Op::ADD)
+    if (tree_op == Op::ADD) {
       emit("    ", slot, " = ", slot, " + ", other, ";");
-    else
-      emit("    ", slot, " = select(", other, ", ", slot, ", ", slot, tree_op == Op::MINIMUM ? " < " : " > ",
-           other, " || ", helper(IsNan, slot), ");");
+    } else {
+      emit("    let mine = ", slot, ";");
+      emit("    let theirs = ", other, ";");
+      emit("    let mine_nan = ", helper(IsNan, "mine"), ";");
+      emit("    let theirs_nan = ", helper(IsNan, "theirs"), ";");
+      emit("    let later = ", other_step, " > ", slot_step, ";");
+      emit("    let first_nan = theirs_nan && (!mine_nan || ", other_step, " < ", slot_step, ");");
+      emit("    let better = !mine_nan && !theirs_nan && theirs", tree_op == Op::MINIMUM ? " < " : " > ", "mine;");
+      emit("    let later_tie = !mine_nan && !theirs_nan && theirs == mine && later;");
+      emit("    if (first_nan || better || later_tie) {");
+      emit("      ", slot, " = theirs;");
+      emit("      ", slot_step, " = ", other_step, ";");
+      emit("    }");
+    }
     emit("  }");
     emit("  workgroupBarrier();");
     emit("}");
@@ -696,6 +714,10 @@ private:
     case Op::DEFINE_ACC:
       emit("var ", name, ": f32 = ", val(u->src[0]), ";");
       val_map[u->id] = name;
+      if (u == tree_acc && tree_loop && tree_op != Op::ADD) {
+        selected_step = name + "_step";
+        emit("var ", selected_step, ": i32 = 0;");
+      }
       break;
     case Op::READ_ACC:
       emit("let ", name, " = ", val(u->src[0]), ";");
@@ -725,6 +747,14 @@ private:
       std::vector<std::string> args;
       for (const auto &operand : u->src)
         args.push_back(val(operand));
+      if (!selected_step.empty() && u == spec.reduction->update) {
+        emit("let ", name, "_keep = ", args[0], u->op == Op::MINIMUM ? " < " : " > ", args[1], " || ",
+             helper(IsNan, args[0]), ";");
+        emit("let ", name, " = select(", args[1], ", ", args[0], ", ", name, "_keep);");
+        emit("if (!", name, "_keep) { ", selected_step, " = ", val(tree_loop), "; }");
+        val_map[u->id] = name;
+        break;
+      }
       emit("let ", name, " = ", elementwise(*u, args), ";");
       val_map[u->id] = name;
       break;
