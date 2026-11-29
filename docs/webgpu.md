@@ -154,9 +154,9 @@ serialized them
 
 When Dawn loses a device, a later run on it fails with `device lost:` and
 Dawn's reason. Dawn reports the loss inside the call that notices it, on that
-call's thread, which already holds the device's mutex. That is measured on
-Vulkan; on Metal, Dawn's source leaves a loss its completion handler sees to
-the next call.
+call's thread, which already holds the device's mutex. That is measured for a
+forced loss on Vulkan; on Metal, Dawn's source leaves a loss its completion
+handler sees to a later call that processes it.
 
 ## Generate WGSL
 

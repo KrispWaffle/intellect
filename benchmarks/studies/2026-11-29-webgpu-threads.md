@@ -36,7 +36,7 @@ that gets a device-lost error from the backend. Async pipeline workers store
 their errors and complete only their own events. The Vulkan backend leaves
 `SpontaneousQueueEvents`, Dawn's option to complete queue events from another
 thread, off. Metal turns it on, but its command buffer completion handler only
-marks the device disconnecting and leaves the loss to the next call
+marks the device disconnecting and leaves the loss to a later call that processes it
 (`src/dawn/native/metal/QueueMTL.mm:289-302`); that is read, not run.
 
 Every call intellect makes that can notice a loss holds the device's mutex:
