@@ -219,6 +219,14 @@ under "The following tests did not run" before you call a run clean.
   yourself has no such limit. If it is GCC 13 and it compiles generated code,
   run it under one:
   `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 <command>`.
+- `cmake --preset debug` without `-DCMAKE_CXX_COMPILER` builds the library and
+  the tests with the system's `c++`, which is GCC on Ubuntu, even where clang
+  is installed. clang then compiles only the JIT's kernels. For a clang build,
+  configure with `-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++`, and
+  name the compiler that built the tests in the Verification section, beside
+  the JIT's. A GCC build and a clang build of the same commit can disagree
+  where a test depends on unspecified behavior, such as the order in which a
+  call's arguments draw random numbers.
 - A test that fails and then passes on a rerun is flaky. `AGENTS.md` says what
   to do. The two traps above with a known cause and fix are not flakiness.
 
@@ -274,7 +282,7 @@ List what ran, on which commit and machine, and what it showed:
 
 - One line for the final full suite, on the pull request's final head:
   `Full suite on <sha>: N tests, 0 failed`. Follow it with the machine (CPU,
-  GPU, C compiler), the `REQUIRE` switches that were on, and each skipped test
+  GPU, the C++ compiler that built the tests and the JIT's clang), the `REQUIRE` switches that were on, and each skipped test
   by name.
 - For a change with no code, name the reason instead of a full suite, such
   as "Docs only: `zensical build --clean --strict` passes".
