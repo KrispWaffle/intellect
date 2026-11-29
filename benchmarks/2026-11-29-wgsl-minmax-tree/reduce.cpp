@@ -1,6 +1,6 @@
 // Times one WebGPU min or max over the last axis under Default, whole calls
 // from the host, and checks every call's output bit for bit against a host
-// fold. Usage: reduce min|max ROWS TERMS ROUNDS
+// fold. Usage: reduce min|max ROWS TERMS ROUNDS [baseline]
 #include "intellect.hpp"
 #include "compiler/schedule.hpp"
 #include <algorithm>
@@ -13,7 +13,7 @@
 
 int main(int argc, char **argv) {
   try {
-    if (argc != 5) throw std::runtime_error("usage: reduce min|max ROWS TERMS ROUNDS");
+    if (argc != 5 && argc != 6) throw std::runtime_error("usage: reduce min|max ROWS TERMS ROUNDS [baseline]");
     const bool min = std::string(argv[1]) == "min";
     const int rows = std::stoi(argv[2]), terms = std::stoi(argv[3]), rounds = std::stoi(argv[4]);
     std::mt19937 random(1);
@@ -30,8 +30,10 @@ int main(int argc, char **argv) {
       want[size_t(r)] = acc;
     }
     auto x = tensor({rows, terms}, values);
-    auto kernel = Kernel::compile(reduce(x, min ? ReduceKind::Min : ReduceKind::Max, std::vector<int>{1}),
-                                  Device::webgpu());
+    CompileOptions options{Device::webgpu()};
+    options.graph = GraphCompileOptions{};
+    options.graph->schedule = argc == 6 ? ScheduleMode::Baseline : ScheduleMode::Default;
+    auto kernel = Kernel::compile(reduce(x, min ? ReduceKind::Min : ReduceKind::Max, std::vector<int>{1}), options);
     auto out = kernel.run();
     auto checked_call = [&] {
       std::fill(out.begin(), out.end(), std::numeric_limits<float>::quiet_NaN());
