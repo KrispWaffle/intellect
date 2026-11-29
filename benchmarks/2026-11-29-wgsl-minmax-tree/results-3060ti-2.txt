@@ -1,0 +1,35 @@
+ 03:27:17 up 19 days,  4:29,  3 users,  load average: 0.01, 0.03, 0.58
+NVIDIA GeForce RTX 3060 Ti, 575.57.08
+pass 1 before min 1 64: min [1, 64]: median 0.0352 ms, fastest 0.0336 ms, 1000 rounds, schedule group(1,64) | gpu 0 %, 210 MHz, P8, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 after min 1 64: min [1, 64]: median 0.0369 ms, fastest 0.0348 ms, 1000 rounds, schedule group(1,64) | gpu 57 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 before max 1 64: max [1, 64]: median 0.0357 ms, fastest 0.0339 ms, 1000 rounds, schedule group(1,64) | gpu 57 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P5 P3 
+pass 1 after max 1 64: max [1, 64]: median 0.0367 ms, fastest 0.0350 ms, 1000 rounds, schedule group(1,64) | gpu 57 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P5 P3 
+pass 1 before min 256 4096: min [256, 4096]: median 0.0764 ms, fastest 0.0724 ms, 1000 rounds, schedule group(1,256) | gpu 57 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 after min 256 4096: min [256, 4096]: median 0.0838 ms, fastest 0.0734 ms, 1000 rounds, schedule group(1,256) | gpu 52 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 before max 256 4096: max [256, 4096]: median 0.0762 ms, fastest 0.0706 ms, 1000 rounds, schedule group(1,256) | gpu 60 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 after max 256 4096: max [256, 4096]: median 0.0806 ms, fastest 0.0715 ms, 1000 rounds, schedule group(1,256) | gpu 65 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 before min 1024 1024: min [1024, 1024]: median 0.0736 ms, fastest 0.0716 ms, 1000 rounds, schedule group(1,64) | gpu 1 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 after min 1024 1024: min [1024, 1024]: median 0.0753 ms, fastest 0.0708 ms, 1000 rounds, schedule group(1,64) | gpu 57 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 before max 1024 1024: max [1024, 1024]: median 0.0670 ms, fastest 0.0600 ms, 1000 rounds, schedule group(1,64) | gpu 53 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 after max 1024 1024: max [1024, 1024]: median 0.0755 ms, fastest 0.0701 ms, 1000 rounds, schedule group(1,64) | gpu 0 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 before min 1 1048576: min [1, 1048576]: median 2.7123 ms, fastest 2.4272 ms, 1000 rounds, schedule group(1,256) | gpu 57 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 after min 1 1048576: min [1, 1048576]: median 2.7307 ms, fastest 2.3607 ms, 1000 rounds, schedule group(1,256) | gpu 81 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..795 MHz, P3 
+pass 1 before max 1 1048576: max [1, 1048576]: median 2.9645 ms, fastest 2.4279 ms, 1000 rounds, schedule group(1,256) | gpu 93 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 1 after max 1 1048576: max [1, 1048576]: median 2.9312 ms, fastest 2.4582 ms, 1000 rounds, schedule group(1,256) | gpu 80 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 before min 1 64: min [1, 64]: median 0.0359 ms, fastest 0.0343 ms, 1000 rounds, schedule group(1,64) | gpu 82 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 after min 1 64: min [1, 64]: median 0.0420 ms, fastest 0.0403 ms, 1000 rounds, schedule group(1,64) | gpu 48 %, 780 MHz, P5, apps [] | clocks over the last 2 s: 780..780 MHz, P5 P3 
+pass 2 before max 1 64: max [1, 64]: median 0.0400 ms, fastest 0.0372 ms, 1000 rounds, schedule group(1,64) | gpu 46 %, 780 MHz, P5, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 after max 1 64: max [1, 64]: median 0.0366 ms, fastest 0.0342 ms, 1000 rounds, schedule group(1,64) | gpu 56 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 before min 256 4096: min [256, 4096]: median 0.0763 ms, fastest 0.0700 ms, 1000 rounds, schedule group(1,256) | gpu 55 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 after min 256 4096: min [256, 4096]: median 0.0806 ms, fastest 0.0786 ms, 1000 rounds, schedule group(1,256) | gpu 61 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 before max 256 4096: max [256, 4096]: median 0.0728 ms, fastest 0.0577 ms, 1000 rounds, schedule group(1,256) | gpu 55 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 after max 256 4096: max [256, 4096]: median 0.0822 ms, fastest 0.0734 ms, 1000 rounds, schedule group(1,256) | gpu 0 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 before min 1024 1024: min [1024, 1024]: median 0.0727 ms, fastest 0.0669 ms, 1000 rounds, schedule group(1,64) | gpu 59 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 after min 1024 1024: min [1024, 1024]: median 0.0750 ms, fastest 0.0697 ms, 1000 rounds, schedule group(1,64) | gpu 5 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 before max 1024 1024: max [1024, 1024]: median 0.0780 ms, fastest 0.0564 ms, 1000 rounds, schedule group(1,64) | gpu 58 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 after max 1024 1024: max [1024, 1024]: median 0.0802 ms, fastest 0.0699 ms, 1000 rounds, schedule group(1,64) | gpu 58 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 before min 1 1048576: min [1, 1048576]: median 2.8339 ms, fastest 2.3887 ms, 1000 rounds, schedule group(1,256) | gpu 0 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 after min 1 1048576: min [1, 1048576]: median 2.9900 ms, fastest 2.4873 ms, 1000 rounds, schedule group(1,256) | gpu 86 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 before max 1 1048576: max [1, 1048576]: median 2.9730 ms, fastest 2.4690 ms, 1000 rounds, schedule group(1,256) | gpu 81 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+pass 2 after max 1 1048576: max [1, 1048576]: median 2.8978 ms, fastest 2.4437 ms, 1000 rounds, schedule group(1,256) | gpu 85 %, 780 MHz, P3, apps [] | clocks over the last 2 s: 780..780 MHz, P3 
+ 03:30:39 up 19 days,  4:32,  3 users,  load average: 0.35, 0.24, 0.56
