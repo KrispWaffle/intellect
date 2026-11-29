@@ -1,0 +1,19 @@
+lost_thread:
+threads: 1 before the device, 6 after
+A. main thread forces the loss: callback on the calling thread 81237, during wgpuDeviceForceLoss
+B. another thread forces the loss while the main thread waits on the GPU: callback on the calling thread 81248, during wgpuDeviceForceLoss on the other thread
+C. 20 busy submissions with no forced loss: no callback
+threads at exit: 14
+adapters_race, 8 threads, 50 processes:
+     50 exit 139
+adapters_race, 8 threads after a warm-up request, 50 processes:
+     50 exit 0
+adapters_race, 1 thread, 50 processes:
+     50 exit 0
+webgpu.threads, 20 processes:
+     20 exit 0
+webgpu.threads under TSan on lavapipe, 10 processes:
+     10 exit 0
+release_stress under TSan on lavapipe, 20 s:
+exit 0, 0 TSan warnings
+llvmpipe (LLVM 21.1.8, 256 bits): 39131 runs beside 8422 kernels destroyed on other threads, 0 wrong results

@@ -1,0 +1,39 @@
+# webgpu.threads first commit (0f3139a6, f86d28e8 before the rebase) against build/tsan's library at main 6d54631e, lavapipe, 10 runs
+exit codes: 10 x 66
+      1 ==69042==ERROR: ThreadSanitizer: SEGV on unknown address 0x00000d696914 (pc 0x7ffff3911295 bp 0x7fffeeff5898 sp 0x7fffeeff5660 T69051)
+      1 ==69054==ERROR: ThreadSanitizer: SEGV on unknown address 0x7b9e7e5a9098 (pc 0x7b9e7c539397 bp 0x7b9e79df9898 sp 0x7b9e79df9658 T69059)
+      1 ==69096==ERROR: ThreadSanitizer: SEGV on unknown address 0x00000d696914 (pc 0x7ffff3911295 bp 0x7ffff0ff9898 sp 0x7ffff0ff9660 T69101)
+      7 FAIL: thread 0 of 8 making the first adapter requests at once: webgpu: no adapter with ordinal 0 (found 0)
+      4 SUMMARY: ThreadSanitizer: data race (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb) in memcpy
+     11 SUMMARY: ThreadSanitizer: data race (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb) in operator delete(void*)
+      2 SUMMARY: ThreadSanitizer: SEGV (BuildId: 95319064c28ff1c5264ee5d3e60b4afdc72a2746) in dawn::native::vulkan::Backend::DiscoverPhysicalDevices(dawn::native::UnpackedPtr<dawn::native::RequestAdapterOptions> const&)
+      1 SUMMARY: ThreadSanitizer: SEGV (BuildId: 95319064c28ff1c5264ee5d3e60b4afdc72a2746) in dawn::RefCounted::Release()
+     15 WARNING: ThreadSanitizer: data race 
+
+# first report of one run
+WARNING: ThreadSanitizer: data race (pid=68977)
+  Write of size 8 at 0x721800009000 by thread T6:
+    #0 operator delete(void*) <null> (thread_tests_tsan_main+0xf908c) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #1 dawn::native::InstanceBase::GetBackendConnection(wgpu::BackendType) <null> (libwebgpu_dawn.so+0x48505b) (BuildId: 95319064c28ff1c5264ee5d3e60b4afdc72a2746)
+    #2 webgpu_detail::(anonymous namespace)::request_adapters() src/backends/webgpu/device.cpp:198:23 (thread_tests_tsan_main+0x3bbe5a) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #3 webgpu_adapters() src/backends/webgpu/device.cpp:324:24 (thread_tests_tsan_main+0x3bc4ee) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #4 first_adapter_requests[abi:cxx11]()::$_0::operator()() const $SCRATCH/thread_tests_main.cpp:25:36 (thread_tests_tsan_main+0xfb137) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+
+  Previous write of size 8 at 0x721800009000 by thread T8:
+    #0 operator new(unsigned long) <null> (thread_tests_tsan_main+0xf88d6) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #1 dawn::native::vulkan::Connect(dawn::native::InstanceBase*) <null> (libwebgpu_dawn.so+0x5116e0) (BuildId: 95319064c28ff1c5264ee5d3e60b4afdc72a2746)
+    #2 webgpu_detail::(anonymous namespace)::request_adapters() src/backends/webgpu/device.cpp:198:23 (thread_tests_tsan_main+0x3bbe5a) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #3 webgpu_adapters() src/backends/webgpu/device.cpp:324:24 (thread_tests_tsan_main+0x3bc4ee) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #4 first_adapter_requests[abi:cxx11]()::$_0::operator()() const $SCRATCH/thread_tests_main.cpp:25:36 (thread_tests_tsan_main+0xfb137) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+
+  Thread T6 (tid=69001, running) created by main thread at:
+    #0 pthread_create <null> (thread_tests_tsan_main+0x73a9e) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #5 first_adapter_requests[abi:cxx11]() $SCRATCH/thread_tests_main.cpp:20:13 (thread_tests_tsan_main+0xf9f7f) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #6 main $SCRATCH/thread_tests_main.cpp:53:21 (thread_tests_tsan_main+0xf9bb4) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+
+  Thread T8 (tid=69003, running) created by main thread at:
+    #0 pthread_create <null> (thread_tests_tsan_main+0x73a9e) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #5 first_adapter_requests[abi:cxx11]() $SCRATCH/thread_tests_main.cpp:20:13 (thread_tests_tsan_main+0xf9f7f) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+    #6 main $SCRATCH/thread_tests_main.cpp:53:21 (thread_tests_tsan_main+0xf9bb4) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb)
+
+SUMMARY: ThreadSanitizer: data race ($SCRATCH/thread_tests_tsan_main+0xf908c) (BuildId: 8a1d4e6dbec1bba86ec3b6265306ef7f43c172cb) in operator delete(void*)
