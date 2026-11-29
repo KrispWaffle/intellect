@@ -3129,6 +3129,22 @@ static void shared_tile_plans() {
   rejects([&] { generate_cuda(crossing, "tile"); }, "the CUDA renderer on blocks that cross row ends");
   crossing.stages[0].schedule = with({{T::Local, 0, 16}});
   generate_cuda(crossing, "tile");
+  auto interleaved = plan_of(matmul(t({4, 32, 2}), t({4, 2, 16})), genType::CUDA);
+  interleaved.stages.at(0).schedule = shared_tile(interleaved.stages[0], 2);
+  const auto tile = interleaved.stages[0].schedule;
+  interleaved.stages[0].schedule.transforms.push_back({T::Unroll, 0, 2});
+  validate_plan(interleaved, genType::CUDA);
+  check(rejects<std::invalid_argument>([&] { generate_cuda(interleaved, "tile"); },
+                                       "lanes along the batch and the padded columns") ==
+            "shared lanes must step a padded operand along its padded axis or outside it, not both",
+        "lanes along the batch and the padded columns are rejected for both");
+  interleaved.stages[0].schedule = tile;
+  const auto moves = schedule_moves(interleaved, 0, genType::CUDA);
+  check(std::none_of(moves.begin(), moves.end(),
+                     [&](const StageSchedule &s) {
+                       return !s.transforms.empty() && s.transforms.back() == Transform{T::Unroll, 0, 2};
+                     }),
+        "no move unrolls the batch of the interleaved tile");
   for (bool left : {false, true}) {
     const auto out = left ? matmul(transpose(t({40, 64})), t({40, 128})) : matmul(t({64, 40}), transpose(t({128, 40})));
     auto viewed = plan_stages(graph.lower(out), genType::CUDA, ScheduleMode::Default);

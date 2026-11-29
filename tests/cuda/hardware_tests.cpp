@@ -1104,6 +1104,67 @@ static void shared_tiles(bool reuse) {
                CudaJitKernel::compile(scalar, shared_options(reuse)).run(), "block-local stage without shared tiles");
   }
 }
+static void padded_tile_lanes(bool reuse) {
+  HostRandom rng(211);
+  using T = TransformKind;
+  struct Shapes { std::vector<int> a, b; };
+  const Shapes matmuls[] = {{{4, 17, 17}, {4, 17, 17}}, {{4, 32, 32}, {4, 32, 32}}, {{8, 20, 9}, {8, 9, 40}},
+                            {{4, 17, 20}, {20, 33}}, {{4, 32, 2}, {4, 2, 16}}};
+  size_t ran = 0;
+  std::set<std::string> card;
+  for (const auto &s : matmuls)
+    for (int lanes : {1, 2}) {
+      const auto a = host_random(rng, s.a), b = host_random(rng, s.b);
+      const auto expected = host_matmul(a, b).values;
+      auto generated = generate(matmul(std::make_shared<Tensor>(a.shape, a.values),
+                                       std::make_shared<Tensor>(b.shape, b.values)), scalar_cuda);
+      auto &stage = generated.plan.stages.at(0);
+      stage.schedule = shared_tile(stage, lanes);
+      const auto tile = stage.schedule;
+      std::vector<StageSchedule> accepted;
+      for (size_t axis = 0; axis < loop_nest(stage).axes.size(); ++axis)
+        for (int amount : {2, 3, 4, 8}) {
+          auto unrolled = generated;
+          unrolled.plan.stages[0].schedule.transforms.push_back({T::Unroll, static_cast<int>(axis), amount});
+          try {
+            validate_plan(unrolled.plan, genType::CUDA);
+            render_test_plan(unrolled);
+          } catch (const std::invalid_argument &) {
+            continue;
+          }
+          const std::string tag = "lanes of a " + std::to_string(16 * lanes) + " tile over " +
+                                  std::to_string(s.a[0]) + "x" + std::to_string(s.a[1]) + "x" + std::to_string(s.a[2]) +
+                                  " as " + schedule_text(unrolled.plan.stages[0].schedule);
+          equal_bits(run_poisoned(CudaJitKernel::compile(unrolled, shared_options(reuse)), tag), expected, tag);
+          accepted.push_back(unrolled.plan.stages[0].schedule);
+          if (s.a == std::vector<int>{4, 17, 17} && lanes == 1 && axis == 0) card.insert(schedule_text(unrolled.plan.stages[0].schedule));
+          ++ran;
+        }
+      for (const auto &move : schedule_moves(generated.plan, 0, genType::CUDA))
+        if (move.transforms.size() == tile.transforms.size() + 1 && move.transforms.back().kind == T::Unroll)
+          check(std::find(accepted.begin(), accepted.end(), move) != accepted.end(),
+                "the move " + schedule_text(move) + " is a checked plan");
+    }
+  check(ran == 22, "unrolled padded and unpadded tiles: " + std::to_string(ran) + " plans ran, expected 22");
+  check(card.size() == 2, "the batch of a padded 16x16 tile unrolls by 2 and by 4");
+  struct Reduction { const char *name; std::vector<int> shape; std::vector<Transform> transforms; };
+  const Reduction reductions[] = {
+    {"lanes above a padded reduction tile", {6, 9, 40},
+     {{T::Split, 0, 9}, {T::Pad, 1, 16}, {T::Local, 1, 16}, {T::Share, 2, 16}, {T::Unroll, 0, 3}}},
+    {"lanes below a padded reduction tile", {4, 6, 30},
+     {{T::Split, 0, 6}, {T::Split, 0, 2}, {T::Pad, 0, 4}, {T::Local, 0, 4}, {T::Share, 3, 16}, {T::Unroll, 2, 3}}},
+  };
+  for (const auto &c : reductions)
+    for (auto kind : {ReduceKind::Sum, ReduceKind::Max}) {
+      const auto x = host_random(rng, c.shape);
+      const std::string tag = std::string(c.name) + (kind == ReduceKind::Sum ? ", sum" : ", max");
+      auto generated = generate(reduce(std::make_shared<Tensor>(x.shape, x.values), kind, std::vector<int>{2}, false), scalar_cuda);
+      generated.plan.stages.at(0).schedule.transforms = c.transforms;
+      render_test_plan(generated);
+      equal_bits(run_poisoned(CudaJitKernel::compile(generated, shared_options(reuse)), tag),
+                 host_reduce(x, kind, {2}, false).values, tag);
+    }
+}
 static size_t tree_exact(bool reuse) {
   auto cases = numeric_cases();
   for (const auto &c : strict_schedule_cases()) cases.push_back(c.numeric);
@@ -2078,6 +2139,7 @@ int main(int argc,char **argv) {
       automatic_output_blocks(reuse);
       tree_sum_order(reuse);
       shared_tiles(reuse);
+      padded_tile_lanes(reuse);
       tree_epilogues(reuse);
       reduction_contexts(reuse);
     }

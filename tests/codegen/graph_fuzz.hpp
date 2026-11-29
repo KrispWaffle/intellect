@@ -790,8 +790,11 @@ struct Graph {
   }
 
   Value blocked_matmul() {
-    max_elements = 9 * 65;
-    const auto a = input({9, 65}), b = input({65, 8});
+    const int batch = 1 << random.below(4);
+    const bool batched = batch > 1 && random.below(2);
+    max_elements = static_cast<size_t>(batch) * 9 * 65;
+    const auto a = batch > 1 ? input({batch, 9, 65}) : input({9, 65});
+    const auto b = batched ? input({batch, 65, 8}) : input({65, 8});
     return add(matmul(a.tensor, b.tensor), host_matmul(a.host, b.host), matmul_bound(a, b),
                "matmul " + name(a) + "," + name(b), Kind::Matmul);
   }
