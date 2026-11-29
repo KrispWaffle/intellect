@@ -497,6 +497,14 @@ collapsed. -->
 
     ### Fixed
 
+    - A WebGPU min or max over 64 or more terms, which `Default` runs as a
+      workgroup tree, could return `-0` where `Baseline` returns `+0`, or
+      another NaN than the first: every invocation started from the first
+      term, and the tree broke a tie toward the higher invocation instead of
+      the later term. Each invocation now carries the step of its selection
+      through the tree, so `Default` matches `Baseline` bit for bit. A forced
+      group on a min or max of one term, which the validator accepts, now
+      runs instead of failing to generate (#214).
     - On an RTX 50 series GPU, a Nerve run whose kernel raised a warp error,
       such as a trap or a misaligned access, reported success with a wrong
       result, and the error reached the next run about 17 ms later. The

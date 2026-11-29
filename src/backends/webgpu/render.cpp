@@ -185,26 +185,30 @@ public:
       : lin(lin), info(info), spec(spec), launch(launch), index(index), out(out), used(used) {}
 
   void render() {
-    if (groups_steps(launch.schedule)) {
-      if (!spec.reduction || !spec.reduction->loop)
-        throw std::invalid_argument(
-            "WGSL: a grouped reduction needs one step loop that updates one accumulator");
+    tree = groups_steps(launch.schedule);
+    if (tree) {
+      if (!spec.reduction)
+        throw std::invalid_argument("WGSL: a grouped reduction needs one accumulator");
+      // A min or max of one term has no step loop, so nothing to combine.
       tree_loop = spec.reduction->loop;
       tree_acc = spec.reduction->acc;
-      tree_op = spec.reduction->update->op;
+      if (tree_loop) tree_op = spec.reduction->update->op;
     }
     globals = declare_bindings(info, launch, index, out, used);
-    if (tree_loop)
+    if (tree_loop) {
       out << "var<workgroup> " << partial() << ": array<f32, " << launch.block_x << ">;\n";
-    else
+      if (tree_op != Op::ADD)
+        out << "var<workgroup> " << partial() << "_at: array<i32, " << launch.block_x << ">;\n";
+    } else if (!tree) {
       plan_tiles();
+    }
     for (const auto &tile : tiles)
       out << "var<workgroup> " << tile.name << ": array<f32, " << tile_entries(tile) << ">;\n";
     out << "@compute @workgroup_size(" << launch.block_x << ")\n"
         << "fn " << launch.entry_name
         << "(@builtin(workgroup_id) wid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>,\n"
         << "    @builtin(local_invocation_index) lid: u32) {\n";
-    if (tree_loop) {
+    if (tree) {
       // One workgroup per output; the bound is uniform, so returning keeps
       // the barriers below in uniform control flow.
       emit("let tid = wid.y * nwg.x + wid.x;");
@@ -246,23 +250,40 @@ private:
   std::ostringstream &out;
   bool (&used)[HelperCount];
   std::unordered_map<size_t, std::string> globals;
+  bool tree = false;
   IOpPtr tree_loop, tree_acc;
   Op tree_op = Op::ADD;
+  // A min or max tree's step of each invocation's selection, so that ties
+  // and NaNs resolve across invocations as in the sequential fold.
+  std::string at;
 
   std::string partial() const { return "s" + std::to_string(index) + "_partial"; }
   static int bound(const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); }
 
   void tree_combine(const std::string &acc) {
     const std::string slot = partial() + "[lid]", other = partial() + "[lid + offset]";
+    const std::string slot_at = partial() + "_at[lid]", other_at = partial() + "_at[lid + offset]";
     emit(slot, " = ", acc, ";");
+    if (tree_op != Op::ADD)
+      emit(slot_at, " = ", at, ";");
     emit("workgroupBarrier();");
     emit("for (var offset = ", launch.block_x / 2, "u; offset > 0u; offset >>= 1u) {");
     emit("  if (lid < offset) {");
-    if (tree_op == Op::ADD)
+    if (tree_op == Op::ADD) {
       emit("    ", slot, " = ", slot, " + ", other, ";");
-    else
-      emit("    ", slot, " = select(", other, ", ", slot, ", ", slot, tree_op == Op::MINIMUM ? " < " : " > ",
-           other, " || ", helper(IsNan, slot), ");");
+    } else {
+      // The first NaN wins, else the better term, else the later of a tie.
+      emit("    let mine = ", slot, ";");
+      emit("    let theirs = ", other, ";");
+      emit("    let mine_nan = ", helper(IsNan, "mine"), ";");
+      emit("    let later = ", other_at, " > ", slot_at, ";");
+      emit("    let wins = select(!mine_nan && (theirs", tree_op == Op::MINIMUM ? " < " : " > ",
+           "mine || (theirs == mine && later)), !mine_nan || !later, ", helper(IsNan, "theirs"), ");");
+      emit("    if (wins) {");
+      emit("      ", slot, " = theirs;");
+      emit("      ", slot_at, " = ", other_at, ";");
+      emit("    }");
+    }
     emit("  }");
     emit("  workgroupBarrier();");
     emit("}");
@@ -690,12 +711,16 @@ private:
       break;
     }
     case Op::STORE:
-      emit(tree_loop ? "if (lid == 0u) { " : tiles.empty() ? "" : "if (in_range) { ", val(u->src[0]), "[",
-           val(u->src[1]), "] = ", val(u->src[2]), tree_loop || !tiles.empty() ? "; }" : ";");
+      emit(tree ? "if (lid == 0u) { " : tiles.empty() ? "" : "if (in_range) { ", val(u->src[0]), "[",
+           val(u->src[1]), "] = ", val(u->src[2]), tree || !tiles.empty() ? "; }" : ";");
       break;
     case Op::DEFINE_ACC:
       emit("var ", name, ": f32 = ", val(u->src[0]), ";");
       val_map[u->id] = name;
+      if (u == tree_acc && tree_loop && tree_op != Op::ADD) {
+        at = name + "_at";
+        emit("var ", at, ": i32 = 0;");
+      }
       break;
     case Op::READ_ACC:
       emit("let ", name, " = ", val(u->src[0]), ";");
@@ -725,6 +750,14 @@ private:
       std::vector<std::string> args;
       for (const auto &operand : u->src)
         args.push_back(val(operand));
+      if (!at.empty() && u == spec.reduction->update) {
+        emit("let ", name, "_keep = ", args[0], u->op == Op::MINIMUM ? " < " : " > ", args[1], " || ",
+             helper(IsNan, args[0]), ";");
+        emit("let ", name, " = select(", args[1], ", ", args[0], ", ", name, "_keep);");
+        emit("if (!", name, "_keep) { ", at, " = ", val(tree_loop), "; }");
+        val_map[u->id] = name;
+        break;
+      }
       emit("let ", name, " = ", elementwise(*u, args), ";");
       val_map[u->id] = name;
       break;
