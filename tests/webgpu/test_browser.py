@@ -31,6 +31,8 @@ ODD_X = [1.0, 2.0, -4.0, 0.5, 3.0]
 ODD_U4 = [(5 * i + 3) % 16 for i in range(17)]
 ODD_U4_BYTES = [ODD_U4[i] | (ODD_U4[i + 1] << 4 if i + 1 < len(ODD_U4) else 0) for i in range(0, len(ODD_U4), 2)]
 E2M1_BYTES = [c | (c + 1) << 4 for c in range(0, 16, 2)]
+# Tied zeros in a row long enough for a workgroup tree, which must keep the later one.
+TIES = [[-0.0, 0.0] + [1.0] * 98, [-0.0 if k == 2 else 0.0 if k == 65 else 1.0 for k in range(100)]]
 EXPONENT_MANTISSA_BITS = {"f16": (5, 10), "bf16": (8, 7), "e2m1": (2, 1), "e4m3": (4, 3)}
 
 
@@ -92,6 +94,8 @@ int main() {{
   export_webgpu(generate(e2m1, {{genType::WGSL, "e2m1_copy"}}), out);
   export_webgpu(generate(packed({{256}}, StorageType::E4M3, bytes), {{genType::WGSL, "e4m3_copy"}}), out);
   export_webgpu(generate(packed({{256}}, StorageType::E8M0, bytes), {{genType::WGSL, "e8m0_copy"}}), out);
+  auto ties = tensor({{2, 100}}, std::vector<float>(200));
+  export_webgpu(generate(min(ties, {{1}}), {{genType::WGSL, "min_ties"}}), out, {{{{"x", ties}}}});
 }}
 """
 
@@ -160,6 +164,12 @@ def expected():
         state = [s + d for s, d in zip(state, step)]
     odd = [float_bits(struct.unpack("<f", struct.pack("<I", widened_bits(h, "bf16")))[0] * x)
            for h, x in zip(ODD_BF16, ODD_X)]
+    ties = []
+    for row in TIES:
+        least = row[0]
+        for v in row[1:]:
+            least = least if least < v else v
+        ties.append(float_bits(least))
     return {"rows": rows, "counter": counter,
             "f16_copy": [[widened_bits(h, "f16") for h in range(65536)]],
             "bf16_copy": [[widened_bits(h, "bf16") for h in range(65536)]],
@@ -169,7 +179,8 @@ def expected():
             "u4_odd": [[float_bits(c) for c in ODD_U4]],
             "e2m1_copy": [[widened_bits(c, "e2m1") for c in range(16)]],
             "e4m3_copy": [[widened_bits(c, "e4m3") for c in range(256)]],
-            "e8m0_copy": [[widened_bits(c, "e8m0") for c in range(256)]]}
+            "e8m0_copy": [[widened_bits(c, "e8m0") for c in range(256)]],
+            "min_ties": [ties]}
 
 
 def differences(outputs, reference):
@@ -273,6 +284,8 @@ def main():
     wgsl = shared["launches"][0]["wgsl"]
     terms = wgsl.find("workgroupBarrier();", wgsl.find("workgroupBarrier();") + 1)
     assert terms > 0 and "_tile0[" in wgsl[terms:], "f16_shared reads its patterns from workgroup memory"
+    ties = json.loads((out / "min_ties.json").read_text(encoding="utf-8"))
+    assert "workgroupBarrier();" in ties["launches"][0]["wgsl"], "min_ties runs as a workgroup tree"
     rows = json.loads((out / "rows.json").read_text(encoding="utf-8"))
     assert len(rows["launches"]) > 1 and "scratch" in [b["role"] for b in rows["buffers"]], \
         "rows runs several stages through scratch"
@@ -303,7 +316,8 @@ def main():
                                                "counter": [{"step": step} for step in STEP_RUNS],
                                                "f16_copy": [{}], "bf16_copy": [{}], "f16_shared": [{}],
                                                "odd_bf16": [{"x": ODD_X}], "u8_copy": [{}], "u4_odd": [{}],
-                                               "e2m1_copy": [{}], "e4m3_copy": [{}], "e8m0_copy": [{}]}),
+                                               "e2m1_copy": [{}], "e4m3_copy": [{}], "e8m0_copy": [{}],
+                                               "min_ties": [{"x": sum(TIES, [])}]}),
                                    encoding="utf-8")
     server = Server(out)
     try:
@@ -325,6 +339,13 @@ def main():
                 raise SystemExit(f"a one-ulp difference in {name} passed")
             except AssertionError:
                 pass
+        wrong = copy.deepcopy(reference)
+        wrong["min_ties"][0][0] ^= 0x80000000
+        try:
+            verdict(report, wrong)
+            raise SystemExit("-0 in place of +0 in min_ties passed")
+        except AssertionError:
+            pass
 
         software = browse(args.chromium, server.url("index.html"), ["--use-webgpu-adapter=swiftshader"], 120, server,
                           args.scratch / "software.log")
