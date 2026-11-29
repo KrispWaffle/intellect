@@ -93,11 +93,23 @@ static void large_graphs_match_cuda() {
     TensorPtr out;
   };
   std::vector<Case> cases;
-  cases.push_back({"matmul with a bias", matmul(input({512, 24}), input({24, 1024})) + input({1024})});
-  cases.push_back({"sum of a million", sum(input({1000, 1000}) * input({1000, 1000}), {0, 1}, true)});
+  {
+    auto a = input({512, 24}), b = input({24, 1024}), bias = input({1024});
+    cases.push_back({"matmul with a bias", matmul(a, b) + bias});
+  }
+  {
+    auto a = input({1000, 1000}), b = input({1000, 1000});
+    cases.push_back({"sum of a million", sum(a * b, {0, 1}, true)});
+  }
   cases.push_back({"row means", mean(input({300, 4000}), {-1}, true)});
-  cases.push_back({"3x3 convolution", nn::conv2d(input({2, 4, 64, 64}), input({16, 4, 3, 3}), input({16}), 1, 1)});
-  cases.push_back({"math library", exp(input({70000}) * tensor(0.1f)) + sin(input({70000})) + tanh(input({70000}))});
+  {
+    auto x = input({2, 4, 64, 64}), w = input({16, 4, 3, 3}), bias = input({16});
+    cases.push_back({"3x3 convolution", nn::conv2d(x, w, bias, 1, 1)});
+  }
+  {
+    auto a = input({70000}), b = input({70000}), c = input({70000});
+    cases.push_back({"math library", exp(a * tensor(0.1f)) + sin(b) + tanh(c)});
+  }
   {
     auto q = input({2, 4, 128, 16}), k = input({2, 4, 128, 16});
     cases.push_back({"attention scores", matmul(q, permute(k, {0, 1, 3, 2})) * tensor(0.25f)});

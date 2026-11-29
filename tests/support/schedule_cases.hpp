@@ -572,18 +572,24 @@ inline std::vector<StrictCase> strict_schedule_cases() {
         [](const Tensors &t) { return matmul(t[0], t[1]); },
         [](const Hosts &h) { return host_matmul(h[0], h[1]); }, 1, 0);
   };
-  matmul_case("n4", random({5, 7}), random({7, 4}));
-  matmul_case("n8", random({3, 9}), random({9, 8}));
-  matmul_case("n1_tall", random({37, 5}), random({5, 1}));
-  matmul_case("m1_wide", random({1, 33}), random({33, 37}));
-  matmul_case("k1", random({4, 1}), random({1, 9}));
-  matmul_case("odd", random({13, 37}), random({37, 11}));
-  matmul_case("batched_odd", random({3, 5, 9}), random({3, 9, 7}));
-  matmul_case("broadcast_both", random({2, 1, 5, 9}), random({1, 3, 9, 6}));
-  matmul_case("broadcast_lhs", random({5, 9}), random({3, 9, 8}));
-  matmul_case("broadcast_rhs", random({3, 5, 9}), random({9, 16}));
-  matmul_case("batched_m1", random({5, 1, 9}), random({5, 9, 8}));
-  matmul_case("batched_n1", random({3, 7, 9}), random({3, 9, 1}));
+  // Draws a before b, which two arguments of one call would not promise.
+  auto random_matmul = [&](std::string name, std::vector<int> a_shape, std::vector<int> b_shape) {
+    HostTensor a = random(std::move(a_shape));
+    HostTensor b = random(std::move(b_shape));
+    matmul_case(std::move(name), std::move(a), std::move(b));
+  };
+  random_matmul("n4", {5, 7}, {7, 4});
+  random_matmul("n8", {3, 9}, {9, 8});
+  random_matmul("n1_tall", {37, 5}, {5, 1});
+  random_matmul("m1_wide", {1, 33}, {33, 37});
+  random_matmul("k1", {4, 1}, {1, 9});
+  random_matmul("odd", {13, 37}, {37, 11});
+  random_matmul("batched_odd", {3, 5, 9}, {3, 9, 7});
+  random_matmul("broadcast_both", {2, 1, 5, 9}, {1, 3, 9, 6});
+  random_matmul("broadcast_lhs", {5, 9}, {3, 9, 8});
+  random_matmul("broadcast_rhs", {3, 5, 9}, {9, 16});
+  random_matmul("batched_m1", {5, 1, 9}, {5, 9, 8});
+  random_matmul("batched_n1", {3, 7, 9}, {3, 9, 1});
   add("matmul_batched_reshape", {random({10, 9}), random({2, 9, 7})},
       [](const Tensors &t) { return matmul(reshape(t[0], {2, 5, 9}), t[1]); },
       [](const Hosts &h) { return host_matmul({{2, 5, 9}, h[0].values}, h[1]); }, 1, 0);
