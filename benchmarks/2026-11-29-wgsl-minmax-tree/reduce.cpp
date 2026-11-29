@@ -1,11 +1,13 @@
 // Times one WebGPU min or max over the last axis under Default, whole calls
 // from the host, and checks every call's output bit for bit against a host
-// fold. Usage: reduce min|max ROWS TERMS ROUNDS [baseline]
+// fold. Usage: reduce min|max ROWS TERMS ROUNDS [baseline]; the warm-up lasts
+// REDUCE_WARMUP_SECONDS, 1 by default.
 #include "intellect.hpp"
 #include "compiler/schedule.hpp"
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <iostream>
 #include <limits>
@@ -45,8 +47,10 @@ int main(int argc, char **argv) {
           throw std::runtime_error("output " + std::to_string(i) + " differs from the host fold");
       return ms;
     };
+    const char *warmup = std::getenv("REDUCE_WARMUP_SECONDS");
+    const std::chrono::duration<double> warmup_length(warmup ? std::stod(warmup) : 1.0);
     for (const auto warm = std::chrono::steady_clock::now();
-         std::chrono::steady_clock::now() - warm < std::chrono::seconds(1);)
+         std::chrono::steady_clock::now() - warm < warmup_length;)
       checked_call();
     std::vector<double> ms;
     for (int r = 0; r < rounds; ++r) ms.push_back(checked_call());

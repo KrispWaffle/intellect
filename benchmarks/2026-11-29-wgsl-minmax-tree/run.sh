@@ -1,13 +1,15 @@
 #!/bin/bash
 # Times reduce.cpp under two builds' CLIs, two passes alternating them shape
 # by shape. Resumable: a line already in the results file is not run again.
-# Usage: run.sh BEFORE_INTELLECT AFTER_INTELLECT RESULTS
+# Usage: run.sh BEFORE_INTELLECT AFTER_INTELLECT RESULTS [ROUNDS [WARMUP_SECONDS]]
+# (200 and 1 by default).
 set -u
 BEFORE=$(realpath "${1:?usage: run.sh BEFORE_INTELLECT AFTER_INTELLECT RESULTS}")
 AFTER=$(realpath "${2:?usage: run.sh BEFORE_INTELLECT AFTER_INTELLECT RESULTS}")
 OUT=$(realpath "${3:?usage: run.sh BEFORE_INTELLECT AFTER_INTELLECT RESULTS}")
 cd "$(dirname "$0")"
-rounds=200
+rounds=${4:-200}
+export REDUCE_WARMUP_SECONDS=${5:-1}
 dead_timer_minutes=45
 wanted=/tmp/intellect-quiet.wanted
 release_wanted() { [ "$(cat "$wanted" 2>/dev/null)" = "$$" ] && rm -f "$wanted"; }
@@ -26,6 +28,7 @@ done
 rm -f "$wanted.$$"
 [ -s "$OUT" ] || { uptime; nvidia-smi --query-gpu=name,driver_version --format=csv,noheader; } > "$OUT"
 LOG=$(mktemp)
+CLOCKS=$(mktemp)
 failed=0
 for pass in 1 2; do
   for shape in "1 64" "256 4096" "1024 1024" "1 1048576"; do
@@ -35,14 +38,18 @@ for pass in 1 2; do
         grep -q "^$key:" "$OUT" && continue
         bin=$BEFORE; [ $side = after ] && bin=$AFTER
         echo "$(date +%T) waiting for the quiet and GPU locks: $key"
-        timeout 600 flock -x /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock sh -c '
+        flock -x /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock timeout 600 sh -c '
           echo "gpu $(nvidia-smi --query-gpu=utilization.gpu,clocks.sm,pstate --format=csv,noheader)," \
             "apps [$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader | tr "\n" " ")]"
-          exec "$@"' sh "$bin" reduce.cpp $kind $shape $rounds > "$LOG" 2>&1
+          nvidia-smi --query-gpu=clocks.sm,pstate --format=csv,noheader,nounits -lms 250 > "$0" & sampler=$!
+          "$@"; status=$?
+          kill $sampler; wait $sampler 2>/dev/null
+          echo "clocks over the last 2 s: $(tail -n 8 "$0" | awk -F", " "NR == 1 || \$1 < lo { lo = \$1 } \$1 > hi { hi = \$1 } { p[\$2] = 1 } END { for (s in p) ps = ps s \" \"; print lo \"..\" hi \" MHz, \" ps }")"
+          exit $status' "$CLOCKS" "$bin" reduce.cpp $kind $shape $rounds > "$LOG" 2>&1
         status=$?
         result=$(grep "^$kind \[" "$LOG")
         if [ $status = 0 ] && [ -n "$result" ]; then
-          echo "$key: $result | $(head -1 "$LOG")" >> "$OUT"
+          echo "$key: $result | $(head -1 "$LOG") | $(grep '^clocks over the last' "$LOG")" >> "$OUT"
         else
           echo "$key failed with $status: $(grep -v Warning "$LOG" | tail -3 | tr '\n' ' ')"
           failed=1
@@ -52,5 +59,5 @@ for pass in 1 2; do
   done
 done
 uptime >> "$OUT"
-rm -f "$LOG"
+rm -f "$LOG" "$CLOCKS"
 exit $failed
