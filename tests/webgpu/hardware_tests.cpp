@@ -25,6 +25,8 @@ enum class Difference {
   Cancelling,      // relative tolerance 1e-3: fused multiply-adds round differently
   AssumesFinite,   // every output whose reference is finite: WGSL may assume no inf or NaN,
                    // and may leave such an output unwritten
+  FusedSums,       // every output within fused_sum_bounds of the reference: the shader compiler
+                   // may fuse each product into its sum, and the sums cancel
 };
 static const std::map<std::string, Difference> documented_differences{
     {"log_specials", Difference::FlushSubnormals},
@@ -46,15 +48,68 @@ static const std::map<std::string, Difference> documented_differences{
     {"conv2d_lanes_4_groups", Difference::Cancelling},
     {"conv2d_lanes_6_columns", Difference::Cancelling},
     {"conv2d_pool_view", Difference::Cancelling},
+    {"conv2d_padded_bias", Difference::FusedSums},
     {"softmax_single", Difference::AssumesFinite},
     {"loop_const_7f800000", Difference::AssumesFinite},
     {"leaky_relu_zero_slope_specials", Difference::AssumesFinite},
     {"pow_half", Difference::AssumesFinite},
 };
 
+// For a case whose every output is a sum of products of its inputs. A float32 sum of n terms
+// rounds within gamma_n = n u / (1 - n u) of the sum of their magnitudes, in any order and
+// whether each product rounds or fuses into the sum, so the GPU and the reference differ by at
+// most twice that (docs/performance.md). The reference of the inputs' magnitudes is each
+// output's sum of magnitudes, and of ones its number of terms, a bias among them;
+// gamma_(n+1) covers the rounding of the first.
+static std::vector<double> fused_sum_bounds(const NumericCase &c) {
+  auto magnitudes = c.inputs, ones = c.inputs;
+  for (auto &h : magnitudes)
+    for (float &v : h.values) v = std::fabs(v);
+  for (auto &h : ones)
+    std::fill(h.values.begin(), h.values.end(), 1.0f);
+  const auto sums = c.ref(magnitudes).values, terms = c.ref(ones).values;
+  std::vector<double> bounds;
+  for (size_t i = 0; i < sums.size(); ++i) {
+    const double nu = (terms[i] + 1.0) * std::ldexp(1.0, -24);
+    bounds.push_back(2 * nu / (1 - nu) * sums[i]);
+  }
+  return bounds;
+}
+
+static std::string fused_sums_mismatch(const NumericCase &c, const std::vector<float> &got) {
+  const auto want = c.ref(c.inputs).values;
+  const auto bounds = fused_sum_bounds(c);
+  if (got.size() != want.size())
+    return "size " + std::to_string(got.size()) + ", expected " + std::to_string(want.size());
+  for (size_t i = 0; i < want.size(); ++i)
+    if (!(std::fabs(double(got[i]) - want[i]) <= bounds[i]))
+      return "output " + std::to_string(i) + " is " + std::to_string(got[i]) + ", expected " +
+             std::to_string(want[i]) + " within " + std::to_string(bounds[i]);
+  return {};
+}
+
+static void fused_sums_reject() {
+  for (const auto &c : numeric_cases()) {
+    const auto difference = documented_differences.find(c.name);
+    if (difference == documented_differences.end() || difference->second != Difference::FusedSums)
+      continue;
+    const auto want = c.ref(c.inputs).values;
+    const auto bounds = fused_sum_bounds(c);
+    check(fused_sums_mismatch(c, want).empty(), c.name + " matches its own reference");
+    size_t rejected = 0;
+    for (size_t i = 0; i < want.size(); ++i) {
+      auto moved = want;
+      moved[i] = std::nextafter(static_cast<float>(want[i] + bounds[i]), INFINITY);
+      rejected += fused_sums_mismatch(c, moved).starts_with("output " + std::to_string(i) + " ");
+    }
+    check(rejected == want.size(), c.name + " fails when any one output lies just past its bound");
+  }
+}
+
 static std::string documented_mismatch(const NumericCase &c, Difference difference,
                                        const std::vector<float> &got) {
   const float tolerance = c.calls_math_library ? 1e-4f : 1e-5f;
+  if (difference == Difference::FusedSums) return fused_sums_mismatch(c, got);
   if (difference == Difference::Cancelling) return mismatch(got, c.ref(c.inputs).values, 1e-3f);
   if (difference == Difference::FlushSubnormals) {
     auto flushed = c.inputs;
@@ -105,6 +160,7 @@ static size_t force_blocks(GeneratedKernel &g) {
 }
 
 static void numeric_corpus() {
+  fused_sums_reject();
   size_t failures = 0, runs = 0, documented = 0, blocked = 0;
   for (const auto &c : numeric_cases()) {
     Tensors inputs;
