@@ -10,6 +10,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <optional>
 #include <cstring>
 #include <fstream>
@@ -485,6 +486,19 @@ static void trig_range() {
   }
 }
 
+static std::string bit_mismatch(const std::vector<float> &got, const std::vector<float> &want) {
+  if (got.size() != want.size()) return "size " + std::to_string(got.size()) + ", expected " + std::to_string(want.size());
+  for (size_t i = 0; i < got.size(); ++i) {
+    const auto g = std::bit_cast<std::uint32_t>(got[i]), w = std::bit_cast<std::uint32_t>(want[i]);
+    if (g != w) {
+      char text[64];
+      std::snprintf(text, sizeof text, "output %zu has bits %08x, expected %08x", i, g, w);
+      return text;
+    }
+  }
+  return {};
+}
+
 static void tree_reductions() {
   HostRandom rng(7);
   using K = ReduceKind;
@@ -533,7 +547,8 @@ static void tree_reductions() {
         if (std::isnan(w)) check(std::isnan(got[i]), at);
         else if (std::isinf(w)) check(got[i] == static_cast<float>(w), at);
         else if (c.kind == K::Max || c.kind == K::Min)
-          check(variant ? std::fabs(got[i] - w) <= 4e-7 * std::fabs(w) : got[i] == static_cast<float>(w), at);
+          check(variant ? std::fabs(got[i] - w) <= 4e-7 * std::fabs(w)
+                        : bit_mismatch({got[i]}, {static_cast<float>(w)}).empty(), at);
         else check(std::fabs(got[i] - w) <= 1e-6 * terms * bound.values[i] + 1e-6, at);
       }
       // A mean's division may round by an ulp on a GPU, so only sums pin the order.
@@ -546,6 +561,90 @@ static void tree_reductions() {
         check(std::memcmp(&got[i], &folded, sizeof(float)) == 0,
               name + " output " + std::to_string(i) + " adds in its group's order");
       }
+    }
+  }
+}
+
+static void tree_min_max_ties() {
+  const float zero = 0.0f, negative_zero = -0.0f;
+  const float first_nan = std::bit_cast<float>(0x7fc00001u), later_nan = std::bit_cast<float>(0xffc00002u);
+  for (const int n : {64, 100, 2, 3, 63, 65, 129, 777, 4097, 1}) {
+    std::vector<int> at;
+    for (const int p : {0, 1, 2, 31, 32, 33, 62, 63, 64, 65, 66, 127, 128, 129, 255, 256, 257, 512, n - 2, n - 1})
+      if (p >= 0 && p < n && std::find(at.begin(), at.end(), p) == at.end()) at.push_back(p);
+    for (const ReduceKind kind : {ReduceKind::Min, ReduceKind::Max}) {
+      const bool min = kind == ReduceKind::Min;
+      const std::string kind_name = std::string(min ? "min" : "max") + " of " + std::to_string(n);
+      std::vector<float> values;
+      auto row = [&](int a, float first, int b, float later) {
+        const size_t begin = values.size();
+        values.resize(begin + static_cast<size_t>(n), min ? 1.0f : -1.0f);
+        values[begin + static_cast<size_t>(a)] = first;
+        if (b >= 0) values[begin + static_cast<size_t>(b)] = later;
+      };
+      for (const int a : at) {
+        row(a, negative_zero, -1, 0);
+        for (const int b : at)
+          if (a < b) {
+            row(a, negative_zero, b, zero);
+            row(a, zero, b, negative_zero);
+            row(a, first_nan, b, later_nan);
+          }
+      }
+      constexpr int rows_per_block = 2;
+      if (values.size() / static_cast<size_t>(n) % rows_per_block) row(0, zero, -1, 0);
+      const int rows = static_cast<int>(values.size() / static_cast<size_t>(n));
+      const HostTensor host{{rows, n}, values};
+      auto graph = [&] { return reduce(std::make_shared<Tensor>(host.shape, host.values), kind, std::vector<int>{1}); };
+      CompileOptions baseline_options{Device::webgpu()};
+      baseline_options.graph = GraphCompileOptions{};
+      baseline_options.graph->schedule = ScheduleMode::Baseline;
+      const auto baseline = run_poisoned(Kernel::compile(graph(), baseline_options), kind_name + " baseline");
+      const auto reference = host_reduce(host, kind, {1}, false).values;
+      for (size_t i = 0; i < baseline.size(); ++i) {
+        const std::string what = kind_name + " baseline row " + std::to_string(i);
+        if (std::isnan(reference[i])) {
+          check(bit_mismatch({baseline[i]}, {first_nan}).empty(), what + " keeps its first NaN");
+        } else {
+          check(bit_mismatch({baseline[i]}, {reference[i]}).empty(), what + " matches the host fold bit for bit");
+        }
+      }
+      auto swapped = baseline;
+      for (float &v : swapped)
+        if (v == 0.0f) v = -v;
+      check(!bit_mismatch(baseline, swapped).empty(), kind_name + ": the comparison tells the two zeros apart");
+      auto expect = [&](std::vector<float> got, const std::string &schedule) {
+        const std::string error = bit_mismatch(got, baseline);
+        check(error.empty(), kind_name + " " + schedule + " matches Baseline bit for bit: " + error);
+      };
+      CompileOptions default_options{Device::webgpu()};
+      default_options.graph = GraphCompileOptions{};
+      default_options.graph->schedule = ScheduleMode::Default;
+      const auto kernel = Kernel::compile(graph(), default_options);
+      check(groups_steps(kernel.generated().launches.at(0).schedule) == (n >= 64),
+            kind_name + " takes a tree under Default exactly from 64 terms");
+      expect(run_poisoned(kernel, kind_name + " default"), "default");
+      auto forced = [&](auto schedule_of, std::uint32_t block_x, std::uint32_t grid_x) {
+        GenerateOptions options{genType::WGSL};
+        options.schedule = ScheduleMode::Baseline;
+        auto g = generate(graph(), options);
+        auto &stage = g.plan.stages.at(0);
+        stage.schedule = schedule_of(stage);
+        validate_plan(g.plan, genType::WGSL);
+        const std::string schedule = schedule_text(stage.schedule);
+        auto code = generate_wgsl(g.plan, g.kernel_name);
+        check(code.launches.at(0).block_x == block_x && code.launches.at(0).grid_x == grid_x,
+              kind_name + " " + schedule + " launches " + std::to_string(grid_x) + " workgroups of " +
+                  std::to_string(block_x));
+        g.source = std::move(code.source);
+        g.launches = std::move(code.launches);
+        expect(run_poisoned(WebGpuKernel::compile(std::move(g)), kind_name + " " + schedule), schedule);
+      };
+      if (n > 1)
+        for (const int partials : {64, 128, 256})
+          forced([&](const StagePlan &stage) { return group_sum(stage, partials); }, partials, rows);
+      forced([](const StagePlan &stage) { return unroll_axis(stage, 0, rows_per_block); }, wgsl_workgroup_size,
+             (rows / rows_per_block + wgsl_workgroup_size - 1) / wgsl_workgroup_size);
     }
   }
 }
@@ -798,6 +897,7 @@ int main(int argc, char **argv) {
     split_stages_match_cpu();
     trig_range();
     tree_reductions();
+    tree_min_max_ties();
     output_blocks();
     fused_attention();
     input_updates();
