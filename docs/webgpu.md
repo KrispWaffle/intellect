@@ -150,7 +150,7 @@ adapter. Dawn creates its Vulkan connection on an instance's first adapter
 request without a lock, so eight threads making the first requests at once
 crashed the process in 20 of 20 runs on an RTX 5070 before intellect
 serialized them
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-29-webgpu-threads/README.md)).
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-29-webgpu-threads.md)).
 
 When Dawn loses a device, every later call on it fails with `device lost:`
 and Dawn's reason. Dawn reports the loss inside the call that notices it, on
