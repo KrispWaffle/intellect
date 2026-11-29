@@ -29,11 +29,11 @@ not change that host behavior.
 No mode runs matmuls on Tensor Cores or enables FMA. Measured on
 `Default`'s plans, FMA made CUDA matmuls at most 6.5% faster and no C or LLVM
 kernel more than 3.6% faster
-([benchmarks/2026-11-15-fma](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-fma)).
+([benchmarks/studies/2026-11-15-fma.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-15-fma.md)).
 TF32 Tensor Cores in the 64x64 tile made 1024^3 and 2048^3 matmuls about 1.5
 times faster but attention's `QK^T` only 1.2 times, and its largest error,
 relative to the sum of the absolute products, was 135 to 600 times today's
-([benchmarks/2026-11-16-tensor-cores](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-16-tensor-cores)).
+([benchmarks/studies/2026-11-16-tensor-cores.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-16-tensor-cores.md)).
 `Default` picks matmul tiles of
 16x16, 32x32 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)
 of 64 outputs by 32 terms; other tiles are explicit plans or
@@ -55,7 +55,7 @@ Other rewrites were counted and left out. `x * 0`, `x - x`, `x + 0`,
 `(x * c1) * c2` and `exp(a - log(b))`, the form of `exp(log_softmax(x))`,
 occur in none of the 68 graphs that the training and basics examples, the
 benchmark suite programs, and GPT-2 and SmolLM2 decoding optimize
-([census](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
+([census](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-fp-leftovers.md)).
 The first two would also turn a NaN or an infinity into 0 and hide a
 diverging loss, and `cumsum` adds `+0` on purpose, to turn a `-0` sum into
 `+0`.
@@ -498,7 +498,7 @@ that thread's own few instructions; otherwise the block's threads deal the
 elements in a loop. The renderer unrolls that loop and a chunk's steps. Both
 choices are measured on the 64x64 register tile of a 1024x1024x1024 matmul,
 where a handwritten kernel of the tile took 0.273 ms (`ablation.sh` in
-[benchmarks/2026-11-12-cuda-shared-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-shared-tiles);
+[benchmarks/2026-11-12-cuda-shared-tiles](https://github.com/KrispWaffle/intellect/tree/bench-archive-2026-11/benchmarks/2026-11-12-cuda-shared-tiles);
 ms):
 
 | Copies | Steps as a loop | Steps unrolled |
@@ -515,7 +515,7 @@ chunk. Cut to its steps, a last chunk of one step fell to the block's first
 16 threads, one warp loading a column of the left operand: a 64x65x80
 matmul's 16x16 tile took 0.00197 ms so and 0.00136 ms with the whole deal
 (`short-chunks-before.csv` and `ragged-pass1.csv` in
-[benchmarks/2026-11-13-cuda-ragged-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-ragged-tiles)).
+[benchmarks/studies/2026-11-13-cuda-ragged-tiles.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-13-cuda-ragged-tiles.md)).
 
 A transposed right operand's columns lie K floats apart. Stored in the
 operand's order, the threads of a warp, which differ in their column, would
@@ -530,8 +530,8 @@ which the CUDA renderer wrote as text. On an RTX 5070, over the shapes the
 tiles divide and those they pad, the 64x64 tile took a median 0.83 of the
 handwritten 64x64 tile's time, and the 16x16 tile 1.00 and 0.99 of the
 handwritten 16x16 tile's. The programs and all passes are in
-[benchmarks/2026-11-12-cuda-shared-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-shared-tiles)
-and [benchmarks/2026-11-13-cuda-ragged-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-ragged-tiles).
+[benchmarks/2026-11-12-cuda-shared-tiles](https://github.com/KrispWaffle/intellect/tree/bench-archive-2026-11/benchmarks/2026-11-12-cuda-shared-tiles)
+and [benchmarks/studies/2026-11-13-cuda-ragged-tiles.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-13-cuda-ragged-tiles.md).
 
 ## The default recipe
 
@@ -556,7 +556,7 @@ beside a rule names the measurement that set it, the one or two machines it
 ran on, and the benchmark directory that holds its data.
 
 The CUDA reduction rules also have a map that reruns as one command:
-[benchmarks/2026-11-24-recipe-shape-map](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)
+[benchmarks/studies/2026-11-24-recipe-shape-map.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-recipe-shape-map.md)
 times, for each of 498 shapes of a sum over the trailing or the leading
 axis, `Default`'s plan against the fastest plan that the
 [schedule search](#schedule-search) reaches from it or from a neighbouring
@@ -684,7 +684,7 @@ Against a separate epilogue stage, fusing ran `relu(m + b)` and `gelu(m + b)`
 [lanes](#cpu-matmul-selection) have since replaced, on a Ryzen 7 7800X3D, and
 `relu(m + b)` 1.05 to 1.09 times as fast on CUDA, on an RTX 5070. The program
 and each run's results are in
-[benchmarks/2026-11-09-matmul-epilogues](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-matmul-epilogues).
+[benchmarks/2026-11-09-matmul-epilogues](https://github.com/KrispWaffle/intellect/tree/bench-archive-2026-11/benchmarks/2026-11-09-matmul-epilogues).
 
 ## Stored and recomputed values
 
@@ -738,7 +738,7 @@ than once per element, whose loads lie a stride apart
 ([output blocks](webgpu.md#output-blocks)).
 
 The costs come from the sweeps in
-[benchmarks/2026-11-19-store-or-recompute](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-store-or-recompute/README.md),
+[benchmarks/studies/2026-11-19-store-or-recompute.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-store-or-recompute.md),
 which time a value read 2 to 2048 times per element, stored against
 evaluated, in a sum that streams a large operand and in a 1x1 convolution
 whose weights stay in cache, on every backend under both schedules. Against
@@ -759,7 +759,7 @@ and `silu` values on C `Default` and `Baseline`, and on LLVM `Default`
 computing the same functions, at the baseline x86-64 target and with
 `-march=native`, the stored plan ran 1.85 to 187 times as fast as evaluating
 the value in the sum in all 360 rows, with geometric means of 7.5 to 20
-([benchmarks/2026-11-22-own-math](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-own-math)).
+([benchmarks/studies/2026-11-22-own-math.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-own-math.md)).
 
 ## Reduction prologues
 ## Reduction prologues
@@ -950,7 +950,7 @@ order. A sum that reads its gather takes a [tree](#cuda-tree-reductions) from
 32 terms and the scalar loop below that, so `sum(gather(table, ids), {1})` of
 4,096 rows of 32 may round differently than it did as two stages. It ran in
 0.80 to 0.96 of their time at five shapes on an RTX 5070
-([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-gather-load)).
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-25-gather-load.md)).
 
 A mixture of experts' mat-vec,
 `sum(dequantize(gather(q, ids), gather(scales, ids), nullptr, 16) * x, {2})`
@@ -970,7 +970,7 @@ The CPU's gain depends on the split sum taking
 [a whole register](#the-vectorizer-and-the-partial-sums): before that, the
 fused NVFP4 loop decoded one code at a time and ran no faster than the copy
 it replaced
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-gather-load)).
+([benchmark](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-25-gather-load.md)).
 
 ## Reduction epilogues
 
@@ -1100,7 +1100,7 @@ plan switched between the two kinds, times in microseconds:
 No graph ran slower with tree rows, and no output element moved further from
 `Baseline`'s than 3.9e-07 of the output's largest magnitude. The attention
 times are mostly its matmuls. The program and both passes are in
-[benchmarks/2026-11-12-cuda-strict-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-strict-sums)
+[benchmarks/studies/2026-11-12-cuda-strict-sums.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-12-cuda-strict-sums.md)
 (`row_groups.cpp`).
 
 The cross-entropy loss sums each row's selected log-probability first, so its
@@ -1179,7 +1179,7 @@ The last row is why a block needs 4 lanes: the 2 lanes the rule leaves that
 sum ran slower than a thread per output, so it stays scalar. Smaller sums,
 such as a 3x3 convolution of `[1,3,32,32]`, would run fewer than 2^14 threads
 and stay scalar too. The programs and both passes are in
-[benchmarks/2026-11-12-cuda-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-lanes).
+[benchmarks/2026-11-12-cuda-lanes](https://github.com/KrispWaffle/intellect/tree/bench-archive-2026-11/benchmarks/2026-11-12-cuda-lanes).
 
 An explicit plan may unroll lanes on any CUDA stage whose compute is a
 nonempty matmul, sum, mean, min or max, with `unroll_axis` as on
@@ -1259,7 +1259,7 @@ times faster at 2048x4096x64) and is kept; under the size threshold with M of
 one that reads both operands through transposed views still tile the views in
 place: card #146 timed their copies on both GPUs, and no copy was faster on
 every shape (the `beyond` set of
-[benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls),
+[benchmarks/studies/2026-11-14-cuda-matmuls.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-14-cuda-matmuls.md),
 "Classes that keep main's plan"). Card #107's first form of the rule, within
 M of 64, N of 1,024 and K of 16,384 from the size threshold, ran the 38 shapes
 it copied in 0.44 to 0.93 of the time of their old tile in place on the RTX
@@ -1277,7 +1277,7 @@ A left operand read in place took 1.09 to 1.42 of the copy's time where M or
 N is 16 to 31 (median 1.17; RTX 5070 1.14 to 1.71, median 1.20) and 1.08 to
 1.42 where both are 32 or more (median 1.18; RTX 5070 1.08 to 1.65, median
 1.17), so `Default` copies it. The sweep is the `transposed` set of
-[benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
+[benchmarks/studies/2026-11-14-cuda-matmuls.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-14-cuda-matmuls.md).
 
 The tile is [`shared_tile`'s transformations](#blocks-and-shared-tiles),
 padded where it does not divide M or N. A tiled matmul uses the 64x64x16
@@ -1346,7 +1346,7 @@ slowed. Below 2^24, a tile could win in one run and lose in the next. Outputs
 of one row ran about 3 times slower on either tile, hence the 16-row and
 16-column floor (`cuda_tile_min_extent`). The sweep and `analyze.py`, which
 scores a candidate rule, are in
-[benchmarks/2026-11-09-batched-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-09-batched-tiles).
+[benchmarks/2026-11-09-batched-tiles](https://github.com/KrispWaffle/intellect/tree/bench-archive-2026-11/benchmarks/2026-11-09-batched-tiles).
 
 ### The tile size threshold
 
@@ -1358,7 +1358,7 @@ each, score a rule by the shapes where its pick is not the fastest:
 - `cuda_tile_min_products`, 2^24. On an RTX 5070, one threshold for 2D and
   batched matmuls replaced a 2D rule of K >= 128 and M*N*K >= 2^27, and its
   pick was slower than that rule's on no shape
-  ([benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe)).
+  ([benchmarks/studies/2026-11-13-default-recipe.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-13-default-recipe.md)).
 - `cuda_register_tile_min_blocks`, 24. On an RTX 3060 Ti, the 64x64 tile from
   24 of its blocks at any size, and below that the 16x16 tile from 2^24, ran
   each of the 47 shapes it changed in 0.36 to 0.93 of its time under that
@@ -1399,7 +1399,7 @@ each, score a rule by the shapes where its pick is not the fastest:
   than half the ragged shapes on both GPUs, by up to 1.66.
 
 These sweeps are in
-[benchmarks/2026-11-14-cuda-matmuls](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-matmuls).
+[benchmarks/studies/2026-11-14-cuda-matmuls.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-14-cuda-matmuls.md).
 
 ## CPU matmul selection
 
@@ -1448,7 +1448,7 @@ they started at K = 32 then. The rule picked the faster of
 scalar and lanes on more shapes than the per-backend tables it replaced, and
 no slower than them on any shape of that machine. `cpu_matmul_rule.py` and
 every changed shape are in
-[benchmarks/2026-11-13-default-recipe](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-default-recipe).
+[benchmarks/studies/2026-11-13-default-recipe.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-13-default-recipe.md).
 
 With clang as the only JIT compiler and C compiled with `-march=native
 -fno-unroll-loops`, the same shapes were timed again on 2026-11-22 on the
@@ -1458,7 +1458,7 @@ LLVM shapes (by up to 1.55) at one thread, against 18 C shapes (by up to
 4.24) and 9 LLVM shapes (by up to 3.35) for the K = 32 floor, and at 16
 threads on 1 shape per backend against 8 and 3. So 4 lanes no longer wait for
 K = 32
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/cpu-matmul)).
+([benchmark](https://github.com/KrispWaffle/intellect/tree/bench-archive-2026-11/benchmarks/2026-11-22-clang-defaults/cpu-matmul)).
 
 The sweep of PR #185 timed the same shapes on an Intel Core i7-12700, one
 thread, GCC 13.3.0 and clang 18.1.3. The rule still picked the faster on more
@@ -1466,7 +1466,7 @@ shapes than the tables, but 27 C shapes ran slower than under them, by up to
 1.35. Each had lanes equal to N, which GCC 13.3 ran 5 to 8 times slower than
 half as many lanes, while GCC 15.2 ran them fastest. The times and scores are
 in
-[benchmarks/2026-11-14-cpu-matmul-lanes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-matmul-lanes).
+[benchmarks/studies/2026-11-14-cpu-matmul-lanes.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-14-cpu-matmul-lanes.md).
 
 Every lane of a row reads the same left operand value. The loop vectorizer of
 GCC 13 and 14 cannot vectorize that value across lanes, and where the lanes
@@ -1479,7 +1479,7 @@ sweep whose lanes equal N in 0.12 to 0.36 of their former time, and on its
 square shapes with N = 8, 16 and 32 half the lanes now take 1.04 to 2.33 times
 as long as the whole row. GCC 15 and clang
 compile the same code as before. The measurements are in
-[benchmarks/2026-11-17-c-lane-vectorizer](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-17-c-lane-vectorizer).
+[benchmarks/studies/2026-11-17-c-lane-vectorizer.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-17-c-lane-vectorizer.md).
 
 ### Lanes in two rows
 
@@ -1506,7 +1506,7 @@ condition that the lanes be fewer than N, which came from GCC 13.3's spills,
 stays for another reason: two rows of whole-row lanes made a two-layer
 transformer's training step 1.65 MB of C instead of 1.16 MB and its cache hit
 67 ms instead of 51, for no gain in its run time
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#matmul-lanes-and-two-rows)).
+([benchmark](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-clang-defaults.md#matmul-lanes-and-two-rows)).
 
 The same sweep on an Intel Core i7-12700, which has AVX2's 16 vector
 registers and no AVX-512, with clang 18.1.3, timed two rows on C where the
@@ -1529,9 +1529,9 @@ generically without AVX-512, the 256^3 to 1024^3 matmuls,
 `relu(x @ w + b)` (512x1024x1024) and that step ran in 0.27 to 0.83 of main's
 time on the i7 and 0.16 to 0.83 on the Ryzen, at 1 and 16 threads, against
 main's GCC JIT
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-23-two-rows-vs-main/README.md)).
+([benchmark](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-23-two-rows-vs-main.md)).
 The plan then depends on the host, its bits do not
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/README.md#second-cpu)).
+([benchmark](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-clang-defaults.md#second-cpu)).
 
 ### Batched CPU blocks
 
@@ -1680,7 +1680,7 @@ log-softmax took 41.7 ms against 37.1, the transformer's forward kernel 156
 against 144 ms and its Adam step program 679 against 690 ms; hits stayed
 within 0.3 ms. The measurements, programs and the exhaustive accuracy run are
 in
-[benchmarks/2026-11-22-own-math](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-own-math).
+[benchmarks/studies/2026-11-22-own-math.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-own-math.md).
 
 ## CPU split sums
 
@@ -1745,7 +1745,7 @@ times slower: the partial sums and `erf`'s temporaries no longer fit in the
 registers. LLVM kernels call the C library, and 8 partials ran their sums at
 0.98 to 1.46 times the sequential sum's speed, `tanh` the one below 1, with
 16 or 32 within 8% of 8
-([benchmarks/2026-11-22-own-math](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-own-math)).
+([benchmarks/studies/2026-11-22-own-math.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-own-math.md)).
 Earlier, on an Intel Core i7-12700 with GCC 13.3 and clang 18, such sums
 stayed sequential: split, a sum of `exp` library calls ran 19% slower on C
 and 3% on LLVM.
@@ -1772,7 +1772,7 @@ terms in 0.77 of the time with 16. The [schedule search](#measured-selections) f
 direction on a Ryzen 7 7800X3D, 32 partials at 0.57 of 8 on C and 16 at 0.80
 on LLVM for 4,096 rows of 1,024 terms; no sweep there covers the other row
 lengths. The program, the passes and the scoring are in
-[benchmarks/2026-11-14-cpu-split-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cpu-split-sums).
+[benchmarks/studies/2026-11-14-cpu-split-sums.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-14-cpu-split-sums.md).
 
 With clang as the only JIT compiler and C compiled with `-march=native
 -fno-unroll-loops`, the rule changed on 2026-11-22. On a Ryzen 7 7800X3D, one
@@ -1785,7 +1785,7 @@ slower than the best partial count (5 on C, 4 on LLVM), at 0.84 of the former
 rule's time on C and 0.94 on LLVM (geometric means). Its worst case against
 the former rule is LLVM's 16-term sum, 2% slower, which had run within 2% of 8
 partials sequentially
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/split-sums)).
+([benchmark](https://github.com/KrispWaffle/intellect/tree/bench-archive-2026-11/benchmarks/2026-11-22-clang-defaults/split-sums)).
 
 ### The vectorizer and the partial sums
 
@@ -1816,7 +1816,7 @@ scales times `x` over `[8, 2304, 2304]` on one core, took 51.6 ms before,
 both. With every partial sum in one register, 32 partial sums became the
 fastest count from 64 terms on this CPU, where 16 were; the rule above is
 unchanged until the i7-12700, which has no 512-bit registers, is swept again
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-split-sum-width)).
+([benchmark](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-25-split-sum-width.md)).
 
 C that `intellect emit` or `intellect export` writes gets these registers only
 from a compiler given the same flag; clang without it, and GCC, compile the
@@ -2000,7 +2000,7 @@ gradient of `sum(gather(table, ids) * scale)` for an `[8000, 64]` table and
 LLVM, on one thread. A loop that zeroes the table and adds each row takes 0.050
 ms. With 20 threads the scalar C form took 23.8 ms. Other shapes and the
 method are in
-[`benchmarks/2026-11-10-embedding-backward`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-embedding-backward).
+[`benchmarks/studies/2026-11-10-embedding-backward.md`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-10-embedding-backward.md).
 
 An iteration reads and rewrites only its own slice of the stage's output. The
 IR verifier checks this. The loop that copies the slice writes elements
@@ -2070,7 +2070,7 @@ column. With a conditional region added, the worst shape still took 8.3 times
 the ballot kernel's time. A vote instruction would serve this one stage, so the kernel
 stays in the renderer, and the IR verifier checks the scalar program, not the
 kernel that runs. The candidate kernels and every row are in
-[`benchmarks/2026-11-16-cuda-scatter-ir`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-16-cuda-scatter-ir).
+[`benchmarks/studies/2026-11-16-cuda-scatter-ir.md`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-16-cuda-scatter-ir.md).
 On tall tables of narrow rows the CPU scatter's walk does beat the vote, and
 those take the [CUDA walk](#cuda-walks).
 
@@ -2089,7 +2089,7 @@ those take the [CUDA walk](#cuda-walks).
   against 10.1 ms for the scalar stage.
 
 The method and every row are in
-[`benchmarks/2026-11-10-embedding-backward`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-10-embedding-backward).
+[`benchmarks/studies/2026-11-10-embedding-backward.md`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-10-embedding-backward.md).
 
 ## CUDA walks
 
@@ -2179,7 +2179,7 @@ counts, and above a width's largest timed row count up to 2^23 elements, the
 rule assumes the walk keeps winning; the sweep timed only the shapes in its
 list. The method, every row and the script that derives the
 table are in
-[`benchmarks/2026-11-19-cuda-walk-rule`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-cuda-walk-rule).
+[`benchmarks/studies/2026-11-19-cuda-walk-rule.md`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-cuda-walk-rule.md).
 The walk loses on short tables, where its threads
 each visit every id position for little work: 5.6 and 4.6 times the scalar
 stage on `[8192, 1]` with 4,096 ids on the RTX 3060 Ti and RTX 5070, and up to
@@ -2205,10 +2205,10 @@ rewrites 27 of the 1,865 graphs of the shared numeric, schedule and PyTorch
 cases, forward and gradients; each still gives main's bits on C, CUDA and
 Nerve. LLVM's text does not change: its `select` takes values, not
 expressions. The kernels and every row are in
-[`benchmarks/2026-11-19-where-select`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-where-select).
+[`benchmarks/studies/2026-11-19-where-select.md`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-where-select.md).
 
 The method and every row are in
-[`benchmarks/2026-11-18-cuda-scatter-narrow`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-cuda-scatter-narrow).
+[`benchmarks/studies/2026-11-18-cuda-scatter-narrow.md`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-18-cuda-scatter-narrow.md).
 
 ## In-place scatters
 
@@ -2305,7 +2305,7 @@ WebGPU's copy is two copies, one in the stage and one after the run, and its
 decode stayed within the noise of its runs, whose workload without state
 moved from 129 to 120 tokens per second. The decode rows are one pass: the
 machine was busy during the second. The method and every row are in
-[`benchmarks/2026-11-25-inplace-state-scatter`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-inplace-state-scatter).
+[`benchmarks/studies/2026-11-25-inplace-state-scatter.md`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-25-inplace-state-scatter.md).
 
 ## CPU threads
 
@@ -2392,7 +2392,7 @@ mid-sized `exp` stages whole, which lose more. Summed over the stages, each
 stage's time above its best cut was 52.9 us back to back and 65.4 us after
 idle at 20,000, the least or within 0.5 us of the least of the six cuts, so the
 cut stays
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-defaults/threads-cut)).
+([benchmark](https://github.com/KrispWaffle/intellect/tree/bench-archive-2026-11/benchmarks/2026-11-22-clang-defaults/threads-cut)).
 
 Eight ranges per thread let threads on fast cores claim more. In two
 interleaved rounds, while another process held one logical processor, one
@@ -2467,7 +2467,7 @@ objects in memory ([loading modules](api.md#loading-modules)), so a miss runs
 no linker and a JitKernel's entry compiles at the same time as its kernel.
 Measured on 2026-11-19 on a Ryzen 7 7800X3D with GCC 15.2 and clang 21.1.8,
 Release builds, medians of 20 samples
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-jit-in-memory)):
+([benchmark](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-jit-in-memory.md)):
 
 | Miss | GCC before | GCC after | clang before | clang after |
 |---|---:|---:|---:|---:|
@@ -2487,7 +2487,7 @@ kernel or program as several files at once
 ([loading modules](api.md#loading-modules)). Measured on 2026-11-22 on the same
 machine, main with GCC 15.2 and clang 21.1.8 against the change, which also
 compiles C with `-march=native -fno-unroll-loops`; medians of 20 samples
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-clang-compile-time)):
+([benchmark](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-clang-compile-time.md)):
 
 | Miss | GCC, one file | clang, one file | clang, split |
 |---|---:|---:|---:|
@@ -2539,10 +2539,10 @@ axes may take an [output block](#cuda-output-blocks) instead.
 The constants come from sums and maxima timed on an RTX 5070 (CUDA 12.8), two
 passes, with every strict layout checked bit for bit and every tree within
 `2 n u sum|x|` of the strict sum
-([benchmarks/2026-11-12-cuda-strict-sums](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-12-cuda-strict-sums),
+([benchmarks/studies/2026-11-12-cuda-strict-sums.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-12-cuda-strict-sums.md),
 whose programs compile only at `d0403cb`), and from the sweep of PR #185 on an
 RTX 3060 Ti
-([benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions)):
+([benchmarks/studies/2026-11-14-cuda-reductions.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-14-cuda-reductions.md)):
 
 - `cuda_tree_min_terms`, 32. From 64 terms a tree over trailing axes took
   0.02 to 0.74 of the time of the layout `Default` had before, and at 32 and
@@ -2560,7 +2560,7 @@ RTX 3060 Ti
 - `cuda_strided_tree_min_terms`, 128. On the RTX 3060 Ti, 32-thread blocks
   took 0.60 to 1.00 of the 32-lane tree's time on sums over axis 0 of fewer
   than 128 terms. From 128 terms the two GPUs disagree, so those sums keep
-  the tree. The [shape map](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)
+  the tree. The [shape map](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-recipe-shape-map.md)
   timed it again, from 128 terms at 256 to 1,024 outputs: 16- or 32-thread
   blocks won most of those sums at 512 and 1,024 outputs on the RTX 3060 Ti,
   by up to 3.92, and lost all 27 on an RTX 5070, the faster of the two
@@ -2653,7 +2653,7 @@ and chunks of 16 to 64 terms, 64 outputs by 32 terms had the fewest
 reductions more than 3% slower than the kernel, 18, which set
 `reduction_tile_outputs` and `reduction_tile_steps`. The programs, both
 passes and their analysis are in
-[benchmarks/2026-11-13-cuda-reduction-tile](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-cuda-reduction-tile).
+[benchmarks/studies/2026-11-13-cuda-reduction-tile.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-13-cuda-reduction-tile.md).
 
 ### The tile against the tree
 
@@ -2680,7 +2680,7 @@ two tie on the RTX 3060 Ti, each reading the operand at about 390 GB/s of the
 card's 448, and the tile gains on minima and maxima (0.62 to 0.97) and on
 sums of 32 terms (0.67 to 0.91). The tile keeps `Baseline`'s bits, so a sum
 it takes no longer reassociates. Times, both passes and the analysis are in
-[benchmarks/2026-11-14-cuda-reductions](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-14-cuda-reductions).
+[benchmarks/studies/2026-11-14-cuda-reductions.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-14-cuda-reductions.md).
 
 A sum or mean of 16 terms takes the tile as one chunk from 8,192 outputs.
 Timed in one window beside the scalar path `Default` planned before, it ran
@@ -2688,7 +2688,7 @@ the six shapes from 8,192 to 262,144 outputs in 0.57 to 0.97 of that time on
 an RTX 3060 Ti, 3.88 against 6.75 us at 32,768, and in 0.43 to 0.83 on an
 RTX 5070. At 2,048 and 4,096 outputs it gained 8 and 13% on the RTX 3060 Ti
 and tied on the RTX 5070, so those keep 32-thread blocks
-([the shape map's recipe change](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-recipe-shape-map)).
+([the shape map's recipe change](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-recipe-shape-map.md)).
 Only sums were timed at that length.
 
 ## CUDA tree reductions
@@ -2909,7 +2909,7 @@ inside the process, where no memory limit can stop them without stopping the
 process. Neither came near the native bounds in a search of the MNIST step on
 an RTX 5070: of 314 trials, NVRTC took at most 225 ms (median 20 ms) and the
 driver's load at most 117 ms (median 8 ms) with its cache empty
-([benchmarks/2026-11-26-search-worth-it](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-search-worth-it)).
+([benchmarks/studies/2026-11-26-search-worth-it.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-search-worth-it.md)).
 
 A batch's new native plans (C, LLVM and assembly) compile at once,
 `compile_jobs` of them at a time (`ScheduleSearchOptions::compile_jobs`). Each
@@ -2931,7 +2931,7 @@ example's kernels and Adam step, with GCC 13.3 and with clang 18, and four
 jobs cut that search from 78 s to 48 to 50 s. Its LLVM step, whose kernels
 share most stages so that the JIT cache answers most trials within the run,
 gained 1.5%
-([benchmarks/2026-11-22-search-compile-share](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-search-compile-share)).
+([benchmarks/studies/2026-11-22-search-compile-share.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-search-compile-share.md)).
 
 Each new plan is rendered and compiled like any other kernel, then run twice
 on the values the kernel's input tensors hold, into an output filled with a
@@ -2995,7 +2995,7 @@ kept none of the 600. Searched twice, the 104 stages of the transformer
 example's two kernels still differed in one stage selected by noise (1.007
 of the requested time over 20 batches) with three samples, which seven
 samples make 170 times less likely
-([aa_timing.cpp](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-schedule-search-limits/aa_timing.cpp)).
+([aa_timing.cpp](https://github.com/KrispWaffle/intellect/blob/bench-archive-2026-11/benchmarks/2026-11-15-schedule-search-limits/aa_timing.cpp)).
 
 Trials are hidden from `intellect inspect`, `profile` and `bench`; the kernel
 compiled from the selection is captured as usual.
@@ -3051,7 +3051,7 @@ kernel's key and the schedules of its stages.
 
 On a Ryzen 7 7800X3D and an RTX 5070, 57 of 66 searches selected a plan one
 or more moves from the requested one
-([benchmarks/2026-11-13-schedule-search-moves](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-13-schedule-search-moves),
+([benchmarks/studies/2026-11-13-schedule-search-moves.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-13-schedule-search-moves.md),
 whose `analysis-cpu.txt` and `analysis-cuda.txt` list every search). Some
 selections are plans no builder writes: lanes along a matmul's rows and
 columns at once, a convolution's lanes along two of its output axes, and a
@@ -3067,7 +3067,7 @@ transformer example's two single kernels on the CPU, of 49 and 55 stages,
 took 209 to 368 s. Give such a search a `budget`. Under today's limits no
 search took more than three rounds, and the 2% rule ended every one but a
 perceptron loss's, which the budget stopped
-([benchmarks/2026-11-15-schedule-search-limits](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-15-schedule-search-limits)).
+([benchmarks/studies/2026-11-15-schedule-search-limits.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-15-schedule-search-limits.md)).
 
 ### Searching every compile
 
@@ -3144,7 +3144,7 @@ few steps.
 Measured on the four models of [the benchmark suite](benchmarks.md#benchmark-suite)
 at its shapes, beam 2, on a Ryzen 7 7800X3D (16 threads, clang 21) and an RTX
 5070, Release builds, two passes
-([benchmarks/2026-11-26-search-worth-it](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-search-worth-it)).
+([benchmarks/studies/2026-11-26-search-worth-it.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-search-worth-it.md)).
 The first three ran at main `e4c7480a`; their CUDA programs' `Default` stage
 schedules are the same in a build of `51b1d5af`, this change's stack on main
 `3d6d8fa0` (`cuda-plans.txt` in the benchmark). SmolLM2 ran at `51b1d5af`, this change's
@@ -3249,9 +3249,9 @@ and how many plans the searches measured.
   compare `Baseline` stages with `Default` stages. They are not search
   choices because no other partition kept a gain when timed again, on CUDA
   and on C compiled by clang with `-march=native`.
-  [benchmarks/2026-11-22-partition-headroom](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-partition-headroom/README.md)
+  [benchmarks/studies/2026-11-22-partition-headroom.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-partition-headroom.md)
   forced 34 to 127 other partitions of each program of
-  [the compile search transformer](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-compile-search/README.md):
+  [the compile search transformer](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-15-compile-search.md):
   other thresholds of the [store rule](#stored-and-recomputed-values), each
   kind of fusion off, and each stored value recomputed or fusion split alone.
   Those that beat `Default` in two passes were timed again, alternating with

@@ -1,6 +1,0 @@
-recipe1 trailing,1,2 exit 0 wait 0.0 run 0.3 load 0.55 1.39 1.03
-recipe1 trailing,64,512 exit 0 wait 0.0 run 0.3 load 0.55 1.39 1.03
-recipe1 trailing,4096,32 exit 0 wait 0.0 run 0.3 load 0.51 1.37 1.02
-recipe1 strided,1024,128 exit 0 wait 0.0 run 0.3 load 0.63 1.38 1.03
-recipe1 trailing,16384,128 exit 0 wait 0.0 run 0.4 load 0.63 1.38 1.03
-recipe1 strided,65536,32 exit 0 wait 0.0 run 0.4 load 0.66 1.37 1.03

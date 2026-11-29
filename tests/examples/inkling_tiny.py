@@ -22,7 +22,7 @@ ignore_merges, over a vocabulary of the 256 bytes and the few merges below.
 
 Writing the files needs only the standard library. --reference needs torch,
 tokenizers and transformers 5.24 or later, which has the model
-(benchmarks/2026-11-25-inkling-logits sets up such an environment).
+(benchmarks/studies/2026-11-25-inkling-logits.md describes such an environment).
 """
 import argparse
 import json

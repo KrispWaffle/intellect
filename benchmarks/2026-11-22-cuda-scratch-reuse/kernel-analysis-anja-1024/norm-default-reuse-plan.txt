@@ -1,1 +1,0 @@
-stage 0 -> buffer 3 ADD %17 [1024,1024] schedule=cuda_tree_row threads=256 reads=[0,1,2] row group with tree sums

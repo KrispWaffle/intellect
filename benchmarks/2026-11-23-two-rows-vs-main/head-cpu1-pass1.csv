@@ -1,6 +1,0 @@
-case,threads,samples,median_ms,min_ms,max_ms,reps,hash,plan,other_cpus
-"matmul 256^3",1,7,0.406306,0.405775,0.413429,37,bc0cd13466ceb251,"unroll(0,32)+split(0,8)+unroll(0,2)",0
-"matmul 512^3",1,7,4.19965,4.19608,4.21479,4,6711d4d1b05df054,"unroll(0,32)+split(0,16)+unroll(0,2)",0.032
-"matmul 1024^3",1,7,60.352,60.1936,60.4804,1,09988dfd018e4ce3,"unroll(0,32)+split(0,32)+unroll(0,2)",0.033
-"relu(x @ w + b) 512x1024x1024",1,7,30.3185,30.1073,30.6145,1,32aba0ffaaa71e0d,"unroll(0,32)+split(0,32)+unroll(0,2)",0.026
-"transformer step",1,7,4.05822,4.02299,4.29487,4,4b2ef6a46e3b1df8,"",0.042

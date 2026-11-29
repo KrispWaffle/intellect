@@ -21,7 +21,7 @@ static const struct {
 // float32, so its conversion and scale touch no subnormal.
 // e4m3 picks between its normal and subnormal values without a branch: an
 // `if`, inlined once per partial sum of a split sum, cut the loop body into
-// blocks clang's vectorizer does not cross (benchmarks/2026-11-25-split-sum-width).
+// blocks clang's vectorizer does not cross (benchmarks/studies/2026-11-25-split-sum-width.md).
 static const struct {
   StorageType storage;
   const char *name, *definition;

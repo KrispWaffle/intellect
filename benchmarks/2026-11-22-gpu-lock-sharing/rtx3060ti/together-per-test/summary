@@ -1,4 +1,0 @@
-after start 06:04:50 load 2.51 2.44 2.90 commit aa3d6619
-debug exit 0 wall 943 s, ended 943 s after start
-measure exit 0 wall 1176 s, ended 1176 s after start
-after both done in 1177 s, load 1.00 1.78 3.14

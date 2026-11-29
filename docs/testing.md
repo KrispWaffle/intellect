@@ -164,7 +164,7 @@ flock -s /tmp/intellect-quiet.lock flock /tmp/intellect-gpu.lock \
 
 Another worktree's run then waits for the whole run, CPU-only tests included.
 On both GPUs measured, an RTX 3060 Ti and an RTX 5070, that costs no time
-([`benchmarks/2026-11-22-gpu-lock-sharing`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-gpu-lock-sharing)).
+([`benchmarks/studies/2026-11-22-gpu-lock-sharing.md`](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-gpu-lock-sharing.md)).
 A run already runs its CPU-only tests beside its GPU tests, and its GPU tests
 held both GPU slots for nearly all of it: two tests at a time, then the
 `GPU_EXCLUSIVE` tests one by one. With each GPU test taking the lock itself
@@ -321,7 +321,10 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 `tools.suite_policy` also checks the path table in the verify skill
 (`.claude/skills/verify/SKILL.md`). It fails if the table names a label outside
 `INTELLECT_TEST_LABELS` or a path that does not exist, or if a directory under
-`src/` that holds files has no row of its own.
+`src/` that holds files has no row of its own. It also checks `benchmarks/` and
+fails if any file outside `benchmarks/suite/` is not `benchmarks/README.md` or a
+top-level `.md` writeup in `benchmarks/studies/`, so raw benchmark captures and
+one-off scripts stay off `main`.
 
 It runs the CI groups' coverage check (below) on the build's own inventory, so
 a configuration with CUDA or WebGPU tests fails as soon as a test or fixture
@@ -675,7 +678,7 @@ properties.
   compiles its kernels as one file, so by the identical kernels' share of
   them, skipping those would save roughly 27 s, too little for the code to
   skip them
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-fp-leftovers.md)).
 - `schedule.prologue.plan`, `schedule.prologue.native`,
   `schedule.prologue.cuda`: which permutes, broadcasts and random draws a
   reduction or matmul fuses as its prologue on each backend, and which it
@@ -1028,7 +1031,7 @@ properties.
   The test failed once this way, on 2026-11-23 (#188), before it printed any
   of this. In 484 later attempts beside the GPU fuzzers it did not fail
   again: 284 on anja with Chromium 141 and 200 on user1pc with Google Chrome
-  157. `benchmarks/2026-11-24-pages-worker-load` records those attempts and
+  157. `benchmarks/studies/2026-11-24-pages-worker-load.md` records those attempts and
   the server faults that do and do not reproduce the message.
 - `example.basic`, `example.backends`, `example.ir`, `example.emit_program`,
   `example.simple`, `example.basic_jit`, `example.execution`,
@@ -1072,7 +1075,7 @@ properties.
   there. Regenerate the reference with
   `inkling_tiny.py OUT_DIR --reference tests/examples/inkling_tiny_reference.txt`
   in an environment with torch and transformers, such as the one
-  `benchmarks/2026-11-25-inkling-logits` sets up, only when the generator's
+  `benchmarks/studies/2026-11-25-inkling-logits.md` describes, only when the generator's
   files change.
 - The CUDA examples run on a GPU: `example.cuda`, `example.cuda_source`, `example.cuda_op`,
   `example.schedule`, `example.execution.cuda`, `example.function_jit.cuda`

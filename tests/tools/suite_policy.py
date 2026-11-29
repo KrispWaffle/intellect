@@ -14,7 +14,9 @@ under `python -O`, which strips every assert, or is not named in docs/testing.md
 
 It also checks the verify skill's table of changed paths and the labels they
 need: every label must be one a test can carry, every path must exist, and each
-directory under src/ that holds files must have a row of its own.
+directory under src/ that holds files must have a row of its own. It checks
+benchmarks/ so only benchmarks/README.md, benchmarks/suite/* and top-level
+benchmarks/studies/*.md live there.
 
 It runs run_ci_group.py's coverage check on this build's inventory, so a
 configuration with GPU tests cannot put a test or fixture in two CI groups.
@@ -191,6 +193,29 @@ def source_directories_without_own_row(root, named):
             yield path
 
 
+def check_benchmarks(root):
+    """Keep raw benchmark captures and one-off scripts out of benchmarks/."""
+    benchmarks = root / "benchmarks"
+    if not benchmarks.is_dir():
+        return []
+    problems = []
+    for path in sorted(p for p in benchmarks.rglob("*") if p.is_file()):
+        rel = path.relative_to(benchmarks)
+        if "__pycache__" in rel.parts:
+            continue
+        if rel.parts == ("README.md",):
+            continue
+        if rel.parts[0] == "suite":
+            continue
+        if rel.parts[0] == "studies" and len(rel.parts) == 2 and path.suffix == ".md":
+            continue
+        problems.append(
+            f"benchmarks/{rel.as_posix()}: only benchmarks/README.md, benchmarks/suite/* "
+            "and top-level benchmarks/studies/*.md are allowed"
+        )
+    return problems
+
+
 def ci_group_problems(ctest, build_dir, config):
     import run_ci_group
 
@@ -321,6 +346,7 @@ def main(argv=None):
     problems = check(tests, suites, args.config, args.doc.read_text(encoding="utf-8"))
     rows = skill_rows(args.skill.read_text(encoding="utf-8"))
     problems += check_skill(rows, labels, args.source_dir)
+    problems += check_benchmarks(args.source_dir)
     problems += ci_group_problems(args.ctest, args.build_dir, args.config)
     problems += library_problems(args.cmake, args.build_dir, args.source_dir.resolve(), args.config, args.work_dir)
     for problem in problems:

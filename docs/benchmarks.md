@@ -45,7 +45,7 @@ Stable Diffusion runs on WebGPU only. When the example last ran on CUDA
 had not finished after 17 minutes on a 30 GB machine; on the CPU one step
 would take minutes. Its process peaks
 at about 3.9 GB of host memory with the 3.4 GB of weights
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-webgpu-upload-memory/README.md)).
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-webgpu-upload-memory.md)).
 
 A Kernels result times the kernel alone. On CUDA and Nerve its inputs are
 uploaded to device buffers once, and each timed call is one `run_device` into
@@ -221,8 +221,10 @@ statistical significance test. Use the same batch size when comparing captures.
 to a **new** directory. Omit it to print only the Markdown report. Any unavailable
 device, failed workload, or correctness error is reported without a ratio and
 returns a nonzero exit code; explicit `--devices cpu` is a successful CPU-only run.
-Keep results under ignored `build/`, or deliberately use the existing
-`benchmarks/<date>/` convention. Do not commit ordinary captures or binaries.
+Keep raw captures under ignored `build/`. Record a study's summary, hardware,
+commands and tables in one Markdown file under
+`benchmarks/studies/<date>-<topic>.md`; do not commit CSVs, logs, generated
+sources or runner scripts (`tools.suite_policy` enforces this).
 
 ### Avoiding contention
 
@@ -241,8 +243,10 @@ CPU affinity and GPU clocks are not pinned. Do not compare contaminated runs.
 ## Record a performance run
 
 The [benchmark suite](#benchmark-suite) records Default-schedule numbers per
-machine and commit. `benchmarks/2026-10-17/` is the last capture of the retired
-recorder, from a tree that predates today's schedules, and stays as history.
+machine and commit. The last capture of the retired recorder (`benchmarks/2026-10-17/`,
+from a tree that predates today's schedules) is archived on the
+[`bench-archive-2026-11`](https://github.com/KrispWaffle/intellect/tree/bench-archive-2026-11/benchmarks/2026-10-17)
+tag.
 
 ## JIT benchmark
 
@@ -549,7 +553,7 @@ A stage with a hand-written [`cuda_op`](cuda.md#hand-written-operations) keeps
 its own module and entry. The driver's cache keys that module the same way. On an RTX 3060 Ti one
 module made a 305-stage training step compile 3.6 times faster on an empty
 driver cache and 11 times faster on a warm one
-([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-cuda-program-compile)).
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-cuda-program-compile.md)).
 NVRTC 12.9 compiles a kernel it compiled before about 3 times faster when
 `CUDA_CACHE_PATH` names the same directory, in the same process or a later
 one, so time a first compile in a fresh process with an empty

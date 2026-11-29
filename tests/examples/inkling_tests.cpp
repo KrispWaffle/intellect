@@ -39,7 +39,7 @@ Reference read_reference(const std::filesystem::path &path) {
   return result;
 }
 
-// Within 1e-4 of the reference's largest logit, as benchmarks/2026-11-25-inkling-logits
+// Within 1e-4 of the reference's largest logit, as benchmarks/studies/2026-11-25-inkling-logits.md
 // asks of the real checkpoint, and the same top token.
 void same_logits(const std::vector<float> &got, const std::vector<float> &want, const std::string &what) {
   check(got.size() == want.size() && !want.empty(), what + ": " + std::to_string(want.size()) + " logits");

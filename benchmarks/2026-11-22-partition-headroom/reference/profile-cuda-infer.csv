@@ -1,3 +1,0 @@
-kind,kernel_id,kernel,backend,calls,failures,total_ms,mean_ms,min_ms,max_ms,source
-program,1,stages 1-41,cuda,353,0,38.834326,0.110012255,0.108847,0.132262,"headroom.cpp:132"
-function,1,stages 1-41,cuda,353,0,42.953609,0.121681612,0.118576,0.300923,"headroom.cpp:132"

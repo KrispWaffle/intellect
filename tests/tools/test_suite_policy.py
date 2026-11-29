@@ -262,5 +262,47 @@ class LibraryTests(unittest.TestCase):
                              ["-G", "Ninja", "-DCMAKE_BUILD_TYPE:STRING=Debug", "-DINTELLECT_ENABLE_CUDA:STRING=ON"])
 
 
+class BenchmarkLayout(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name in ("benchmarks/README.md", "benchmarks/suite/kernels.cpp",
+                     "benchmarks/studies/2026-11-15-fma.md"):
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("")
+
+    def touch(self, rel):
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("")
+
+    def test_sound_layout_passes(self):
+        self.touch("benchmarks/suite/__pycache__/x.pyc")
+        self.assertEqual(policy.check_benchmarks(self.root), [])
+
+    def test_dated_directory_is_rejected(self):
+        self.touch("benchmarks/2026-12-01-study/README.md")
+        self.touch("benchmarks/2026-12-01-study/samples.csv")
+        problems = policy.check_benchmarks(self.root)
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(any("benchmarks/2026-12-01-study/README.md" in p for p in problems))
+        self.assertTrue(any("benchmarks/2026-12-01-study/samples.csv" in p for p in problems))
+
+    def test_non_markdown_and_nested_files_in_studies_are_rejected(self):
+        self.touch("benchmarks/studies/results.csv")
+        self.touch("benchmarks/studies/2026-12-01-study/README.md")
+        problems = policy.check_benchmarks(self.root)
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(any("benchmarks/studies/results.csv" in p for p in problems))
+        self.assertTrue(any("benchmarks/studies/2026-12-01-study/README.md" in p for p in problems))
+
+    def test_stray_top_level_benchmark_file_is_rejected(self):
+        self.touch("benchmarks/run.sh")
+        problems = policy.check_benchmarks(self.root)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("benchmarks/run.sh", problems[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

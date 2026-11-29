@@ -1,7 +1,0 @@
-NVIDIA GeForce RTX 5070, 0 %, 18 MiB
-transformer main pass 1: exit 0 3 s load 1.26 1.58 1.89
-transformer normrecip pass 1: exit 0 3 s load 1.32 1.59 1.89
-suite_training main pass 1: exit 0 2 s load 1.32 1.59 1.89
-suite_training normrecip pass 1: exit 0 2 s load 1.29 1.58 1.88
-suite_llm main pass 1: exit 0 24 s load 1.19 1.53 1.86
-suite_llm normrecip pass 1: exit 0 24 s load 1.21 1.51 1.85

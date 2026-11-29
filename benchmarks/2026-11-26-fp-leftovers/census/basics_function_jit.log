@@ -1,2 +1,0 @@
-CENSUS div_broadcast_divisor=1/64 reduce_minmax(in-elems)=1/64
-CENSUS div_broadcast_divisor=1/128 reduce_minmax(in-elems)=1/128

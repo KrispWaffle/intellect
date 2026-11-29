@@ -1,3 +1,0 @@
-graph,nodes,stages,source_bytes,generate_ms,compile_ms,run_ms,stage_work
-jvp,33,5,94159,2.57,55.4,0.363,1572864 111032320 111032320 1572864 110726656
-# sum(jvp * u) - sum(vjp * t) = 1.59e-06 of 439; max |jvp - by hand| = 1.79e-07

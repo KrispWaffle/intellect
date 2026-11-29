@@ -1,3 +1,0 @@
-CENSUS div_broadcast_divisor=7/3584 div_const_pow2=2/1024 elementwise_minmax=2/4096 reduce_minmax(in-elems)=12/6144
-CENSUS div_broadcast_divisor=7/3584 div_const_pow2=3/1025 elementwise_minmax=2/4096 reduce_minmax(in-elems)=13/6464
-CENSUS div_broadcast_divisor=21/10752 div_const_pow2=15/2209 div_elementwise=36/27380 elementwise_minmax=2/4096 reduce_minmax(in-elems)=13/6464

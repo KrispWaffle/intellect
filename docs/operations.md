@@ -210,7 +210,7 @@ quadratic sum it replaced, for one row up to `n` = 1024 and 64 rows up to
 `n` = 256 ([#213](https://github.com/KrispWaffle/intellect/pull/213)). A
 single-launch scan is not built, since no example, suite program or model
 decoding calls `cumsum`
-([census](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
+([census](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-fp-leftovers.md)).
 
 `argmax` and `argmin` build `arange(n)` on the host, so their kernels take the
 positions as one extra input binding.
@@ -435,7 +435,7 @@ at 0 and at NaN, as in PyTorch.
   1.0% faster on an RTX 5070 and 0.5% to 0.7% on an RTX 3060 Ti, where the
   training steps read 1% to 3% slower and GPT-2 decoding up to 1.1% slower,
   so the norms keep the division
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-fp-leftovers.md)).
 - NaN and infinities follow PyTorch's formulas. A `layer_norm` row holding
   either is NaN, and so is an `rms_norm` row holding NaN. An `rms_norm` row
   holding an infinity is NaN there and signed zero elsewhere.
@@ -725,7 +725,7 @@ read narrow inputs; `generate()` refuses them for assembly, and its error names
 SmolLM2-1.7B with its bf16 weights kept decodes within 1e-4 of the largest
 logit of PyTorch's float32 run on the same weights, on the CPU, CUDA and
 WebGPU, and no farther from PyTorch's bf16 run than that run is from float32;
-[benchmarks/2026-11-18-smollm2-bf16-pytorch](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-18-smollm2-bf16-pytorch)
+[benchmarks/studies/2026-11-18-smollm2-bf16-pytorch.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-18-smollm2-bf16-pytorch.md)
 has the comparison and its tolerances.
 
 ## Quantized weights
@@ -774,7 +774,7 @@ auto weights = nn::load(path, nn::HalfFloats::Keep, nn::Float32s::Keep, [](const
 One expert of each kind dequantizes to the bits transformers'
 `Inkling2LoopDequantizeExperts` gives in float32, on the CPU, CUDA, Nerve and
 WebGPU
-([benchmarks/2026-11-24-inkling-dequantize](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-inkling-dequantize)).
+([benchmarks/studies/2026-11-24-inkling-dequantize.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-inkling-dequantize.md)).
 
 Kernels compute a quantized model like any float32 graph: the benchmark
 suite's SmolLM2 check decodes with u4 weights within 1e-4 of a double host

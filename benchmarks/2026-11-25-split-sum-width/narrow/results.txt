@@ -1,4 +1,0 @@
-old decode, without the flag: 52.83 ms, 0.80 G values/s, hash c6b8d04a
-old decode, with the flag: 52.86 ms, 0.80 G values/s, hash c6b8d04a
-new decode, without the flag: 30.47 ms, 1.39 G values/s, hash c6b8d04a
-new decode, with the flag: 6.81 ms, 6.23 G values/s, hash c6b8d04a

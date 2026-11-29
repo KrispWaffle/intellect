@@ -1,5 +1,0 @@
-load 0.91 1.28 1.53
-lines=20 rounds=21 median_without_ms=97.54 median_with_ms=97.27
-lines=200 rounds=7 median_without_ms=2369.09 median_with_ms=2360.36
-lines=2000 limit_s=0.2 seconds=1.464 result=NVRTC_ERROR_CANCELLED
-lines=2000 limit_s=5 seconds=10.255 result=NVRTC_ERROR_CANCELLED

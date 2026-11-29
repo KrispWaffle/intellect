@@ -1,4 +1,0 @@
-self-test doubled: 9 of 9 calls mismatched, expected 9 of 9
-self-test good: 0 of 9 calls mismatched, expected 0 of 9
-self-test wrong_set: 9 of 9 calls mismatched, expected 9 of 9
-self-test: passed

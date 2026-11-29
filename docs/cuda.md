@@ -185,7 +185,7 @@ no host copy and no comparison, as on Nerve and WebGPU. Kernels used to compare
 each input with a host copy instead: a run over 1 GiB of float32 weights on an
 RTX 5070 took 38.9 ms, of which the comparison took 35.9, and now takes the
 3.0 ms of its kernels, with 1 GiB less host memory
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-cuda-kernel-inputs/README.md)).
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-cuda-kernel-inputs.md)).
 
 CUDA `jit()` functions, which also run `Optimizer::compile` steps and
 [resident training](resident-training.md), follow the same rule for each
@@ -193,11 +193,11 @@ captured tensor, as Nerve and WebGPU programs do. The byte comparison this
 rule replaced took most of a decoded token: without it, SmolLM2-1.7B with
 float32 weights went from 243 to 13.6 ms per token on an RTX 5070, the time of
 its kernels, and its peak host memory from 13.2 to 6.8 GiB
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-18-captured-weights/README.md)).
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-18-captured-weights.md)).
 A function uploads the inputs passed to a call on every call. Capture a large
 tensor that stays the same between calls instead of passing it: passed, 268 MB
 costs an 11 ms upload per call on an RTX 5070, and captured, nothing
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-cuda-kernel-inputs/README.md)).
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-cuda-kernel-inputs.md)).
 A function with
 [`write_back`](api.md#updating-captured-tensors) downloads each new value into
 its host tensor, and the next call uploads it again without checking its
@@ -526,7 +526,7 @@ On an RTX 3060 Ti and an RTX 5070 alike, sharing cuts the example
 transformer's 43-launch logits kernel from 1.76 to 0.31 MiB of scratch at width
 128 and from 13.5 to 1.25 MiB at width 256 with 4 layers. The smaller kernel
 runs about 9% faster on the RTX 3060 Ti and as fast as before on the RTX 5070
-([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-cuda-scratch-reuse)).
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-cuda-scratch-reuse.md)).
 A program's stages, such as a `jit()` function's or a training step's, are
 one-stage kernels with no scratch, so programs never verify or share.
 
@@ -781,14 +781,14 @@ its host inputs.
   timed stages of the examples and the benchmark suite, the one class it
   changes (SmolLM2's 960-wide RMS norm) ran at most 2.4% faster on an RTX 5070
   or an RTX 3060 Ti, and GPT-2 decoding and the suite's attention under 1%
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-fp-leftovers.md)).
 - Division by a computed value is `__fdiv_rn`. A multiply by `__frcp_rn` of
   the divisor is not always the quotient: for `a = b = 2^-149` the reciprocal
   overflows and `a * (1 / b)` is infinite where `a / b` is 1. Rendering every
   division by a computed value as `__fdividef` and every constant division as
   a multiply made
   SmolLM2 decoding only 1.3% (RTX 5070) and 1.3% to 2.0% (RTX 3060 Ti) faster
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-fp-leftovers.md)).
 - Empty sum is positive zero, empty mean is NaN, and empty min/max is an error.
 - Min/max propagate NaNs and pick the right operand on signed-zero ties. Plain
   `fmaxf`/`fminf`, which drop a NaN, made single stages of the examples and
@@ -797,7 +797,7 @@ its host inputs.
   stage-timed programs they saved at most 0.08% of each program's recorded
   stage time on an RTX 5070 and 0.45% on an RTX 3060 Ti, so min/max keep their
   NaN and tie rules
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-fp-leftovers)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-fp-leftovers.md)).
 - Buffer reuse and the `Baseline` schedule never change arithmetic
   or ordering. Only tree sum/mean stages and `CudaTreeRow` row-group sums, from
   `Default` or an explicit plan, reassociate.

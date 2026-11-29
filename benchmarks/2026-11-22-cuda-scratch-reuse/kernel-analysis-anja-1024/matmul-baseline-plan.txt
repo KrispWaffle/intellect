@@ -1,2 +1,0 @@
-stage 0 -> buffer 3 MATMUL %3 [1024,1024] schedule=scalar reads=[0,1] baseline scalar schedule
-stage 1 -> buffer 4 ADD %4 [1024,1024] schedule=scalar reads=[2,3] baseline scalar schedule

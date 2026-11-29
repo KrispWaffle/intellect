@@ -1,2 +1,0 @@
-result training.mnist-step ms 0.349105 lower
-result training.transformer-step ms 0.98663 lower

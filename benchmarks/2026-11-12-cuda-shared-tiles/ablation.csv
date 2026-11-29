@@ -1,6 +1,0 @@
-copies,steps,tile64_ms,variant_ms
-plain loop,loop,0.272971,0.312998
-unrolled loop,loop,0.273098,0.287635
-unrolled loop,unrolled,0.272995,0.252262
-own instructions,loop,0.273069,0.267248
-own instructions,unrolled,0.273067,0.227717

@@ -78,8 +78,9 @@ A `*` stays within one directory. Paths no row matches need no tests:
   run the strict docs build. Install
   `requirements-docs.txt` into a Python first, then run
   `python -m zensical build --clean --strict`.
-- A dated `benchmarks/<date>/` directory records one measurement. If you change
-  a program in it, rerun that program.
+- Study writeups under `benchmarks/studies/*.md` and `benchmarks/README.md` need
+  no tests. Do not commit raw captures or scripts under `benchmarks/`;
+  `tools.suite_policy` rejects them.
 - Other files at the repository root, such as `README.md` and `AGENTS.md`, need
   no tests.
 
@@ -152,10 +153,7 @@ Several agents build, test and time on the same machine.
   holds that PID.
 
   Wrap only a command that takes neither lock itself, or it waits on your own
-  lock forever. Many dated `benchmarks/*/run_passes.sh` scripts, or the
-  programs they run, take a lock themselves, so read both before you wrap one.
-  `benchmarks/2026-11-14-cuda-matmuls/matmuls.cpp` takes the locks for each row
-  it times. `intellect bench --suite` on a Release build takes the
+  lock forever. `intellect bench --suite` on a Release build takes the
   quiet lock, and the GPU lock when it runs on CUDA. It exits 75 if another
   process holds one, and counts a lock it inherited as its own.
 
@@ -214,18 +212,13 @@ under "The following tests did not run" before you call a run clean.
   intellect's own cache does not empty it. Before you time CUDA compiles, run
   once to warm it, or report the cold and warm times separately.
 - GCC 13 at `-O2` can use tens of gigabytes on one generated C kernel
-  (`benchmarks/2026-11-18-gcc13-vrp`: 54 GB after 90 s). The renderer avoids
+  (`benchmarks/studies/2026-11-18-gcc13-vrp.md`: 54 GB after 90 s). The renderer avoids
   the known case, and the JIT stops a compiler that passes
   `JitOptions::compile_memory_limit` (by default half the machine's memory, at
   most 16 GiB) with an error that names the stage. A compiler you start
   yourself has no such limit. If it is GCC 13 and it compiles generated code,
   run it under one:
   `systemd-run --user --scope -q -p MemoryMax=8G -p MemorySwapMax=0 <command>`.
-- The `benchmarks/2026-11-13-*/run_passes.sh` scripts wait for a quiet machine
-  with `pgrep -f`, which matches whole command lines. If the shell that starts
-  one has `cmake` or `ctest` in its own command line, the script waits forever.
-  Start it in a call of its own. Newer scripts match process names with
-  `pgrep -x`.
 - A test that fails and then passes on a rerun is flaky. `AGENTS.md` says what
   to do. The two traps above with a known cause and fix are not flakiness.
 

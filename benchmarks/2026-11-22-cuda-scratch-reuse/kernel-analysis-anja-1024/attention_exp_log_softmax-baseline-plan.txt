@@ -1,8 +1,0 @@
-stage 0 -> buffer 5 PERMUTE %51 [1024,1024] schedule=scalar reads=[1] baseline scalar schedule
-stage 1 -> buffer 6 MATMUL %52 [1024,1024] schedule=scalar reads=[0,5] baseline scalar schedule
-stage 2 -> buffer 7 ADD %54 [1024,1024] schedule=scalar reads=[2,3,6] baseline scalar schedule
-stage 3 -> buffer 8 REDUCE %55 [1024,1] schedule=scalar reads=[7] baseline scalar schedule
-stage 4 -> buffer 9 EXP %58 [1024,1024] schedule=scalar reads=[7,8] baseline scalar schedule
-stage 5 -> buffer 10 REDUCE %59 [1024,1] schedule=scalar reads=[9] baseline scalar schedule
-stage 6 -> buffer 11 EXP %62 [1024,1024] schedule=scalar reads=[7,8,10] baseline scalar schedule
-stage 7 -> buffer 12 MATMUL %63 [1024,1024] schedule=scalar reads=[4,11] baseline scalar schedule

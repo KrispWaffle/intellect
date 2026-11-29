@@ -347,7 +347,7 @@ constexpr int cuda_scalar_prologue_min_terms = 256;
 constexpr int cuda_minmax_scalar_prologue_output_cutoff = 1024;
 
 // The costs and threshold come from the sweeps in
-// benchmarks/2026-11-19-store-or-recompute.
+// benchmarks/studies/2026-11-19-store-or-recompute.md.
 struct EvaluationCosts {
   int load, arithmetic, select, extreme, divide, math;
 };

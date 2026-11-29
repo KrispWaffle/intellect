@@ -122,7 +122,7 @@ unchanged weights matters: GPT-2's 500 MB of weights took about 130 ms to
 upload on every token. A training step that updates only the last layer of a
 784-256-256-10 MLP uploads 0.91 MB per step, where uploading every kernel input
 took 3.04 MB
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-15-webgpu-step-uploads/README.md)).
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-15-webgpu-step-uploads.md)).
 
 Dawn copies every buffer write into a staging buffer that it keeps until the
 GPU has run the copy, so uploads wait for the queue whenever 64 MiB of writes
@@ -131,7 +131,7 @@ in `benchmarks/suite` held a staging copy of all 3.4 GB of its float32
 weights, and its process peaked at 10.3 GB; now it peaks at 3.9 GB, 0.2 GB
 above what it holds before the run. A first run over 1 GiB of inputs takes
 as long as before
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-webgpu-upload-memory/README.md)).
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-webgpu-upload-memory.md)).
 Neither kernels nor programs keep a host copy of an input after uploading it.
 
 ## Generate WGSL
@@ -266,7 +266,7 @@ Three more rules serve these stages, in every mode:
   to 1.5 times slower. Widened per element or through a tile, every element
   keeps its exact bits, so the results match float32 weights widened on the
   host
-  ([benchmarks/2026-11-19-wgsl-narrow-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-wgsl-narrow-tiles)).
+  ([benchmarks/studies/2026-11-19-wgsl-narrow-tiles.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-wgsl-narrow-tiles.md)).
 
 An explicit plan may put a block on any WGSL stage whose compute is a nonempty
 matmul, sum, mean, min or max: `unroll_axis(stage, axis, lanes)` returns the
@@ -395,7 +395,7 @@ The stored times include the copies of `q` and `k` into their matmuls'
 layouts, which the fused stage reads in place. On the RTX 5070 a GPT-2 chat
 token at a context of 256 takes 13.8 ms of GPU instead of 14.4, and CLIP's
 encoder 10.2 ms instead of 10.5
-([benchmarks/2026-11-26-webgpu-attention-share](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-webgpu-attention-share)).
+([benchmarks/studies/2026-11-26-webgpu-attention-share.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-webgpu-attention-share.md)).
 
 ### Few queries
 
@@ -404,7 +404,7 @@ SmolLM2-360M's grouped heads, and is 15% to 30% of a SmolLM2 token's GPU
 time on an RTX 5070. A row per invocation would leave 63 of a workgroup's
 64 idle, so a variant that gave each row a workgroup and split its keys
 among the invocations was built and measured
-([`split-keys.patch`](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-webgpu-attention-share)).
+([`split-keys.patch`](https://github.com/KrispWaffle/intellect/blob/bench-archive-2026-11/benchmarks/2026-11-26-webgpu-attention-share/split-keys.patch)).
 Its kernel beat the stored stages at up to 4 rows of up to 1,024 keys on
 both GPUs (SmolLM2-1.7B's took 31 µs against 67 stored on the 5070, and 128
 against 251 on the 3060 Ti), and the suite's SmolLM2-360M decode ran 13%
@@ -582,7 +582,7 @@ RTX 5070 through Dawn, SmolLM2-360M gave the same logit bits from bf16 and
 widened weights for five cached tokens. `--f32` widens them on every device.
 Cached decoding of SmolLM2-1.7B on that GPU ran at 105 tokens/s with bf16
 weights and 66 tokens/s with float32, with the same logits
-([benchmarks/2026-11-17-narrow-weights](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-17-narrow-weights)).
+([benchmarks/studies/2026-11-17-narrow-weights.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-17-narrow-weights.md)).
 
 `--no-cache` instead compiles one forward pass over the whole context and runs
 it again for every token, as `gpt2_chat` does. `intellect export` writes the
@@ -606,12 +606,12 @@ through WebGPU, against 13.3 on the CPU alone and 126 and 106
 on the GPU alone. Through CUDA the GPU held 1.9 GiB instead of 3.8 GiB, and every
 logit at 128 positions stayed within 1.2e-6 of the position's largest logit
 in the all-CPU run
-([benchmarks/2026-11-23-split-layers](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-23-split-layers)).
+([benchmarks/studies/2026-11-23-split-layers.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-23-split-layers.md)).
 `nn::load` [maps the checkpoint](api.md#checkpoint-files), so the host can
 give back the bf16 weights of the layers on the GPU: that split's process
 peaked at 2.49 GiB of host memory through CUDA, where it held 3.99 GiB while
 the host kept every weight
-([benchmarks/2026-11-24-mapped-weights](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-mapped-weights)).
+([benchmarks/studies/2026-11-24-mapped-weights.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-mapped-weights.md)).
 The split's CPU programs take 38.6 of its 43.6 ms per token, going by their
 fastest calls, so it gains what the GPU's layers stop costing the CPU and no
 more. `webgpu.smollm_cache` and
@@ -639,7 +639,7 @@ loads SmolLM2-1.7B's 3.4 GB: in headless Chromium 141 on the RTX 5070 it
 loaded in 4.8 to 6.6 s from a local server and decoded 128 tokens greedily with
 the same logits, bit for bit, as the terminal program, at 76 to 79 tokens/s
 against its 105
-([benchmarks/2026-11-19-smollm2-browser](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-smollm2-browser)).
+([benchmarks/studies/2026-11-19-smollm2-browser.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-smollm2-browser.md)).
 With `--temperature 0`, an 80-token reply matched a float32 NumPy port of
 Hugging Face's Llama token for token.
 
@@ -668,7 +668,7 @@ GPU instead of 3.4 GB. `--f32` widens them to float32 at load instead, and
 gives the same image. On an RTX 5070 each step takes 0.224 s either way, and
 decoding 0.32 s with f16 weights against 0.37 s; before
 [f16 tiles](#output-blocks) a step with f16 weights took 0.40 s
-([benchmarks/2026-11-19-wgsl-narrow-tiles](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-wgsl-narrow-tiles)).
+([benchmarks/studies/2026-11-19-wgsl-narrow-tiles.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-wgsl-narrow-tiles.md)).
 
 On an RTX 5070 with Vulkan on Linux, a 20-step image takes about 14.5 s:
 compiling the three kernels 3 s (7 s before the driver has cached their
@@ -695,13 +695,13 @@ page needed about 6.9 GB of GPU memory before
 an RTX 5070 the GPU's used memory peaked at 3,122 MiB while it loaded and
 drew two images, against 3,144 MiB for the native example's 20 steps and
 decode
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-26-webgpu-attention-share/README.md)).
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-webgpu-attention-share.md)).
 With less free, it reports the error instead of drawing. Its noise generator differs from the C++ example's, so
 one seed gives different images in the two. In headless Chromium 141 on an
 RTX 5070, the page loads its weights from a local server in 4.6 to 4.8 s,
 takes 0.43 s a step, and turns a prompt into a 20-step image's pixels in
 9.0 s
-([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-sd-browser/README.md));
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-sd-browser.md));
 timed again with the memory above, a step took a median 0.431 s and an image
 9.0 to 9.2 s. Native Dawn runs the same step in 0.22 s.
 
@@ -786,7 +786,7 @@ where its invocations share it ([output blocks](#output-blocks)).
   and every `benchmarks/suite` program plan the same with 16. On graphs built
   to exceed it, the extra stages add up to 7 µs to a small kernel's run and
   6% to a 12-way `concat` of 4 MB tensors
-  ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-wgsl-buffer-cap/README.md)).
+  ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-wgsl-buffer-cap.md)).
 - Each buffer may hold at most the adapter's `maxStorageBufferBindingSize`
   bytes. Compiling checks it, and the adapter's
   `maxStorageBuffersPerShaderStage` for a plan edited past 8 buffers.

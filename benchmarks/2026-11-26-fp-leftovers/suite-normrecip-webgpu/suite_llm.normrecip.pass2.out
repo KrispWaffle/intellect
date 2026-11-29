@@ -1,5 +1,0 @@
-Warning: ../src/amd/vulkan/radv_physical_device.c:2302: Could not open device /dev/dri/renderD129: Permission denied (VK_ERROR_INCOMPATIBLE_DRIVER)
-Warning: maxDynamicUniformBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
-Warning: maxDynamicStorageBuffersPerPipelineLayout artificially reduced from 500000 to 16 to fit dynamic offset allocation limit.
-result llm.gpt2-124m-decode tok/s 121.025 higher
-result llm.smollm2-360m-decode tok/s 192.688 higher

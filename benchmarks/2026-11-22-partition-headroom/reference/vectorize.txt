@@ -1,8 +1,0 @@
-fused, gcc: mulps 0, mulss 64, stack 298
-fused, clang: mulps 16, mulss 0, stack 28
-fused, clang -march=native: mulps 16, mulss 0, stack 12
-fused, gcc -march=native: mulps 0, mulss 64, stack 218
-split, gcc: mulps 16, mulss 0, stack 28
-split, clang: mulps 16, mulss 0, stack 25
-split, clang -march=native: mulps 16, mulss 0, stack 7
-split, gcc -march=native: mulps 4, mulss 0, stack 6

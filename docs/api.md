@@ -285,7 +285,7 @@ specialization holds the values live at once rather than every value.
   stream and downloads each output. The function's specializations run in one
   context, `compile.cuda.context` or one its first trace creates, and share one
   device copy of each captured ARRAY tensor, so another input shape adds only
-  its own values ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-jit-captured-copies)). Set `compile.cuda.graphs` to replay a
+  its own values ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-jit-captured-copies.md)). Set `compile.cuda.graphs` to replay a
   call's launches as one CUDA graph. The program needs persistent device
   buffers, so the constructor rejects
   `compile.cuda.reuse_device_buffers = false`, and graphs combined with
@@ -549,7 +549,7 @@ programs, on the CPU, the GPU and the CPU, and one that copies the logits out.
 Decoding ran at 22.9 tokens/s against 13.3 on the CPU alone, the fastest
 calls of the four add up to 42.5 of a token's 43.6 ms, and the fastest GPU
 call took 0.08 ms longer than the fastest run of its stages
-([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-23-split-layers)).
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-23-split-layers.md)).
 
 ## Source generation
 
@@ -755,11 +755,11 @@ starts hold together. The JIT runs one compiler per source at once (see
 machine's physical memory, at most 16 GiB. The largest kernel measured, a
 96-layer transformer's training step, compiles with clang 21 in 16 files of
 at most 0.31 GiB each, 4.85 GiB together
-([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-defaults/README.md#compile-memory-limit)).
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-clang-defaults.md#compile-memory-limit)).
 GCC 13.3, which the JIT ran before, compiled it as one file in 9 GiB, and one
 generated kernel once grew past 50 GB, which the limit stops in under half a
 minute instead of at the timeout
-([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-19-compiler-memory/README.md)).
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-compiler-memory.md)).
 Linux counts the resident and swapped memory of the compiler and its
 descendants, macOS their physical footprint, and Windows the most the
 compiler's job has committed. On Linux and macOS a process whose parent
@@ -809,7 +809,7 @@ A kernel splits only when its source is what the renderer writes for its
 `plan`, checked by rendering the plan again on a cache miss; any other
 source, such as one you edited, compiles as one file, so state it keeps at
 file scope stays shared. On the Ryzen 7 7800X3D a two-layer transformer's
-training step compiles in 683 ms, against 3,532 ms in one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/2026-11-22-clang-compile-time/README.md)).
+training step compiles in 683 ms, against 3,532 ms in one file ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-clang-compile-time.md)).
 
 On Linux x86-64 the JIT compiles each source to an object (`kernel.o` or
 `kernel-<i>.o`, `entry.o`, `program.o` or `program-<i>.o`, one compiler per
@@ -908,7 +908,7 @@ shapes, and the cache serves that source only if a build before produced the
 same text. A new batch size or sequence length nearly always changes the
 text, so the first call at that size compiles. For the `jit()` functions and
 training steps
-[measured](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-kernel-reuse-across-shapes),
+[measured](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-kernel-reuse-across-shapes.md),
 building and loading the module was 94 to 98% of that call. Besides its
 buffers, a stage takes only `begin` and `end` at run time, a range over its
 flattened iterations, and no other shape. The C renderer writes the extents, the strides and values such
@@ -1043,7 +1043,7 @@ must be linear in the upstream gradient, or `nullptr` for no gradient.
 On a one-hidden-layer MLP, the `jvp` graph with respect to the first weight
 has the same three matmuls as the forward-mode expression written by hand and
 runs as fast (0.35 ms against 0.37 ms on a Ryzen 7 7800X3D), with 33 nodes
-against 23 ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-jvp-cost)).
+against 23 ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-jvp-cost.md)).
 
 Every rule builds its gradient from operations that have gradients, so a
 gradient can be differentiated again: `gradients(sum(gradients(loss, {x})[0] *
@@ -1532,7 +1532,7 @@ of half the memory; a NaN stays a NaN with its sign and the top of its payload,
 and integer and BOOL tensors still widen to float32. It changes a float32
 checkpoint's values: GPT-2's logits move by up to 0.72% of the largest one and
 2 of 53 positions of a text change their most likely token
-([benchmarks/2026-11-19-gpt2-bf16](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-gpt2-bf16)).
+([benchmarks/studies/2026-11-19-gpt2-bf16.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-gpt2-bf16.md)).
 With `HalfFloats::Widen` it also widens the F16, BF16 and F8_E4M3 entries.
 
 On Linux and macOS `load` maps the file instead of reading it, as llama.cpp
@@ -1570,7 +1570,7 @@ host memory instead of 3.79 GiB, and one with 12 of the 24 layers
 those layers' 1.50 GiB less, with tokens per second in the same range. The first call
 pays the page-ins that `load` used to: its time rose from 0.29 s to 0.48 s on
 CUDA
-([benchmarks/2026-11-24-mapped-weights](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-mapped-weights)).
+([benchmarks/studies/2026-11-24-mapped-weights.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-mapped-weights.md)).
 C, LLVM, CUDA, Nerve and WGSL kernels read narrow inputs, but
 `generate()` refuses them for assembly, and training needs float32: an
 optimizer refuses a narrow parameter, and optimizer and generator state
@@ -1866,7 +1866,7 @@ positions after the first of a 26-token prompt and 128 generated tokens:
 The first call also uploads the placed weights, which takes 1 to 4 seconds
 from the page cache or the disk. On a 25-token prompt its logits match
 transformers 5.24's in float32 within 6e-6 of each position's largest logit
-([benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-25-inkling-logits)).
+([benchmark](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-25-inkling-logits.md)).
 `examples/benchmarks/` holds the benchmark workers and their Python drivers;
 see [Benchmarks](benchmarks.md). The workers are the only examples CMake
 builds, by default when intellect is the top-level project. Turn them off with

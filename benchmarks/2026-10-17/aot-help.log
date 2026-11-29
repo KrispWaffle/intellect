@@ -1,3 +1,0 @@
-usage: matmul_bench_aot [--reports N] [--threads N]
-Size fixed at build time: 256
-Defaults: all logical CPU processors, run until Ctrl+C.

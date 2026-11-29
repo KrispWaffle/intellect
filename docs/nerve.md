@@ -154,7 +154,7 @@ int main() {
   them, 306 µs behind 16 queued launches where it could take 3.1 µs on the
   RTX 3060 Ti, since the copy engine runs beside queued launches. Overlapping
   them would take a second queue in the API
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-nerve-leftovers.md)).
   Operations on one context serialize.
 
 ## Run a hand-written kernel
@@ -247,7 +247,7 @@ int main() {
   function its outputs right after, so a call that returned once queued
   would only wait in that read instead: an Adam step took 108.9 µs that way
   and 109.1 µs as it is on the RTX 3060 Ti
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-nerve-leftovers.md)).
   A resident function that only updates its state reads nothing, and its
   call's own wait is what reports a GPU error before the call commits the
   new state.
@@ -291,7 +291,7 @@ kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
   than the CUDA backend's stage time for the same kernel. A CUDA stage runs
   from one event to the next, which can include the host submitting the
   launch, while a Nerve launch starts the next one on the GPU. The
-  [measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-19-nerve-stage-timing)
+  [measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-19-nerve-stage-timing.md)
   list both per stage.
 - The run's start is stamped before the GPU switches to this context. When
   another context ran on the GPU since the last run, such as a CUDA context
@@ -311,7 +311,7 @@ kernel.nerve().timings().stage_ms; // one GPU time per launch, in launch order
 ## How fast it runs
 
 Measured with nothing else running on the machine, in µs per call, the median
-of three passes of the [benchmark](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-launches-and-step)
+of three passes of the [benchmark](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-nerve-launches-and-step.md)
 that runs the same kernels each way, on the two verified configurations.
 
 RTX 3060 Ti (Ampere), driver 575:
@@ -335,8 +335,8 @@ RTX 5070 (Blackwell), driver 595:
 | A resident Adam step of a 784-128-10 MLP, batch 64 | 53.27 | | 65.09 | 61.26 |
 
 The Nerve column comes from the [runs that changed how a run
-completes](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers) (two passes each), the other columns from the
-[constant prefetch run](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-nerve-shared-memory-launches);
+completes](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-nerve-leftovers.md) (two passes each), the other columns from the
+[constant prefetch run](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-nerve-shared-memory-launches.md);
 both run that benchmark's program and rounds on each GPU.
 
 - A Nerve run returns once its launches are queued; "waited for" adds a wait
@@ -369,7 +369,7 @@ both run that benchmark's program and rounds on each GPU.
   its uploads, the loss's download and checks, because a step makes no
   copy-engine transfer: 8.8 µs with CUDA graphs and 0.5 µs on Nerve on the RTX
   3060 Ti, and 8.4 and 0.5 µs on the RTX 5070. The
-  [transfers](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-step-transfers) a step no longer makes
+  [transfers](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-nerve-step-transfers.md) a step no longer makes
   saved 6.1 µs on each GPU.
 - Every path computes the same results bit for bit, the step's losses
   included.
@@ -377,7 +377,7 @@ both run that benchmark's program and rounds on each GPU.
   454 tokens a second on Nerve against 397 on the CUDA backend on the RTX 3060
   Ti, and 678 against 636 on the RTX 5070, through its cached decode step, with
   the same logits bit for bit
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-smollm2-135m-nerve)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-smollm2-135m-nerve.md)).
 
 Before Nerve prefetched the next stage's constants, the same cubin's 64 mean
 launches took 147.7 µs on Nerve against 133.4 µs in a libcuda graph on the RTX
@@ -389,11 +389,11 @@ about 0.2 µs later than in the graph, and its first instructions waited about
 graph. libcuda's graph links bind the next launch's constant buffer 0 as
 constant buffer 5 and prefetch it, on Ampere and on Blackwell, and Nerve now
 does the same
-([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-24-nerve-shared-memory-launches)).
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-24-nerve-shared-memory-launches.md)).
 On Blackwell, Nerve also asks for the shared memory sm_120 code uses, as
 libcuda does, instead of counting the driver's reservation twice; that changed
 no timing
-([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-blackwell-shared)).
+([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-nerve-blackwell-shared.md)).
 
 ## Cache compiled code
 
@@ -444,7 +444,7 @@ flowchart LR
   descriptor that starts another ends with a barrier that makes its writes
   visible to every SM, and the last with one that makes them visible to the
   host: the barriers libcuda puts on the launches of a CUDA graph
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-22-nerve-chain-barrier)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-nerve-chain-barrier.md)).
   On Blackwell the barrier between two stages also enables task chasing, as
   libcuda's does. A descriptor that starts another also binds that stage's
   constant buffer as its own constant buffer 5 and has the GPU fetch it while
@@ -477,7 +477,7 @@ flowchart LR
   Polling the word in GPU memory instead of a wait for idle takes about 0.6
   µs off a one-launch run on the RTX 3060 Ti and adds 0.7 to 0.9 µs on the
   RTX 5070
-  ([measurements](https://github.com/KrispWaffle/intellect/tree/main/benchmarks/2026-11-26-nerve-leftovers)).
+  ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-26-nerve-leftovers.md)).
 - **Timestamps.** With [stage timing](#time-each-stage), each launch
   descriptor also writes the launch's number and then the GPU's nanosecond
   timer to pinned host memory as the launch finishes. A command before the

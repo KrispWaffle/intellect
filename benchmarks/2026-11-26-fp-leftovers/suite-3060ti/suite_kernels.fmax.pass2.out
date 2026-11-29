@@ -1,3 +1,0 @@
-result kernels.matmul-1024 GFLOP/s 4601.85 higher
-result kernels.sum-8192x8192-axis1 GB/s 419.019 higher
-result kernels.attention-1024x8 ms 1.11716 lower

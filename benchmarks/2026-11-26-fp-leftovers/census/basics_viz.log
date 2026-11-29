@@ -1,4 +1,0 @@
-CENSUS
-CENSUS elementwise_minmax=1/262144
-CENSUS
-CENSUS div_const_pow2=1/1 div_elementwise=3/192 elementwise_minmax=1/256 reduce_minmax(in-elems)=1/48

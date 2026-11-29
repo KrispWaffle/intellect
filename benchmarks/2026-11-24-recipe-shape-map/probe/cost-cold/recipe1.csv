@@ -1,9 +1,0 @@
-layout,outputs,terms,label,schedule,status,us,spread,reps,other_cpus
-trailing,1,32768,recipe,"group(1,32)+group(1,32)+group(1,4)",ok,3.7410,1.0009,1220,0.09
-trailing,64,512,recipe,"group(1,32)+group(1,2)",ok,2.2968,1.0010,1395,0.16
-trailing,4096,32,recipe,"local(0,64)+share(2,32)",ok,2.7082,1.0023,1627,0.12
-trailing,262144,8,recipe,"scalar",ok,25.1221,1.0076,375,1.74
-trailing,16384,128,recipe,"local(0,64)+share(2,32)",ok,22.9875,1.0007,390,0.00
-strided,1024,128,recipe,"group(1,32)",ok,4.7236,1.0022,1085,0.00
-strided,256,2048,recipe,"group(1,32)",ok,12.4527,1.0029,572,0.04
-strided,65536,32,recipe,"scalar",ok,22.9905,1.0003,372,0.00

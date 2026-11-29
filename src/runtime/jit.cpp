@@ -518,7 +518,7 @@ using ModuleSources = std::vector<SourceFile>;
 using StageNames = std::vector<std::pair<std::string, std::string>>;
 
 // clang spends a compile in -O2's passes over the whole file, so files on
-// several cores finish sooner (benchmarks/2026-11-22-clang-compile-time).
+// several cores finish sooner (benchmarks/studies/2026-11-22-clang-compile-time.md).
 // The text splits only when every kernel's source is what the renderer
 // writes for its plan: an edited source may declare something at file scope
 // that its own stages or another kernel read, which a split would copy into
@@ -647,19 +647,19 @@ static const std::optional<std::string> &scanned_cpu() {
 }
 
 // C only: LLVM IR ran up to 3 times as long with -march=native and keeps the
-// base ISA (benchmarks/2026-11-22-march-native). clang resolves native on the
+// base ISA (benchmarks/studies/2026-11-22-march-native.md). clang resolves native on the
 // one core it runs on, so where cores differ in what it reads, C keeps the
 // base ISA too: a pool thread on another core could lack an instruction.
 // Without AVX-512, C tunes generically: on an i7-12700, clang 18's Alder Lake
 // tuning ran the two-row 256^3 matmul at 0.93 of the base ISA's time on 16
 // threads, where x86-64-v3, tuned generically, ran it at 0.56. With AVX-512,
 // generic tuning ran a Ryzen 7 7800X3D's 512^3 and 1024^3 matmuls 4 to 8%
-// slower, so native tuning stays there (benchmarks/2026-11-23-two-rows-vs-main).
+// slower, so native tuning stays there (benchmarks/studies/2026-11-23-two-rows-vs-main.md).
 //
 // With its horizontal reductions on, clang's SLP vectorizer starts at the
 // pairwise additions that combine a split sum's partial sums and vectorizes
 // the whole loop two floats wide. Off, it starts at the partial sums and
-// takes them all in one register (benchmarks/2026-11-25-split-sum-width).
+// takes them all in one register (benchmarks/studies/2026-11-25-split-sum-width.md).
 std::vector<fs::path> jit_detail::c_target_args(bool cores_agree, bool vector_registers_32) {
   std::vector<fs::path> args;
 #if defined(__x86_64__) || defined(_M_X64)

@@ -29,7 +29,8 @@ constexpr int cuda_walk_min_threads = 1733;
 // The fewest rows from which the walk ran under 0.9 of today's kernel on every
 // timed table of that width and id count with at least cuda_walk_min_threads
 // threads, on an RTX 3060 Ti and an RTX 5070 in every pass:
-// benchmarks/2026-11-19-cuda-walk-rule/rule.py prints this table.
+// bench-archive-2026-11:benchmarks/2026-11-19-cuda-walk-rule/rule.py prints
+// this table (summarized in benchmarks/studies/2026-11-19-cuda-walk-rule.md).
 struct CudaWalkRows {
   std::uint64_t width;
   std::uint64_t min_rows[8];
@@ -476,7 +477,7 @@ StageSchedule cpu_matmul(const StagePlan &stage, genType backend, std::string &r
   // everywhere and 1.10 with two. Larger K x N keeps two rows. Where the
   // lanes span the whole row, two rows also ran faster alone, but they made a
   // transformer's training step 42% more C and its cache hit 35% slower for
-  // no gain in its run time (benchmarks/2026-11-22-clang-defaults/cpu-matmul).
+  // no gain in its run time (benchmarks/studies/2026-11-22-clang-defaults.md).
   if (backend == genType::C && lanes >= 8 && std::uint64_t(lanes) < mm.n && mm.m % 2 == 0 &&
       cpu_two_matmul_rows(mm.k, mm.n, cpu_32_vector_registers()))
     return unroll_axis(laned, static_cast<int>(stage.value->shape.size()) - 2, 2);

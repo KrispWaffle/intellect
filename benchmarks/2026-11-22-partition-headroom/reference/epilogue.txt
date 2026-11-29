@@ -1,6 +1,0 @@
-gcc, all threads: fused 132.752 us, split 53.006 us
-gcc, one thread: fused 867.726 us, split 187.671 us
-clang, all threads: fused 42.2668 us, split 60.3253 us
-clang, one thread: fused 173.151 us, split 278.694 us
-clang-native.sh, all threads: fused 30.6972 us, split 39.5336 us
-clang-native.sh, one thread: fused 115 us, split 114.077 us

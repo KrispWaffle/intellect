@@ -1,9 +1,0 @@
-case,plan,attributed_stages,stages,compiler,without_ms,with_ms,with_over_without,other_cpus
-prodsum_b1_8x8x8,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.000169,0.000168,0.994,0.58
-prodsum_b1_16x16x16,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.000299,0.000291,0.974,1.29
-prodsum_b1_32x32x32,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.001925,0.001916,0.995,0.22
-prodsum_b2_64x64x64,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.030910,0.031067,1.005,0.71
-prodsum_b1_64x4x64,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.001120,0.001163,1.038,1.01
-prodsum_b4_32x128x32,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.031359,0.031379,1.001,1.49
-prodsum_b1_128x64x8,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.017687,0.017651,0.998,0.89
-prodsum_b1_8x256x8,"REDUCE:unroll(0,8)",1,1,gcc-13.3.0,0.004562,0.004562,1.000,0.91

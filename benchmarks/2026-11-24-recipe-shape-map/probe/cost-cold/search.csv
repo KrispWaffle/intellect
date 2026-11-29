@@ -1,9 +1,0 @@
-layout,outputs,terms,recipe,reason,selected,requested_us,selected_us,measured,rejected,rounds,complete,search_s
-trailing,1,32768,"group(1,32)+group(1,32)+group(1,4)","reassociated tree sum","group(1,32)+group(1,32)+group(1,32)",5.0404,4.3379,14,0,1,yes,0.791
-trailing,64,512,"group(1,32)+group(1,2)","reassociated tree sum","group(1,32)+group(1,2)",3.5979,3.5979,24,0,1,yes,1.27
-trailing,4096,32,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",4.0196,4.0196,19,0,1,yes,1.03
-trailing,262144,8,"scalar","reduction below tree threshold","scalar",26.205,26.205,16,0,1,yes,0.767
-trailing,16384,128,"local(0,64)+share(2,32)","CUDA reduction tile","local(0,64)+share(2,32)",24.15,24.15,18,0,1,yes,0.94
-strided,1024,128,"group(1,32)","reassociated tree sum","local(0,16)",5.9912,3.9133,27,0,2,yes,1.25
-strided,256,2048,"group(1,32)","reassociated tree sum","group(1,32)",13.764,13.764,17,0,1,yes,0.717
-strided,65536,32,"scalar","strided reduction keeps coalesced scalar loads","scalar",24.088,24.088,12,0,1,yes,0.533

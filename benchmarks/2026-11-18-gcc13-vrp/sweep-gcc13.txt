@@ -1,3 +1,0 @@
-main: 18 of 3000 failed p0043.main.c p0619.main.c p0833.main.c p0875.main.c p0889.main.c p1117.main.c p1453.main.c p1529.main.c p1636.main.c p1641.main.c
-no-tree-vrp: 0 of 3000 failed 
-nan-first: 0 of 3000 failed 

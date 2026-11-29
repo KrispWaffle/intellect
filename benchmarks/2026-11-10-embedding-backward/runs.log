@@ -1,9 +1,0 @@
-== run 1 before 11:42:37 load 3.39
-34.3 /home/user1/.local/share/Steam/steamrt64/pv-runtime/steam-runtime-steamrt/pressure-vessel/libexec/steam-runtime-too
-25.0 /usr/lib/pressure-vessel/from-host/libexec/steam-runtime-tools-0/pv-adverb --prefix=/usr/lib/pressure-vessel/from-h
-== run 2 after 11:42:54 load 3.08
-== run 3 after 11:42:56 load 3.08
-== run 4 before 11:42:59 load 3.00
-== run 5 before 11:43:16 load 2.55
-== run 6 after 11:43:32 load 2.11
-== done 11:43:35

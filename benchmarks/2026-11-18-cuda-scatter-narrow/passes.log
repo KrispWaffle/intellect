@@ -1,2 +1,0 @@
-pass1: exit 0 rows 720 load before 0.93 1.53 1.92 after 1.11 1.32 1.76
-pass2: exit 0 rows 720 load before 0.72 1.16 1.67 after 1.00 1.09 1.55

@@ -1,3 +1,0 @@
-where_select: sigmoid on C: a timed batch's output differs from its first output
-where_select: sigmoid on LLVM: a timed batch's output differs from its first output
-where_select: sigmoid on CUDA: a timed batch's output differs from its first output

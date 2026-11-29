@@ -1,5 +1,0 @@
-pass1: exit 0 rows 46 load 2.26 1.99 1.77
-pass2: exit 0 rows 46 load 1.05 1.36 1.38
-pass3: exit 0 rows 46 load 4.33 2.42 1.74
-ryzen-pass1: exit 0 rows 46 load 3.40 2.31 2.06
-ryzen-pass2: exit 0 rows 46 load 2.82 2.27 2.06

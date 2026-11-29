@@ -1,8 +1,0 @@
-ragged-pass1: exit 0 rows 184 load 1.03 1.01 1.09
-ragged-pass2: exit 0 rows 184 load 1.27 1.10 1.10
-transposed-right-pass1: exit 0 rows 137 load 1.02 1.06 1.08
-transposed-right-pass2: exit 0 rows 137 load 1.00 1.03 1.07
-transposed-left-pass1: exit 0 rows 137 load 1.00 1.01 1.05
-transposed-left-pass2: exit 0 rows 137 load 1.00 1.00 1.04
-default-tiles-pass1: rows 16 load 1.00 1.00 1.04
-default-tiles-pass2: rows 16 load 1.00 1.00 1.04

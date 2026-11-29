@@ -1,7 +1,0 @@
-layout,outputs,terms,label,schedule,status,us,spread,reps,other_cpus
-trailing,1,2,recipe,"scalar",ok,1.7835,1.0210,666,1.03
-trailing,64,512,recipe,"group(1,32)+group(1,2)",ok,2.2902,1.0032,964,0.66
-trailing,4096,32,recipe,"local(0,64)+share(2,32)",ok,2.7077,1.0034,1220,0.11
-strided,1024,128,recipe,"group(1,32)",ok,4.7245,1.0006,756,0.03
-trailing,16384,128,recipe,"local(0,64)+share(2,32)",ok,22.9828,1.0008,349,0.00
-strided,65536,32,recipe,"scalar",ok,22.9983,1.0003,337,0.08

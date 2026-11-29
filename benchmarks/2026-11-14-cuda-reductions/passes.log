@@ -1,4 +1,0 @@
-pass1: exit 0 rows 172 load 1.08 0.87 1.24
-pass2: exit 0 rows 172 load 1.06 0.99 1.19
-rtx5070-strided1: exit 0 rows 53 load 2.86 2.08 1.97
-rtx5070-strided2: exit 0 rows 53 load 2.56 2.08 1.98

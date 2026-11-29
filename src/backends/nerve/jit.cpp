@@ -94,7 +94,7 @@ void bind_constants(std::uint32_t *descriptor, const qmd::Format &format, unsign
 // buffer 0 the GPU fetches while this launch runs, as libcuda's graph links
 // do. Without that, in a chain of distinct kernels holding more than about
 // 100 KiB of code, each launch waited about 0.2 us for its constants
-// (benchmarks/2026-11-24-nerve-shared-memory-launches).
+// (benchmarks/studies/2026-11-24-nerve-shared-memory-launches.md).
 void start_next(std::uint32_t *descriptor, const qmd::Format &format, std::uint64_t next, std::uint64_t next_constants,
                 std::uint64_t next_constant_bytes) {
   const std::uint32_t once_every_sm_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_MEMBAR;

@@ -1,8 +1,0 @@
-add                launches 1  descriptors 07011791da9a1bf4  commands 4862ffc9a932c2f8  result e3a23f43bbd5ac53
-matmul             launches 1  descriptors d83168f21e400223  commands 6f70426e33bcd73e  result f4414d7e30093a2e
-sum of a million   launches 1  descriptors aef8fcbbc3a63425  commands f85e2f326d087cd9  result 5fd8b618d891875e
-row means          launches 1  descriptors 7db365aab439edbc  commands 01c4c744be2989a8  result d4bf4f181a3c9b76
-log_softmax        launches 1  descriptors 1eed8001dcfae8b2  commands 18cc54730a614fbb  result 7faa1a15dcec1d9b
-conv               launches 3  descriptors 2d821a9a634d7a3e  commands ee8dd35a7619af27  result f9813054d754aafb
-linked 2           descriptors 18aa79fff4f21daf
-linked 3           descriptors c4b515952f8c27d5

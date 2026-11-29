@@ -1,4 +1,0 @@
-stage 0 -> buffer 3 REDUCE %8 [512,1] schedule=scalar reads=[0] baseline scalar schedule
-stage 1 -> buffer 4 MUL %11 [512,512] schedule=scalar reads=[0,3] baseline scalar schedule
-stage 2 -> buffer 5 REDUCE %12 [512,1] schedule=scalar reads=[4] baseline scalar schedule
-stage 3 -> buffer 6 ADD %17 [512,512] schedule=scalar reads=[0,1,2,3,5] baseline scalar schedule
