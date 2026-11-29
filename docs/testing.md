@@ -933,7 +933,10 @@ properties.
   buffer; the second call must succeed. `webgpu.threads` starts eight threads
   that make the process's first adapter requests at once, four through
   `webgpu_adapters()` and four by compiling and running a kernel; each must
-  finish, and the four lists must agree. `webgpu.smollm_cache` runs SmolLM2's
+  finish, and the four adapter counts must agree. It then forces the device lost with
+  `wgpuDeviceForceLoss` while holding the device's mutex. Dawn must report the
+  loss before that call returns, and the next run must fail naming it.
+  `webgpu.smollm_cache` runs SmolLM2's
   cached decoding and its whole-context step on a small random model and
   compares them. It also places the two middle layers on the GPU, decodes
   with a step compiled for the CPU, and compares the logits and the caches

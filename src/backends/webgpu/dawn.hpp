@@ -17,7 +17,7 @@ namespace webgpu_detail {
   X(AdapterRelease) X(DeviceGetQueue) X(DeviceCreateBuffer) X(DeviceCreateShaderModule)           \
   X(DeviceCreateComputePipeline) X(DeviceCreateBindGroupLayout) X(DeviceCreatePipelineLayout)      \
   X(DeviceCreateBindGroup) X(DeviceCreateCommandEncoder) X(DevicePushErrorScope)                   \
-  X(DevicePopErrorScope) X(DeviceRelease) X(CommandEncoderBeginComputePass)                        \
+  X(DevicePopErrorScope) X(DeviceForceLoss) X(DeviceRelease) X(CommandEncoderBeginComputePass)     \
   X(ComputePassEncoderSetPipeline) X(ComputePassEncoderSetBindGroup)                               \
   X(ComputePassEncoderDispatchWorkgroups) X(ComputePassEncoderEnd) X(ComputePassEncoderRelease)    \
   X(CommandEncoderCopyBufferToBuffer) X(CommandEncoderFinish) X(CommandEncoderRelease)             \
@@ -70,8 +70,11 @@ struct DeviceState {
   WGPULimits limits = WGPU_LIMITS_INIT;
   Ref<WGPUDevice> device;
   Ref<WGPUQueue> queue;
-  // Dawn's C API is not documented as thread-safe; one call sequence at a time.
+  // Dawn does not synchronize calls on one device, so every call on it holds
+  // this mutex. Releases need not: Dawn locks what a last release reaches.
   std::mutex mutex;
+  // Set by the device-lost callback, which Dawn runs inside the call that
+  // notices the loss, so under this mutex. The callback must not lock it.
   std::string lost;
   size_t queued_upload_bytes = 0;
 };
