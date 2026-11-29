@@ -25,8 +25,8 @@ enum class Difference {
   Cancelling,      // relative tolerance 1e-3: fused multiply-adds round differently
   AssumesFinite,   // every output whose reference is finite: WGSL may assume no inf or NaN,
                    // and may leave such an output unwritten
-  FusedSums,       // every output within fused_sum_bounds of the reference: the shader compiler
-                   // may fuse each product into its sum, and the sums cancel
+  FusedSums,       // every output within sum_of_products_bounds of the reference: the shader
+                   // compiler may fuse each product into its sum, and the sums cancel
 };
 static const std::map<std::string, Difference> documented_differences{
     {"log_specials", Difference::FlushSubnormals},
@@ -55,30 +55,29 @@ static const std::map<std::string, Difference> documented_differences{
     {"pow_half", Difference::AssumesFinite},
 };
 
-// For a case whose every output is a sum of products of its inputs. A float32 sum of n terms
-// rounds within gamma_n = n u / (1 - n u) of the sum of their magnitudes, in any order and
-// whether each product rounds or fuses into the sum, so the GPU and the reference differ by at
-// most twice that (docs/performance.md). The reference of the inputs' magnitudes is each
-// output's sum of magnitudes, and of ones its number of terms, a bias among them;
-// gamma_(n+1) covers the rounding of the first.
-static std::vector<double> fused_sum_bounds(const NumericCase &c) {
-  auto magnitudes = c.inputs, ones = c.inputs;
-  for (auto &h : magnitudes)
+static double rounding_gamma(double n) {
+  const double nu = n * std::ldexp(1.0, -24);
+  return nu / (1 - nu);
+}
+
+// Any two orders of a float32 sum of n terms, fused or not, differ by at most
+// 2 gamma_n sum |term| (docs/testing.md); n + 1 covers magnitude_sums rounding low.
+static std::vector<double> sum_of_products_bounds(const NumericCase &c) {
+  auto abs_inputs = c.inputs, unit_inputs = c.inputs;
+  for (auto &h : abs_inputs)
     for (float &v : h.values) v = std::fabs(v);
-  for (auto &h : ones)
+  for (auto &h : unit_inputs)
     std::fill(h.values.begin(), h.values.end(), 1.0f);
-  const auto sums = c.ref(magnitudes).values, terms = c.ref(ones).values;
+  const auto magnitude_sums = c.ref(abs_inputs).values, term_counts = c.ref(unit_inputs).values;
   std::vector<double> bounds;
-  for (size_t i = 0; i < sums.size(); ++i) {
-    const double nu = (terms[i] + 1.0) * std::ldexp(1.0, -24);
-    bounds.push_back(2 * nu / (1 - nu) * sums[i]);
-  }
+  for (size_t i = 0; i < magnitude_sums.size(); ++i)
+    bounds.push_back(2 * rounding_gamma(term_counts[i] + 1.0) * magnitude_sums[i]);
   return bounds;
 }
 
 static std::string fused_sums_mismatch(const NumericCase &c, const std::vector<float> &got) {
   const auto want = c.ref(c.inputs).values;
-  const auto bounds = fused_sum_bounds(c);
+  const auto bounds = sum_of_products_bounds(c);
   if (got.size() != want.size())
     return "size " + std::to_string(got.size()) + ", expected " + std::to_string(want.size());
   for (size_t i = 0; i < want.size(); ++i)
@@ -94,7 +93,7 @@ static void fused_sums_reject() {
     if (difference == documented_differences.end() || difference->second != Difference::FusedSums)
       continue;
     const auto want = c.ref(c.inputs).values;
-    const auto bounds = fused_sum_bounds(c);
+    const auto bounds = sum_of_products_bounds(c);
     check(fused_sums_mismatch(c, want).empty(), c.name + " matches its own reference");
     size_t rejected = 0;
     for (size_t i = 0; i < want.size(); ++i) {
