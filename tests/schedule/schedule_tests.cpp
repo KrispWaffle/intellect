@@ -9,6 +9,7 @@
 #include "render/cstyle.hpp"
 #include "render/asm.hpp"
 #include "compiler/kernel_internal.hpp"
+#include "compiler/moves.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -3765,6 +3766,56 @@ static void tree_tampering() {
   accepted_and_rejected(cpu, tree_on_c, genType::C, "tree on C");
 }
 
+// Over one term the linearizer emits no step loop for min or max, so a tree
+// would have nothing to fold (#212).
+static void one_term_groups() {
+  using RK = ReduceKind;
+  const char *kind_names[] = {"sum", "mean", "min", "max"};
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  auto group = [](int amount) {
+    return StageSchedule{ScheduleKind::Scalar, 0, {{TransformKind::Group, 1, amount}}};
+  };
+  struct Case { genType backend; std::vector<RK> kinds; std::vector<StageSchedule> schedules; };
+  const Case cases[] = {
+    {genType::CUDA, {RK::Min, RK::Max, RK::Sum, RK::Mean},
+     {tree_reduction_schedule(32), tree_reduction_schedule(64, 2), tree_reduction_schedule(1024, 32)}},
+    {genType::WGSL, {RK::Min, RK::Max, RK::Sum, RK::Mean}, {group(64), group(256)}},
+    {genType::C, {RK::Sum, RK::Mean}, {group(2), group(64)}},
+    {genType::LLVM, {RK::Sum, RK::Mean}, {group(2), group(64)}},
+  };
+  for (const auto &c : cases)
+    for (RK kind : c.kinds)
+      for (const auto &[shape, axes] : {std::pair{std::vector<int>{8, 1}, std::vector<int>{1}},
+                                        {std::vector<int>{8, 1, 1}, std::vector<int>{1, 2}},
+                                        {std::vector<int>{8, 2}, std::vector<int>{1}}}) {
+        const bool one = shape.back() == 1;
+        const std::string tag = std::string(backend_label(c.backend)) + " " + kind_names[int(kind)] + " over " +
+                                shape_to_str(shape);
+        ComputationGraph graph;
+        const auto base = plan_stages(graph.lower(reduce(t(shape), kind, axes, false)), c.backend,
+                                      ScheduleMode::Baseline);
+        for (const auto &s : c.schedules) {
+          auto forced = base;
+          forced.stages.at(0).schedule = s;
+          GenerateOptions options{c.backend};
+          if (!one) {
+            validate_plan(forced, c.backend);
+            kernel_detail::render_plan(forced, options);
+            continue;
+          }
+          const std::string message = rejects([&] { validate_plan(forced, c.backend); }, tag);
+          check(message.find("a reduction of 1 step") != std::string::npos, tag + " names the step count: " + message);
+          rejects([&] { kernel_detail::render_plan(forced, options); }, "renderer " + tag);
+        }
+        if (one && c.backend != genType::WGSL)
+          for (auto sums : {SumOrder::Strict, SumOrder::Reordered})
+            for (const auto &move : schedule_moves(base, 0, c.backend, sums))
+              check(!groups_steps(move), tag + " has no grouped move");
+      }
+}
+
 static void matmul_views() {
   auto input = [](std::vector<int> shape) {
     const auto n = checked_numel(shape);
@@ -4126,6 +4177,7 @@ int main(int argc, char **argv) {
       row_fusion();
       wgsl_attention_plans();
       tree_tampering();
+      one_term_groups();
       shared_tile_plans();
       reduction_tile_plans();
       padded_plans();
