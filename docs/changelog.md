@@ -500,7 +500,7 @@ collapsed. -->
     - Several threads asking for WebGPU adapters at once, through
       `webgpu_adapters()`, `webgpu_availability()` or a first compile, could
       crash the process in Dawn's Vulkan adapter discovery. Adapter requests
-      now take turns. ([#215](https://github.com/KrispWaffle/intellect/pull/215))
+      now take turns. ([#358](https://github.com/KrispWaffle/intellect/pull/358))
     - On an RTX 50 series GPU, a Nerve run whose kernel raised a warp error,
       such as a trap or a misaligned access, reported success with a wrong
       result, and the error reached the next run about 17 ms later. The
