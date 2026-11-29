@@ -504,7 +504,7 @@ collapsed. -->
       to its first row. Each lane now reads its own matrix. Lanes that step a
       padded operand both along its padded axis and outside it are rejected
       when the plan is rendered, and a padded reduction tile now takes lanes
-      outside its padded axis too (#211).
+      outside its padded axis too. ([#361](https://github.com/KrispWaffle/intellect/pull/361))
     - On an RTX 50 series GPU, a Nerve run whose kernel raised a warp error,
       such as a trap or a misaligned access, reported success with a wrong
       result, and the error reached the next run about 17 ms later. The
