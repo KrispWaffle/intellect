@@ -1,0 +1,170 @@
+Test project /home/anja/.t3/worktrees/intellect/handback-228/build/clang++
+      Start 102: cuda.smoke
+      Start 162: example.inkling.checkpoint.gpu
+      Start 171: example.cuda_residency_bench.clean
+      Start  16: codegen.fuzz.cuda
+ 1/68 Test #171: example.cuda_residency_bench.clean ...   Passed    0.01 sec
+      Start  97: cuda.nvrtc.cache
+ 2/68 Test  #97: cuda.nvrtc.cache .....................   Passed    0.01 sec
+      Start  98: cuda.driver_version
+ 3/68 Test  #98: cuda.driver_version ..................   Passed    0.01 sec
+      Start  99: cuda.source
+ 4/68 Test #162: example.inkling.checkpoint.gpu .......   Passed    0.12 sec
+      Start 100: cuda.access
+ 5/68 Test #102: cuda.smoke ...........................   Passed    0.30 sec
+      Start  17: codegen.fuzz.nerve
+ 6/68 Test #100: cuda.access ..........................   Passed    1.50 sec
+      Start 101: cuda.compile
+ 7/68 Test  #99: cuda.source ..........................   Passed    2.17 sec
+      Start 106: nerve.unit
+ 8/68 Test #106: nerve.unit ...........................   Passed   29.97 sec
+      Start 110: webgpu.source
+ 9/68 Test #110: webgpu.source ........................   Passed    1.03 sec
+      Start 111: webgpu.wgsl
+10/68 Test #111: webgpu.wgsl ..........................   Passed    1.45 sec
+      Start 115: webgpu.export
+11/68 Test #115: webgpu.export ........................   Passed    0.05 sec
+      Start 116: webgpu.export_cli
+12/68 Test #116: webgpu.export_cli ....................   Passed    3.87 sec
+      Start 118: webgpu.loader
+13/68 Test #118: webgpu.loader ........................   Passed    4.25 sec
+      Start 119: webgpu.pages
+14/68 Test #119: webgpu.pages .........................***Failed    0.05 sec
+INTELLECT_CHROMIUM names no Chromium binary
+
+      Start 159: example.cuda_bench_cli
+15/68 Test #159: example.cuda_bench_cli ...............   Passed    6.93 sec
+      Start 160: example.cuda_residency_bench_cli
+16/68 Test #160: example.cuda_residency_bench_cli .....   Passed    0.05 sec
+17/68 Test #101: cuda.compile .........................   Passed   62.27 sec
+18/68 Test  #16: codegen.fuzz.cuda ....................   Passed   75.77 sec
+      Start  18: codegen.fuzz.webgpu
+19/68 Test  #17: codegen.fuzz.nerve ...................   Passed   76.15 sec
+      Start  37: nn.cuda
+20/68 Test  #37: nn.cuda ..............................   Passed    0.80 sec
+      Start  38: nn.optimizer_exact.cuda
+21/68 Test  #18: codegen.fuzz.webgpu ..................   Passed    4.63 sec
+      Start  39: nn.pytorch_optimizers.cuda
+22/68 Test  #39: nn.pytorch_optimizers.cuda ...........***Skipped   0.07 sec
+      Start  40: nn.detach.cuda
+23/68 Test  #40: nn.detach.cuda .......................   Passed    5.55 sec
+      Start  41: nn.learning_rate.cuda
+24/68 Test  #38: nn.optimizer_exact.cuda ..............   Passed   12.87 sec
+      Start  42: nn.learning_rate.graphs
+25/68 Test  #41: nn.learning_rate.cuda ................   Passed   11.14 sec
+      Start  43: nn.resident_training.cuda
+26/68 Test  #42: nn.learning_rate.graphs ..............   Passed   12.40 sec
+      Start  44: nn.resident_training.graphs
+27/68 Test  #43: nn.resident_training.cuda ............   Passed    7.02 sec
+      Start  45: nn.resident_training.timing
+28/68 Test  #44: nn.resident_training.graphs ..........   Passed    6.90 sec
+      Start  46: nn.resident_training.nerve
+29/68 Test  #45: nn.resident_training.timing ..........   Passed    6.45 sec
+      Start  69: schedule.prologue.cuda
+30/68 Test  #46: nn.resident_training.nerve ...........   Passed    2.62 sec
+      Start  73: execution.storage_webgpu
+31/68 Test  #73: execution.storage_webgpu .............   Passed   17.31 sec
+      Start  75: execution.placement_webgpu
+32/68 Test  #75: execution.placement_webgpu ...........   Passed    1.37 sec
+      Start  90: execution.list_devices.cuda
+33/68 Test  #90: execution.list_devices.cuda ..........   Passed    3.34 sec
+      Start  91: execution.program_cuda
+34/68 Test  #69: schedule.prologue.cuda ...............   Passed   24.96 sec
+      Start  93: execution.storage_cuda
+35/68 Test  #91: execution.program_cuda ...............   Passed    7.64 sec
+      Start  94: execution.placement_cuda
+36/68 Test  #94: execution.placement_cuda .............   Passed   26.62 sec
+      Start  95: execution.row_cuda
+37/68 Test  #93: execution.storage_cuda ...............   Passed   35.79 sec
+      Start 103: cuda.hardware
+38/68 Test  #95: execution.row_cuda ...................   Passed   21.76 sec
+      Start 104: cuda.residency
+39/68 Test #104: cuda.residency .......................   Passed   14.31 sec
+      Start 105: cuda.op
+40/68 Test #105: cuda.op ..............................   Passed   11.70 sec
+      Start 107: nerve.hardware
+41/68 Test #107: nerve.hardware .......................   Passed   54.23 sec
+      Start 108: nerve.storage
+42/68 Test #108: nerve.storage ........................   Passed   59.93 sec
+      Start 109: nerve.placement
+43/68 Test #103: cuda.hardware ........................   Passed  164.18 sec
+      Start 112: webgpu.hardware
+44/68 Test #109: nerve.placement ......................   Passed   13.17 sec
+      Start 113: webgpu.smollm_cache
+45/68 Test #113: webgpu.smollm_cache ..................   Passed    1.69 sec
+      Start 114: cuda.smollm_cache
+46/68 Test #114: cuda.smollm_cache ....................   Passed    3.51 sec
+      Start 117: webgpu.dawn_release
+47/68 Test #112: webgpu.hardware ......................   Passed   13.88 sec
+      Start 120: webgpu.browser
+48/68 Test #120: webgpu.browser .......................***Failed    0.05 sec
+INTELLECT_CHROMIUM names no Chromium binary
+
+      Start 150: example.bench_suite.nerve
+49/68 Test #117: webgpu.dawn_release ..................   Passed    1.16 sec
+      Start 151: example.bench_suite.webgpu
+50/68 Test #150: example.bench_suite.nerve ............   Passed  123.49 sec
+      Start 164: example.inkling.webgpu
+51/68 Test #164: example.inkling.webgpu ...............   Passed    5.86 sec
+      Start 165: example.inkling.cuda
+52/68 Test #151: example.bench_suite.webgpu ...........   Passed  132.44 sec
+      Start 166: example.cuda
+53/68 Test #166: example.cuda .........................   Passed    2.06 sec
+      Start 167: example.cuda_source
+54/68 Test #167: example.cuda_source ..................   Passed    1.99 sec
+      Start 168: example.cuda_op
+55/68 Test #168: example.cuda_op ......................   Passed    2.63 sec
+      Start 169: example.cuda_matmul_bench
+56/68 Test #169: example.cuda_matmul_bench ............   Passed    1.22 sec
+      Start 170: example.schedule
+57/68 Test #170: example.schedule .....................   Passed    5.94 sec
+      Start 172: example.cuda_residency_bench
+58/68 Test #165: example.inkling.cuda .................   Passed   17.70 sec
+      Start 173: example.execution.cuda
+59/68 Test #172: example.cuda_residency_bench .........   Passed    1.14 sec
+      Start 174: example.kernel_analysis.cuda
+60/68 Test #173: example.execution.cuda ...............   Passed    2.08 sec
+      Start 175: example.function_jit.cuda
+61/68 Test #174: example.kernel_analysis.cuda .........   Passed    1.67 sec
+      Start 177: example.bench_suite.cuda
+62/68 Test #175: example.function_jit.cuda ............   Passed    2.90 sec
+63/68 Test #177: example.bench_suite.cuda .............   Passed   71.52 sec
+      Start  62: schedule.search.cuda
+64/68 Test  #62: schedule.search.cuda .................   Passed  129.45 sec
+      Start  65: schedule.compile_search.cuda
+65/68 Test  #65: schedule.compile_search.cuda .........   Passed   18.07 sec
+      Start  89: execution.source_capture_cuda
+66/68 Test  #89: execution.source_capture_cuda ........   Passed   18.44 sec
+      Start  92: execution.cuda
+67/68 Test  #92: execution.cuda .......................   Passed   18.04 sec
+      Start 176: example.cuda_bench
+68/68 Test #176: example.cuda_bench ...................   Passed   62.58 sec
+
+97% tests passed, 2 tests failed out of 68
+
+Label Time Summary:
+cli          = 354.36 sec*proc (9 tests)
+codegen      = 156.55 sec*proc (3 tests)
+compile      =  62.27 sec*proc (1 test)
+cuda         = 1243.02 sec*proc (52 tests)
+examples     = 442.34 sec*proc (19 tests)
+execution    = 155.28 sec*proc (11 tests)
+fuzz         = 156.55 sec*proc (3 tests)
+hardware     = 1318.50 sec*proc (52 tests)
+nerve        = 359.56 sec*proc (7 tests)
+nn           =  65.82 sec*proc (10 tests)
+residency    =  81.42 sec*proc (10 tests)
+schedule     = 200.18 sec*proc (5 tests)
+source       =   6.25 sec*proc (8 tests)
+unit         =  36.80 sec*proc (7 tests)
+webgpu       = 192.71 sec*proc (17 tests)
+
+Total Test time (real) = 817.00 sec
+
+The following tests did not run:
+	 39 - nn.pytorch_optimizers.cuda (Skipped)
+
+The following tests FAILED:
+	119 - webgpu.pages (Failed)                             cli webgpu
+	120 - webgpu.browser (Failed)                           cli hardware webgpu
+Errors while running CTest
