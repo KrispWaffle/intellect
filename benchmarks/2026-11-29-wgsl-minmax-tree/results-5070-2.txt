@@ -1,0 +1,35 @@
+ 12:01:09 up  3:41,  1 user,  load average: 1.18, 1.60, 2.23
+NVIDIA GeForce RTX 5070, 595.99.02
+pass 1 before min 1 64: min [1, 64]: median 0.0309 ms, fastest 0.0252 ms, 200 rounds, schedule group(1,64) | gpu 0 %, 2557 MHz, P0, apps [] | clocks over the last 2 s: 2550..2835 MHz, P0 
+pass 1 after min 1 64: min [1, 64]: median 0.0315 ms, fastest 0.0294 ms, 200 rounds, schedule group(1,64) | gpu 0 %, 2737 MHz, P0, apps [] | clocks over the last 2 s: 1365..2835 MHz, P0 
+pass 1 before max 1 64: max [1, 64]: median 0.0308 ms, fastest 0.0280 ms, 200 rounds, schedule group(1,64) | gpu 20 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2722..2835 MHz, P0 
+pass 1 after max 1 64: max [1, 64]: median 0.0309 ms, fastest 0.0289 ms, 200 rounds, schedule group(1,64) | gpu 3 %, 2805 MHz, P0, apps [] | clocks over the last 2 s: 2790..2842 MHz, P0 
+pass 1 before min 256 4096: min [256, 4096]: median 0.0396 ms, fastest 0.0313 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2625 MHz, P0, apps [] | clocks over the last 2 s: 2625..2835 MHz, P0 
+pass 1 after min 256 4096: min [256, 4096]: median 0.0396 ms, fastest 0.0333 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2730 MHz, P0, apps [] | clocks over the last 2 s: 2730..2835 MHz, P0 
+pass 1 before max 256 4096: max [256, 4096]: median 0.0393 ms, fastest 0.0312 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2550 MHz, P0, apps [] | clocks over the last 2 s: 2550..2835 MHz, P0 
+pass 1 after max 256 4096: max [256, 4096]: median 0.0394 ms, fastest 0.0332 ms, 200 rounds, schedule group(1,256) | gpu 13 %, 2835 MHz, P0, apps [] | clocks over the last 2 s: 2745..2835 MHz, P0 
+pass 1 before min 1024 1024: min [1024, 1024]: median 0.0394 ms, fastest 0.0326 ms, 200 rounds, schedule group(1,64) | gpu 0 %, 2670 MHz, P0, apps [] | clocks over the last 2 s: 2670..2835 MHz, P0 
+pass 1 after min 1024 1024: min [1024, 1024]: median 0.0392 ms, fastest 0.0348 ms, 200 rounds, schedule group(1,64) | gpu 10 %, 2835 MHz, P0, apps [] | clocks over the last 2 s: 2835..2835 MHz, P0 
+pass 1 before max 1024 1024: max [1024, 1024]: median 0.0393 ms, fastest 0.0307 ms, 200 rounds, schedule group(1,64) | gpu 0 %, 2550 MHz, P0, apps [] | clocks over the last 2 s: 2550..2835 MHz, P0 
+pass 1 after max 1024 1024: max [1024, 1024]: median 0.0392 ms, fastest 0.0344 ms, 200 rounds, schedule group(1,64) | gpu 0 %, 2602 MHz, P0, apps [] | clocks over the last 2 s: 2602..2835 MHz, P0 
+pass 1 before min 1 1048576: min [1, 1048576]: median 0.1474 ms, fastest 0.1407 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2707 MHz, P0, apps [] | clocks over the last 2 s: 2707..2842 MHz, P0 
+pass 1 after min 1 1048576: min [1, 1048576]: median 0.1504 ms, fastest 0.1454 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2842..2842 MHz, P0 
+pass 1 before max 1 1048576: max [1, 1048576]: median 0.1475 ms, fastest 0.1430 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2842..2842 MHz, P0 
+pass 1 after max 1 1048576: max [1, 1048576]: median 0.1492 ms, fastest 0.1430 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2842..2842 MHz, P0 
+pass 2 before min 1 64: min [1, 64]: median 0.0341 ms, fastest 0.0287 ms, 200 rounds, schedule group(1,64) | gpu 0 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2842..2842 MHz, P0 
+pass 2 after min 1 64: min [1, 64]: median 0.0309 ms, fastest 0.0291 ms, 200 rounds, schedule group(1,64) | gpu 11 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2842..2842 MHz, P0 
+pass 2 before max 1 64: max [1, 64]: median 0.0309 ms, fastest 0.0171 ms, 200 rounds, schedule group(1,64) | gpu 12 %, 2835 MHz, P0, apps [] | clocks over the last 2 s: 2767..2835 MHz, P0 
+pass 2 after max 1 64: max [1, 64]: median 0.0475 ms, fastest 0.0303 ms, 200 rounds, schedule group(1,64) | gpu 16 %, 2835 MHz, P0, apps [] | clocks over the last 2 s: 2835..2842 MHz, P0 
+pass 2 before min 256 4096: min [256, 4096]: median 0.0395 ms, fastest 0.0314 ms, 200 rounds, schedule group(1,256) | gpu 20 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2730..2835 MHz, P0 
+pass 2 after min 256 4096: min [256, 4096]: median 0.0395 ms, fastest 0.0322 ms, 200 rounds, schedule group(1,256) | gpu 23 %, 2797 MHz, P0, apps [] | clocks over the last 2 s: 2797..2797 MHz, P0 
+pass 2 before max 256 4096: max [256, 4096]: median 0.0394 ms, fastest 0.0300 ms, 200 rounds, schedule group(1,256) | gpu 9 %, 2820 MHz, P0, apps [] | clocks over the last 2 s: 2730..2820 MHz, P0 
+pass 2 after max 256 4096: max [256, 4096]: median 0.0396 ms, fastest 0.0337 ms, 200 rounds, schedule group(1,256) | gpu 13 %, 2835 MHz, P0, apps [] | clocks over the last 2 s: 2835..2835 MHz, P0 
+pass 2 before min 1024 1024: min [1024, 1024]: median 0.0391 ms, fastest 0.0343 ms, 200 rounds, schedule group(1,64) | gpu 18 %, 2835 MHz, P0, apps [] | clocks over the last 2 s: 2760..2835 MHz, P0 
+pass 2 after min 1024 1024: min [1024, 1024]: median 0.0395 ms, fastest 0.0331 ms, 200 rounds, schedule group(1,64) | gpu 20 %, 2835 MHz, P0, apps [] | clocks over the last 2 s: 2775..2835 MHz, P0 
+pass 2 before max 1024 1024: max [1024, 1024]: median 0.0393 ms, fastest 0.0363 ms, 200 rounds, schedule group(1,64) | gpu 24 %, 2835 MHz, P0, apps [] | clocks over the last 2 s: 2835..2835 MHz, P0 
+pass 2 after max 1024 1024: max [1024, 1024]: median 0.0392 ms, fastest 0.0354 ms, 200 rounds, schedule group(1,64) | gpu 0 %, 2715 MHz, P0, apps [] | clocks over the last 2 s: 2715..2835 MHz, P0 
+pass 2 before min 1 1048576: min [1, 1048576]: median 0.1478 ms, fastest 0.1411 ms, 200 rounds, schedule group(1,256) | gpu 23 %, 2782 MHz, P0, apps [] | clocks over the last 2 s: 2782..2842 MHz, P0 
+pass 2 after min 1 1048576: min [1, 1048576]: median 0.1496 ms, fastest 0.1454 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2842..2842 MHz, P0 
+pass 2 before max 1 1048576: max [1, 1048576]: median 0.1470 ms, fastest 0.1399 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2842..2842 MHz, P0 
+pass 2 after max 1 1048576: max [1, 1048576]: median 0.1599 ms, fastest 0.1442 ms, 200 rounds, schedule group(1,256) | gpu 0 %, 2842 MHz, P0, apps [] | clocks over the last 2 s: 2842..2842 MHz, P0 
+ 12:03:47 up  3:43,  1 user,  load average: 0.79, 1.29, 2.01
