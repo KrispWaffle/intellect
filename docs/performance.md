@@ -313,7 +313,7 @@ auto code = generate_c(generated.plan, generated.kernel_name);
 - `Local` axes or a shared chunk off CUDA; a shared chunk without `Local`
   axes, or on anything but a matmul or an unfused reduction over trailing
   axes that reads a stored operand; and on such a reduction more than one
-  padded axis, or lanes outside it;
+  padded axis;
 - a tail on CUDA or WebGPU, where every thread or invocation runs the same
   iteration.
 
@@ -486,6 +486,17 @@ A tile's coordinates are digits of the padded rows and columns, so a block
 at the edge of the output copies whole tiles too: a copy of an element past
 the operand's rows or columns loads row or column 0 through an `INDEX`, and
 only lanes that store nothing read it.
+
+Lanes may lie along any loop axis of a tile, such as `unroll(0,2)` on the
+batch of `split(0,289)+split(1,17)+pad(2,16)+pad(1,16)+local(1,16)+local(3,16)+share(5,16)`,
+the 16x16 tile of a `[4,17,17]` matmul: each lane's operand tiles are then
+another matrix's. The lanes of one tile must read each operand evenly spaced,
+and those of a padded operand must step either its padded rows or columns or
+the rest of its index, not both. The renderer rejects a plan that breaks
+either rule, such as `unroll(0,2)` on the batch of the 2-lane tile of a
+`[4,32,2]` by `[4,2,16]` matmul, whose lanes along the batch fall between its
+lanes along the padded columns of the right operand. The lanes of a padded
+reduction tile may likewise lie outside its padded axis.
 
 The stage needs 1 to 8 lanes, a nonempty output of at least 2 rows and 2
 columns, and K of at least 1, and each block's tiles must fit 48 KiB of shared
@@ -2625,7 +2636,9 @@ terms side by side: adjacent reduction axes followed only by dimensions of 1.
 `reduction_tile` throws for any other stage, and `validate_plan` rejects a
 shared chunk on a reduction over leading or middle axes, with a fused
 epilogue or with a fused producer, as well as a reduction tile with two
-padded axes or with lanes outside its padded axis. For the scalar path in
+padded axes. Its lanes may lie along or outside its padded axis, and as on a
+[matmul tile](#blocks-and-shared-tiles) the renderer rejects lanes that step
+both. For the scalar path in
 32-thread blocks, set the stage's `transforms` to
 `{{TransformKind::Local, 0, 32}}` instead, on any reduction whose output
 count 32 divides.

@@ -216,8 +216,7 @@ private:
   struct SharedOperand {
     IOpPtr source;
     long long step;
-    std::vector<Index> at, digit;
-    Index rest;
+    std::vector<Index> at, digit, rest;
     long long unit;
     int real, padded;
   };

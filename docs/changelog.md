@@ -497,6 +497,14 @@ collapsed. -->
 
     ### Fixed
 
+    - A CUDA shared matmul tile with padded rows or columns and lanes along
+      another loop axis computed wrong values: under `unroll(0,2)` on the
+      batch of a 16x16 tile of `[4,17,17]`, which `schedule_moves` proposes,
+      both lanes read the second batch's matrix and the second lane clamped
+      to its first row. Each lane now reads its own matrix. Lanes that step a
+      padded operand both along its padded axis and outside it are rejected
+      when the plan is rendered, and a padded reduction tile now takes lanes
+      outside its padded axis too (#211).
     - On an RTX 50 series GPU, a Nerve run whose kernel raised a warp error,
       such as a trap or a misaligned access, reported success with a wrong
       result, and the error reached the next run about 17 ms later. The
