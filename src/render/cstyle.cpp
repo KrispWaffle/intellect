@@ -160,6 +160,7 @@ std::string CodegenC::int_literal(int val) {
 std::string CodegenC::generate(const Linearizer &lin,
                                const std::string &kernel_name) {
   KernelInfo info = validate_stages(lin, kernel_name);
+  require_ir_stages(lin, "C");
   return render(lin, info, kernel_name).source;
 }
 

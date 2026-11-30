@@ -476,7 +476,9 @@ is the complete program. Run it with `intellect examples/basics/cuda_op.cpp`.
 - **Backends.** Only CUDA and Nerve run it. `generate()` for C, LLVM, assembly
   or WGSL, and a program on the CPU or WebGPU, throws
   `std::invalid_argument("cuda_op <entry> needs the CUDA backend; <backend>
-  cannot run hand-written CUDA source")`.
+  cannot run hand-written CUDA source")`. The C, LLVM and x86 renderers given a
+  program linearized for CUDA refuse its stage too, with
+  `std::invalid_argument("<renderer>: stage <k> runs hand-written CUDA source")`.
 - **What intellect assumes.** It cannot see what the function reads or writes,
   so it trusts the description and keeps every optimization that depends on it
   safe:
