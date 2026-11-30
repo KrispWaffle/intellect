@@ -187,7 +187,7 @@ the configured Python (`-DINTELLECT_TORCH_PYTHON`) cannot import PyTorch or
 safetensors or has an older torch than they need (below).
 `-DINTELLECT_REQUIRE_TORCH=ON` turns those skips into failures for all of them
 but `nn.pytorch_optimizers.cuda`, which runs in the same interpreter as
-`nn.pytorch_optimizers`. `webgpu.hardware` and
+`nn.pytorch_optimizers`. `webgpu.hardware`, `webgpu.threads` and
 `webgpu.smollm_cache` skip without Dawn or a WebGPU adapter,
 `webgpu.dawn_release` skips when `INTELLECT_DAWN` names no Dawn library,
 `execution.storage_webgpu` and `example.inkling.webgpu` skip without Dawn or a
@@ -943,7 +943,13 @@ properties.
   which the `sanitize` preset fails on if the download copies into the empty
   output's null span, and calls again after
   `webgpu_detail::test::fail_next_readback()` made Dawn refuse its readback
-  buffer; the second call must succeed. `webgpu.smollm_cache` runs SmolLM2's
+  buffer; the second call must succeed. `webgpu.threads` starts eight threads
+  that make the process's first adapter requests at once, four through
+  `webgpu_adapters()` and four by compiling and running a kernel; each must
+  finish, and the four adapter counts must agree. It then forces the device lost with
+  `wgpuDeviceForceLoss` while holding the device's mutex. Dawn must report the
+  loss before that call returns, and the next run must fail naming it.
+  `webgpu.smollm_cache` runs SmolLM2's
   cached decoding and its whole-context step on a small random model and
   compares them. It also places the two middle layers on the GPU, decodes
   with a step compiled for the CPU, and compares the logits and the caches
@@ -1979,7 +1985,7 @@ Windows C compiler can run. It uploads separate JUnit reports and logs as
 `cuda-results-windows`.
 
 The runner prerequisites do not include Dawn, so `webgpu.hardware`,
-`webgpu.smollm_cache`, `webgpu.dawn_release` and `webgpu.browser` skip there
+`webgpu.threads`, `webgpu.smollm_cache`, `webgpu.dawn_release` and `webgpu.browser` skip there
 and on Ubuntu; no CI job runs them. Setting `INTELLECT_DAWN` in the runner
 environment, and configuring `INTELLECT_CHROMIUM` for the browser test, would
 let them run. Run them locally on a machine with Dawn and a GPU, as
