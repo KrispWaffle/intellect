@@ -497,6 +497,12 @@ collapsed. -->
 
     ### Fixed
 
+    - The schedule cache returned a search's selection to a search with another
+      `beam` or `compile_timeout`, and under the compile search it kept a
+      multi-stage kernel whose check compile timed out as `rejected`, so that
+      kernel stayed unsearched after the machine was quiet again. The cache key
+      now covers `beam` and the search's, native and CUDA compile timeouts, and a
+      check whose kernel did not compile stores nothing.
     - Several threads asking for WebGPU adapters at once, through
       `webgpu_adapters()`, `webgpu_availability()` or a first compile, could
       crash the process in Dawn's Vulkan adapter discovery. Adapter requests
