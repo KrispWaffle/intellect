@@ -1,5 +1,6 @@
 #include "intellect.hpp"
 #include "backends/cuda/runtime_test.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "runtime/placement.hpp"
 #include "runtime/program.hpp"
 #include "support/check.hpp"
@@ -621,6 +622,29 @@ void rejected_call_writes_no_state(Device gpu) {
   check(values(cache) == written, "the rejected call left the GPU's state as it was");
 }
 
+void rejected_kernels_call_runs_no_part(Device gpu) {
+  static int part_runs = 0;
+  const auto previous_compile = source_capture::on_compile;
+  const auto previous_profile = source_capture::on_profile;
+  source_capture::on_compile = [](const GeneratedKernel &) -> std::uint64_t { return 1; };
+  source_capture::on_profile = [](source_capture::Kind kind, std::uint64_t, std::uint64_t, double, bool) noexcept {
+    part_runs += kind == source_capture::Kind::Function;
+  };
+  auto w = place(ramp({4}, 0.5f, 0.25f), cpu);
+  auto f = jit([&](const TensorList &in) -> TensorList { return {w * w, in[0] * tensor(2.0f)}; }, gpu);
+  const auto x = ramp({4}, 1, 1);
+  const auto computed = call_poisoned(f, {x}, {{4}, {4}});
+  close(computed[0], {0.25f, 0.5625f, 1.0f, 1.5625f}, "the CPU part's square");
+  close(computed[1], {2, 4, 6, 8}, "the GPU's double");
+  check(f.kernels({{4}}) != nullptr, "a non-resident WebGPU function runs kernels, not a program");
+  const int runs = part_runs;
+  check(runs > 0, "the call ran the CPU's part");
+  rejects<std::invalid_argument>([&] { f.call_into({x}, {zeros({4}), x}); }, "an output that is the input the GPU reads");
+  check(part_runs == runs, "the rejected call ran no part, ran " + std::to_string(part_runs - runs));
+  source_capture::on_compile = previous_compile;
+  source_capture::on_profile = previous_profile;
+}
+
 using ScaledSums = std::function<std::vector<float>(float)>;
 struct Runner {
   std::string name;
@@ -818,6 +842,7 @@ int main(int argc, char **argv) {
     state_views(gpu, far);
     state_scatters(gpu);
     rejected_call_writes_no_state(gpu);
+    if (gpu.kind() == Device::Kind::WebGPU) rejected_kernels_call_runs_no_part(gpu);
     if (gpu.kind() == Device::Kind::CUDA) failed_state_download(gpu);
     assembly_function_is_refused(gpu);
     loaded_weights_leave_the_host(gpu);

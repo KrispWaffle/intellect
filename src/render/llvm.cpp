@@ -56,6 +56,7 @@ void CodegenLLVM::emit_label(const std::string &label) {
 
 std::string CodegenLLVM::generate(const Linearizer &lin, const std::string &kernel_name) {
   KernelInfo info = validate_kernel(lin, kernel_name);
+  require_ir_stages(lin, "LLVM");
   return render(lin, info, kernel_name);
 }
 

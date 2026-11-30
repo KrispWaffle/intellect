@@ -863,7 +863,8 @@ properties.
   once in its own namespace, the call's buffers in the operation's input order
   with repeats, a grid, block or shared size that changes the text); requires
   C, LLVM, assembly and WGSL kernels and C, LLVM and WGSL programs to refuse the
-  operation, and constant and f16 inputs, also behind const folding, a reshape
+  operation, the C, LLVM and x86 renderers to refuse its stage in a program
+  linearized for CUDA, and constant and f16 inputs, also behind const folding, a reshape
   or `detach`, to be refused; rejects launches that disagree with the
   operation; requires the scratch plan to keep
   each operation's output apart from what it reads; rejects forged
