@@ -139,8 +139,8 @@ struct LoopNest {
 //    first axis may leave a tail if its amount is below the axis; a nest
 //    with a tail takes no further Split or Unroll of its first axis;
 //  - more than max_unrolled_lanes lanes;
-//  - a Group amount that is no power of two from 2 to max_group, and more
-//    than max_group_axes Groups;
+//  - a Group of a reduction of 1 step, a Group amount that is no power of
+//    two from 2 to max_group, and more than max_group_axes Groups;
 //  - a Local amount below 2 or that does not divide its axis, and more than
 //    max_local_threads threads;
 //  - a Share amount outside 2 to max_shared_steps, a second Share, and a
