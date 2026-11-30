@@ -889,6 +889,11 @@ properties.
   outputs, in a per-configuration PTX cache directory, and checks that NVRTC
   refuses an entry that does not take one float pointer per buffer.
   `cuda.compile` and `cuda.hardware` include the schedule cases.
+  `cuda.hardware` unrolls each loop axis of padded and unpadded shared tiles
+  by 2, 3, 4 and 8, the batch included, runs every plan the validator and the
+  renderer accept into a poisoned output, compares it with the host matmul bit
+  for bit, and requires each unroll that `schedule_moves` proposes to be one
+  of them.
   `cuda.hardware` also forces the [CUDA walk](performance.md#cuda-walks) on
   every numeric case's scatter and on narrow tables along their first and
   later axes whose ids repeat and name no row, and compares each with the host
@@ -1193,10 +1198,13 @@ splits a sum. A budget smaller than the default can fail
 those checks.
 
 One extra case multiplies `[9,65]` by `[65,8]` with inputs seeded by `--seed`
-to exercise an automatic output block of 8 lanes on C and LLVM. It keeps the small random
-walks unchanged and writes its trace, sources and plans to
+to exercise an automatic output block of 8 lanes on C and LLVM. The seed also
+draws a batch of 1, 2, 4 or 8 for the left operand and, for half of the
+batched cases, the right one, so that a [GPU fuzzer](#gpu-graph-fuzzing)'s
+moves can unroll the batch of a padded tile (#211; seed 69 found it). It keeps
+the small random walks unchanged and writes its trace, sources and plans to
 `blocked-matmul-seed-<seed>/` under the same work root. The largest input has
-585 elements. The printed `--seed S --cases 1` command also reruns this case.
+4,680 elements. The printed `--seed S --cases 1` command also reruns this case.
 
 Each graph runs through C, native assembly and LLVM, with optimization on
 and off and both Baseline and Default scheduling. Every result must match

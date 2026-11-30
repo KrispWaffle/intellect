@@ -772,9 +772,9 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
     coords.clear();
     auto base = [&](SharedOperand &operand, const std::vector<int> &dims,
                     const std::vector<std::int64_t> &strides, size_t dim) {
-      operand.rest = batch_offset(dims, strides);
+      operand.rest.push_back(batch_offset(dims, strides));
       operand.digit.push_back(operand.padded != 1 ? coordinate_index(dim) : Index{});
-      operand.at.push_back(add(operand.rest, times(operand.digit.back(), operand.unit)));
+      operand.at.push_back(add(operand.rest.back(), times(operand.digit.back(), operand.unit)));
       if (pads.empty())
         lower(operand.at.back());
     };
@@ -904,19 +904,28 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
     stage_shared += static_cast<size_t>(size);
     if (operand.padded == operand.real)
       return tile;
-    Tile::Crop crop{{{}, operand.rest.offset}, {}, {}, operand.unit, operand.real};
-    for (const Term &term : operand.rest.terms)
+    const size_t first = static_cast<size_t>(std::find(tile.lane.begin(), tile.lane.end(), 0) -
+                                             tile.lane.begin());
+    auto same = [&](const std::vector<Index> &parts) {
+      return std::all_of(parts.begin(), parts.end(), [&](const Index &part) {
+        return part.offset == parts[first].offset;
+      });
+    };
+    const bool along_digit = same(operand.rest);
+    if (!along_digit && !same(operand.digit))
+      throw std::invalid_argument(
+          "shared lanes must step a padded operand along its padded axis or outside it, not both");
+    const Index &rest = operand.rest[first], &coordinate = operand.digit[first];
+    Tile::Crop crop{{{}, rest.offset}, {{}, coordinate.offset}, {}, operand.unit, operand.real};
+    for (const Term &term : rest.terms)
       if (!block_vars.count(term.var))
         crop.rest.terms.push_back(term);
-    crop.digit.offset = operand.digit[0].offset;
-    for (const Index &digit : operand.digit)
-      crop.digit.offset = std::min(crop.digit.offset, digit.offset);
-    for (const Term &term : operand.digit[0].terms)
+    for (const Term &term : coordinate.terms)
       if (!block_vars.count(term.var))
         crop.digit.terms.push_back(term);
     for (const Coordinate &c : tile.layout) {
-      long long weight = c.var == lane_var ? spacing / operand.unit : 0;
-      for (const Term &term : operand.digit[0].terms)
+      long long weight = c.var == lane_var && along_digit ? spacing / operand.unit : 0;
+      for (const Term &term : coordinate.terms)
         if (term.var == c.var && term.stride == c.stride && term.extent == c.extent)
           weight = term.coef;
       crop.weight.push_back(weight);
@@ -1051,7 +1060,7 @@ std::vector<IOpPtr> Linearizer::emit_shared_reduce(const IOpPtr &node,
                        times(div(position, above), static_cast<long long>(pad.stride) * pad.real)),
                    count);
     }
-    operand.rest = rest;
+    operand.rest.push_back(rest);
     operand.at.push_back(add(rest, times(digit, operand.unit)));
     operand.digit.push_back(std::move(digit));
   }
@@ -1068,7 +1077,7 @@ std::vector<IOpPtr> Linearizer::emit_shared_reduce(const IOpPtr &node,
       const IOpPtr padded = lower(operand.digit[l]), zero = iconst(0);
       auto select = emit(Op::INDEX, Dtype::INT, operand.real);
       select->src = {padded, zero};
-      first = add(operand.rest, times(opaque(select, operand.real), operand.unit));
+      first = add(operand.rest[l], times(opaque(select, operand.real), operand.unit));
     }
     accs.push_back(define_acc(read(operand.source, lower(first))));
   }
