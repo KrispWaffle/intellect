@@ -54,6 +54,13 @@ inline void require_float_globals(const KernelInfo &info, const std::string &ren
                              storage_name(info.storage[i]) + ", which its loads cannot read");
 }
 
+// A CudaOp stage has no IR, so a CPU renderer would emit a stage that writes nothing.
+inline void require_ir_stages(const Linearizer &lin, const std::string &renderer) {
+  for (size_t k = 0; k < lin.stage_specs.size(); k++)
+    if (lin.stage_specs[k].hand_written)
+      throw std::invalid_argument(renderer + ": stage " + std::to_string(k) + " runs hand-written CUDA source");
+}
+
 inline const char *c_load_type(StorageType storage) {
   const int bits = storage_bits(storage);
   return bits == 32 ? "float" : bits == 16 ? "unsigned short" : "unsigned char";
