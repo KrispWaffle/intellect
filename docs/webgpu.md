@@ -724,7 +724,12 @@ an RTX 3060 Ti with Vulkan:
   and exponents C fixes at 1, which WGSL's `pow` leaves undefined.
 - The shader compiler may fuse a multiply and an add into one rounding. A sum
   of large products that cancels, or a result that divides by one, can then
-  differ by more than the tolerance.
+  differ by more than the tolerance. On the RTX 3060 Ti with Vulkan (driver
+  575) a convolution's `acc + x * w` loop fuses: an output of the numeric
+  corpus's `conv2d_padded_bias` matches a sequential `fma` chain bit for bit,
+  where the host reference rounds each product first, and the two differ by
+  1.24 times the tolerance. `webgpu.hardware` holds that case to the bound any
+  two orders of its sums share instead.
 - On the RTX 3060 Ti with Vulkan the shader compiler folds `(x + y) - x` in
   one stage to `y`. float32 rounds `x + y` first, so the two differ by up to
   half an ulp of `x + y`, far beyond the tolerance of `y` when `|x|` is much

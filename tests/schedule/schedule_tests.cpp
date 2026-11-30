@@ -2777,10 +2777,10 @@ static void wgsl_attention_plans() {
     auto p = matmul(y, u({32, 32}));
     for (size_t i = 0; i + 1 < wgsl_max_stage_reads; ++i) p = p + u({32});
     auto unbiased = [&] { return split_heads(matmul(y, u({32, 32})), 2); };
+    const auto keys = unbiased(), values = unbiased(), side = u({32, 32});
     const auto capped =
-        plan(matmul(nn::softmax(matmul(split_heads(p, 2), permute(unbiased(), {0, 1, 3, 2})) * tensor(0.25f)),
-                    unbiased()) +
-                 reshape(split_heads(matmul(p, u({32, 32})), 2), {1, 2, 128, 16}),
+        plan(matmul(nn::softmax(matmul(split_heads(p, 2), permute(keys, {0, 1, 3, 2})) * tensor(0.25f)), values) +
+                 reshape(split_heads(matmul(p, side), 2), {1, 2, 128, 16}),
              genType::WGSL);
     validate_plan(capped, genType::WGSL);
     check(fused(capped) == 0, "an attention over a projection the read cap split keeps its scores");
@@ -3692,7 +3692,8 @@ static void tree_tampering() {
     return std::make_shared<Tensor>(h.shape, h.values);
   };
   ComputationGraph graph;
-  auto root = graph.lower(sum(matmul(t({9, 33}), t({33, 13})), {1}) + sum((max)(t({4096, 40}), {1})));
+  auto a = t({9, 33}), b = t({33, 13}), rows = t({4096, 40});
+  auto root = graph.lower(sum(matmul(a, b), {1}) + sum((max)(rows, {1})));
   auto base = plan_stages(root, genType::CUDA, ScheduleMode::Baseline);
   size_t reduce = 0, wide = 0, matmul_stage = 0;
   for (size_t i = 0; i < base.stages.size(); ++i) {

@@ -257,6 +257,12 @@ gradient of 1 at a value equal to a bound, where intellect gives 0.
    for the whole run. When a loop skips cases or
    counts what it ran, compare the count with an exact inventory (case names
    or a literal total), not a lower bound, so losing cases fails.
+   Draw each random input from a `HostRandom` or `nn::default_generator()`
+   in its own statement or declarator. C++ leaves the order of a call's
+   arguments, and of the operands of `+` or `*`, to the compiler. For
+   `f(r(a), r(b))` GCC took the arguments right to left and clang left to
+   right, so a GCC build tested other numbers than a clang build. A braced
+   list such as `{r(a), r(b)}` draws left to right.
 3. Register it in the area's `CMakeLists.txt`:
 
 ```cmake
@@ -923,7 +929,14 @@ properties.
   `-o` and fails when it wrote nothing. `webgpu.dawn_release`: intellect
   refuses a Dawn library whose `dawn-release.json` names another release.
   `webgpu.hardware` runs kernels, functions and training steps on a GPU
-  through Dawn against host references. On Linux it also fails when a
+  through Dawn against host references. Its numeric corpus allows each output
+  `1e-6 + 1e-5 |want|`, or `1e-4` relative after a math function, except the
+  documented differences the test names with their rules. One of them holds
+  `conv2d_padded_bias`, whose products the shader compiler fuses into sums
+  that cancel, to `2 gamma_(n+1)` times each output's sum of magnitudes, with
+  `gamma_n = n u / (1 - n u)` over its n terms. Any two orders of a float32
+  sum, fused or not, stay within that bound, and the test fails when an
+  output lies just past it. On Linux it also fails when a
   kernel's first run over 1 GiB of inputs raises the process's peak memory by
   512 MB or more, as it did while Dawn held a staging copy of every input.
   A resident function downloads an empty output beside a reduction of it,

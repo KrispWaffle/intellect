@@ -856,10 +856,13 @@ static void automatic_output_blocks(bool reuse) {
     const auto h = host_random(rng, std::move(shape));
     return std::make_shared<Tensor>(h.shape, h.values);
   };
+  const auto x = input({2, 8, 128, 128}), w = input({16, 8, 3, 3}), bias = input({16});
+  const auto grouped_x = input({1, 16, 96, 96}), grouped_w = input({32, 8, 3, 3});
+  const auto left = input({4, 128, 256, 1}), right = input({4, 1, 256, 128});
   const std::pair<const char *, TensorPtr> cases[] = {
-    {"3x3 convolution", nn::conv2d(input({2, 8, 128, 128}), input({16, 8, 3, 3}), input({16}), 1, 1)},
-    {"strided grouped convolution", nn::conv2d(input({1, 16, 96, 96}), input({32, 8, 3, 3}), nullptr, 2, 1, 1, 2)},
-    {"batched products", sum(input({4, 128, 256, 1}) * input({4, 1, 256, 128}), {2})},
+    {"3x3 convolution", nn::conv2d(x, w, bias, 1, 1)},
+    {"strided grouped convolution", nn::conv2d(grouped_x, grouped_w, nullptr, 2, 1, 1, 2)},
+    {"batched products", sum(left * right, {2})},
   };
   for (const auto &[name, out] : cases) {
     GenerateOptions selected{genType::CUDA}, reference{genType::CUDA};
@@ -874,9 +877,10 @@ static void automatic_output_blocks(bool reuse) {
     for (int call = 0; call < 2; ++call)
       equal_bits(kernel.run(), expected, std::string(name) + " output block call " + std::to_string(call));
   }
+  const auto no_rows = input({4, 128, 0, 1}), no_columns = input({4, 1, 0, 128});
   const std::pair<const char *, TensorPtr> empty[] = {
-    {"sum over no terms", sum(input({4, 128, 0, 1}) * input({4, 1, 0, 128}), {2})},
-    {"mean over no terms", mean(input({4, 128, 0, 1}) * input({4, 1, 0, 128}), {2})},
+    {"sum over no terms", sum(no_rows * no_columns, {2})},
+    {"mean over no terms", mean(no_rows * no_columns, {2})},
   };
   for (const auto &[name, out] : empty) {
     auto kernel = CudaJitKernel::compile(generate(out, {genType::CUDA}), shared_options(reuse));
