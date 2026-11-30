@@ -4,6 +4,9 @@
 #include "backends/cuda/render.hpp"
 #include "compiler/program_plan.hpp"
 #include "compiler/schedule_internal.hpp"
+#include "render/asm.hpp"
+#include "render/cstyle.hpp"
+#include "render/llvm.hpp"
 #include "support/check.hpp"
 #include "support/cuda_division_cases.hpp"
 #include "support/cuda_ops.hpp"
@@ -569,6 +572,12 @@ static void cuda_op_protections() {
   check(h == 1 && lin.stage_specs[h].loops.empty() &&
         lin.stage_specs[h].instruction_begin == lin.stage_specs[h - 1].instruction_end,
         "a hand-written stage has no IR and sits where it runs");
+  for (const auto &[name, render] : std::vector<std::pair<std::string, std::function<void()>>>{
+           {"C", [&] { CodegenC().generate(lin, "k"); }},
+           {"LLVM", [&] { CodegenLLVM().generate(lin, "k"); }},
+           {"x86", [&] { CodegenX86().generate(lin, "k"); }}})
+    rejects_exactly<std::invalid_argument>(render, name + " renders a hand-written stage",
+                                           name + ": stage 1 runs hand-written CUDA source");
   using Forgery = std::function<void(StageDescriptor &, const Linearizer &)>;
   for (const auto &[name, forge] : std::vector<std::pair<std::string, Forgery>>{
            {"iterations", [](auto &s, auto &) { s.iterations = 1; }},
