@@ -497,6 +497,18 @@ collapsed. -->
 
     ### Fixed
 
+    - Several threads asking for WebGPU adapters at once, through
+      `webgpu_adapters()`, `webgpu_availability()` or a first compile, could
+      crash the process in Dawn's Vulkan adapter discovery. Adapter requests
+      now take turns. ([#358](https://github.com/KrispWaffle/intellect/pull/358))
+    - A CUDA shared matmul tile with padded rows or columns and lanes along
+      another loop axis computed wrong values: under `unroll(0,2)` on the
+      batch of a 16x16 tile of `[4,17,17]`, which `schedule_moves` proposes,
+      both lanes read the second batch's matrix and the second lane clamped
+      to its first row. Each lane now reads its own matrix. Lanes that step a
+      padded operand both along its padded axis and outside it are rejected
+      when the plan is rendered, and a padded reduction tile now takes lanes
+      outside its padded axis too. ([#361](https://github.com/KrispWaffle/intellect/pull/361))
     - A WebGPU min or max of 64 or more terms over trailing axes, which
       `Default` runs as a workgroup tree, could return `-0` where `Baseline` returns `+0`, or
       another NaN than the first: every invocation started from the first
@@ -606,6 +618,11 @@ collapsed. -->
 
     ### Testing and CI
 
+    - Tests draw their random inputs in the order they are written, so a GCC
+      build and a clang build test the same numbers; before, nine numeric corpus
+      cases and twelve strict schedule cases drew different inputs in each. `webgpu.hardware` holds
+      `conv2d_padded_bias`, whose sums the shader compiler fuses, to the
+      rounding bound of its sums, so a clang build passes. ([#357](https://github.com/KrispWaffle/intellect/pull/357))
     - Exported pages run in headless Chromium on machines with a GPU. ([#211](https://github.com/KrispWaffle/intellect/pull/211))
     - `codegen.fuzz` draws convolutions, math functions and softmax, and its graph
       fuzzer compares bits. ([#199](https://github.com/KrispWaffle/intellect/pull/199), [#212](https://github.com/KrispWaffle/intellect/pull/212))

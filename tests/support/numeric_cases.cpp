@@ -2115,16 +2115,22 @@ static void window_cases(std::vector<NumericCase> &cases) {
           return host_conv2d(h[0], h[1], bias ? &h[2] : nullptr, c.h, c.w, c.groups);
         });
   };
-  conv_case("padded_bias", {{3, 1, 1}, {3, 1, 1}}, r({2, 3, 4, 5}), r({4, 3, 3, 3}), true);
-  conv_case("stride_dilation", {{2, 2, 1, 2}, {2, 3, 2, 1}}, r({1, 2, 7, 8}), r({3, 2, 2, 2}), false);
-  conv_case("groups", {{1}, {2, 1, 1}, 2}, r({2, 4, 3, 5}), r({6, 2, 1, 2}), true);
-  conv_case("depthwise", {{2, 2, 1}, {1, 2}, 3}, r({1, 3, 5, 4}), r({3, 1, 2, 1}), true);
-  conv_case("1x1", {{1}, {1}}, r({2, 3, 2, 3}), r({5, 3, 1, 1}), false);
-  conv_case("kernel_past_input", {{3, 1, 1}, {1}}, r({1, 2, 2, 3}), r({2, 2, 3, 1}), true);
-  conv_case("empty_batch", {{1}, {2}}, r({0, 2, 3, 3}), r({2, 2, 1, 2}), true);
-  conv_case("lanes_8", {{3, 1, 1}, {3, 1, 1}}, r({2, 3, 5, 7}), r({8, 3, 3, 3}), true);
-  conv_case("lanes_4_groups", {{3, 1, 1}, {3, 1, 1}, 2}, r({1, 4, 6, 5}), r({8, 2, 3, 3}), false);
-  conv_case("lanes_6_columns", {{3, 1, 1}, {3, 1, 1}}, r({1, 2, 4, 8}), r({6, 2, 3, 3}), true);
+  // Draws x before w, which two arguments of one call would not promise.
+  auto random_conv = [&](std::string name, Conv c, std::vector<int> x_shape, std::vector<int> w_shape, bool bias) {
+    HostTensor x = r(std::move(x_shape));
+    HostTensor w = r(std::move(w_shape));
+    conv_case(std::move(name), c, std::move(x), std::move(w), bias);
+  };
+  random_conv("padded_bias", {{3, 1, 1}, {3, 1, 1}}, {2, 3, 4, 5}, {4, 3, 3, 3}, true);
+  random_conv("stride_dilation", {{2, 2, 1, 2}, {2, 3, 2, 1}}, {1, 2, 7, 8}, {3, 2, 2, 2}, false);
+  random_conv("groups", {{1}, {2, 1, 1}, 2}, {2, 4, 3, 5}, {6, 2, 1, 2}, true);
+  random_conv("depthwise", {{2, 2, 1}, {1, 2}, 3}, {1, 3, 5, 4}, {3, 1, 2, 1}, true);
+  random_conv("1x1", {{1}, {1}}, {2, 3, 2, 3}, {5, 3, 1, 1}, false);
+  random_conv("kernel_past_input", {{3, 1, 1}, {1}}, {1, 2, 2, 3}, {2, 2, 3, 1}, true);
+  random_conv("empty_batch", {{1}, {2}}, {0, 2, 3, 3}, {2, 2, 1, 2}, true);
+  random_conv("lanes_8", {{3, 1, 1}, {3, 1, 1}}, {2, 3, 5, 7}, {8, 3, 3, 3}, true);
+  random_conv("lanes_4_groups", {{3, 1, 1}, {3, 1, 1}, 2}, {1, 4, 6, 5}, {8, 2, 3, 3}, false);
+  random_conv("lanes_6_columns", {{3, 1, 1}, {3, 1, 1}}, {1, 2, 4, 8}, {6, 2, 3, 3}, true);
   conv_case("specials", {{1}, {2, 1, 1}},
             {{1, 1, 3, 3}, {1.5f, nan, 2.0f, -inf, 0.5f, -0.0f, 3.0f, inf, -2.0f}},
             {{2, 1, 1, 2}, {0.5f, -1.0f, inf, -0.0f}}, false);

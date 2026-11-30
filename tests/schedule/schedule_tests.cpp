@@ -1490,9 +1490,6 @@ static void strict_tampering() {
      transformed({{T::Split, 0, 4}, {T::Pad, 0, 4}, {T::Local, 0, 4}, {T::Local, 1, 4}, {T::Share, 2, 32}}),
      transformed({{T::Split, 0, 4}, {T::Pad, 1, 8}, {T::Pad, 0, 8}, {T::Local, 0, 8}, {T::Local, 1, 8},
                   {T::Share, 2, 32}})},
-    {"reduction tile with lanes outside its padded axis", Op::REDUCE,
-     transformed({{T::Pad, 0, 16}, {T::Local, 0, 4}, {T::Unroll, 0, 4}, {T::Share, 2, 32}}),
-     transformed({{T::Split, 0, 4}, {T::Pad, 0, 4}, {T::Local, 0, 4}, {T::Unroll, 1, 4}, {T::Share, 2, 32}})},
     {"reduction tile row threads", Op::REDUCE, rtile, {SK::Scalar, 32, reduction_tile_transforms}},
     {"reduction tile on the matmul", Op::MATMUL, tile, rtile},
     {"reduction tile on elementwise", Op::ADD, scalar, rtile},
@@ -2788,10 +2785,10 @@ static void wgsl_attention_plans() {
     auto p = matmul(y, u({32, 32}));
     for (size_t i = 0; i + 1 < wgsl_max_stage_reads; ++i) p = p + u({32});
     auto unbiased = [&] { return split_heads(matmul(y, u({32, 32})), 2); };
+    const auto keys = unbiased(), values = unbiased(), side = u({32, 32});
     const auto capped =
-        plan(matmul(nn::softmax(matmul(split_heads(p, 2), permute(unbiased(), {0, 1, 3, 2})) * tensor(0.25f)),
-                    unbiased()) +
-                 reshape(split_heads(matmul(p, u({32, 32})), 2), {1, 2, 128, 16}),
+        plan(matmul(nn::softmax(matmul(split_heads(p, 2), permute(keys, {0, 1, 3, 2})) * tensor(0.25f)), values) +
+                 reshape(split_heads(matmul(p, side), 2), {1, 2, 128, 16}),
              genType::WGSL);
     validate_plan(capped, genType::WGSL);
     check(fused(capped) == 0, "an attention over a projection the read cap split keeps its scores");
@@ -3140,6 +3137,22 @@ static void shared_tile_plans() {
   rejects([&] { generate_cuda(crossing, "tile"); }, "the CUDA renderer on blocks that cross row ends");
   crossing.stages[0].schedule = with({{T::Local, 0, 16}});
   generate_cuda(crossing, "tile");
+  auto interleaved = plan_of(matmul(t({4, 32, 2}), t({4, 2, 16})), genType::CUDA);
+  interleaved.stages.at(0).schedule = shared_tile(interleaved.stages[0], 2);
+  const auto tile = interleaved.stages[0].schedule;
+  interleaved.stages[0].schedule.transforms.push_back({T::Unroll, 0, 2});
+  validate_plan(interleaved, genType::CUDA);
+  check(rejects<std::invalid_argument>([&] { generate_cuda(interleaved, "tile"); },
+                                       "lanes along the batch and the padded columns") ==
+            "shared lanes must step a padded operand along its padded axis or outside it, not both",
+        "lanes along the batch and the padded columns are rejected for both");
+  interleaved.stages[0].schedule = tile;
+  const auto moves = schedule_moves(interleaved, 0, genType::CUDA);
+  check(std::none_of(moves.begin(), moves.end(),
+                     [&](const StageSchedule &s) {
+                       return !s.transforms.empty() && s.transforms.back() == Transform{T::Unroll, 0, 2};
+                     }),
+        "no move unrolls the batch of the interleaved tile");
   for (bool left : {false, true}) {
     const auto out = left ? matmul(transpose(t({40, 64})), t({40, 128})) : matmul(t({64, 40}), transpose(t({128, 40})));
     auto viewed = plan_stages(graph.lower(out), genType::CUDA, ScheduleMode::Default);
@@ -3703,7 +3716,8 @@ static void tree_tampering() {
     return std::make_shared<Tensor>(h.shape, h.values);
   };
   ComputationGraph graph;
-  auto root = graph.lower(sum(matmul(t({9, 33}), t({33, 13})), {1}) + sum((max)(t({4096, 40}), {1})));
+  auto a = t({9, 33}), b = t({33, 13}), rows = t({4096, 40});
+  auto root = graph.lower(sum(matmul(a, b), {1}) + sum((max)(rows, {1})));
   auto base = plan_stages(root, genType::CUDA, ScheduleMode::Baseline);
   size_t reduce = 0, wide = 0, matmul_stage = 0;
   for (size_t i = 0; i < base.stages.size(); ++i) {

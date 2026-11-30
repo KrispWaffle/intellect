@@ -1268,14 +1268,6 @@ void validate_schedule(const StagePlan &stage, genType backend) {
         throw std::invalid_argument(
             "a shared chunk needs block-local axes and a matmul, or an unfused reduction over "
             "trailing axes with at most one padded axis");
-      if (rows && !nest.pads.empty())
-        for (const Axis &axis : nest.axes) {
-          const PaddedDigit &pad = nest.pads[0];
-          if (axis.kind == AxisKind::Unroll &&
-              (axis.stride < pad.stride || static_cast<long long>(axis.stride) * axis.extent >
-                                               static_cast<long long>(pad.stride) * pad.extent))
-            throw std::invalid_argument("a padded reduction tile's lanes must lie along its padded axis");
-        }
     }
   }
   if (stage.schedule.kind == ScheduleKind::CpuScatter) {
