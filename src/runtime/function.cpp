@@ -620,12 +620,12 @@ struct CompiledFunction::Impl {
     std::vector<std::vector<program_detail::ProgramUpload>> part_reads;
     for (const auto &part : plan.parts)
       part_reads.push_back(read(part.program));
-    // Checked before a part runs: a part that updates a state in place has
-    // written it by the time a later check would reject the call.
     auto *program = std::get_if<Program>(&plan.execution);
     std::vector<program_detail::ProgramUpload> uploaded;
     if (program)
       uploaded = read(*program);
+    else
+      unread(reads(std::get<Kernels>(plan.execution), inputs), written);
     for (size_t p = 0; p < plan.parts.size(); ++p) {
       auto &[part, handoff] = plan.parts[p];
       std::vector<program_detail::ProgramDownload> handed;
@@ -646,7 +646,6 @@ struct CompiledFunction::Impl {
       return;
     }
     auto &kernels = std::get<Kernels>(plan.execution);
-    unread(reads(kernels, inputs), written);
     for (size_t k = 0; k < kernels.kernels.size(); k++) {
       Kernel &kernel = kernels.kernels[k];
       Unbind unbind{kernel};
