@@ -503,6 +503,7 @@ collapsed. -->
       kernel stayed unsearched after the machine was quiet again. The cache key
       now covers `beam` and the search's, native and CUDA compile timeouts, and a
       check whose kernel did not compile stores nothing.
+      ([#364](https://github.com/KrispWaffle/intellect/pull/364))
     - Several threads asking for WebGPU adapters at once, through
       `webgpu_adapters()`, `webgpu_availability()` or a first compile, could
       crash the process in Dawn's Vulkan adapter discovery. Adapter requests
