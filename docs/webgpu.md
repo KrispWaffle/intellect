@@ -134,6 +134,30 @@ as long as before
 ([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-webgpu-upload-memory.md)).
 Neither kernels nor programs keep a host copy of an input after uploading it.
 
+### Threads
+
+Dawn does not synchronize calls on one device, so every call intellect makes
+on a device, from compiling a kernel to reading its output back, holds that
+device's mutex. Kernels on one adapter can therefore be compiled, run and
+destroyed on several threads; their calls take turns. A destructor releases
+its buffers and pipelines without the mutex, because Dawn locks what an
+object's last release reaches. Do not run or rebind one kernel from two
+threads at once.
+
+Adapter requests and device creation hold one mutex for the process:
+`webgpu_adapters()`, `webgpu_availability()` and the first compile on an
+adapter. Dawn creates its Vulkan connection on an instance's first adapter
+request without a lock, so eight threads making the first requests at once
+crashed the process in 20 of 20 runs on an RTX 5070 before intellect
+serialized them
+([measurement](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-29-webgpu-threads.md)).
+
+When Dawn loses a device, a later run on it fails with `device lost:` and
+Dawn's reason. Dawn reports the loss inside the call that notices it, on that
+call's thread, which already holds the device's mutex. That is measured for a
+forced loss on Vulkan; on Metal, Dawn's source leaves a loss its completion
+handler sees to a later call that processes it.
+
 ## Generate WGSL
 
 `generate(expression, {Backend::WGSL})` returns one WGSL module with an entry
@@ -724,7 +748,12 @@ an RTX 3060 Ti with Vulkan:
   and exponents C fixes at 1, which WGSL's `pow` leaves undefined.
 - The shader compiler may fuse a multiply and an add into one rounding. A sum
   of large products that cancels, or a result that divides by one, can then
-  differ by more than the tolerance.
+  differ by more than the tolerance. On the RTX 3060 Ti with Vulkan (driver
+  575) a convolution's `acc + x * w` loop fuses: an output of the numeric
+  corpus's `conv2d_padded_bias` matches a sequential `fma` chain bit for bit,
+  where the host reference rounds each product first, and the two differ by
+  1.24 times the tolerance. `webgpu.hardware` holds that case to the bound any
+  two orders of its sums share instead.
 - On the RTX 3060 Ti with Vulkan the shader compiler folds `(x + y) - x` in
   one stage to `y`. float32 rounds `x + y` first, so the two differ by up to
   half an ulp of `x + y`, far beyond the tolerance of `y` when `|x|` is much

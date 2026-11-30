@@ -14,10 +14,9 @@
 
 // The one reduction of a stage that keeps a single accumulator: its step
 // loop, the accumulator, and the ADD, MINIMUM or MAXIMUM of the accumulator
-// and a term that updates it. loop and update are null for a min or max over
-// one term, which the accumulator's initial value already holds. On CUDA and
-// WGSL, a stage whose nest has Group axes deals this loop's steps among the
-// threads of a block, a partial each, and folds the partials after it.
+// and a term that updates it. On CUDA and WGSL, a stage whose nest has Group
+// axes deals this loop's steps among the threads of a block, a partial each,
+// and folds the partials after it.
 struct StageReduction {
   IOpPtr loop, acc, update;
 };
@@ -55,8 +54,8 @@ struct StageDescriptor {
   size_t instruction_end;
   std::vector<IOpPtr> external_dependencies;
   std::vector<size_t> read_buffers;
-  // Absent when the stage has no accumulator, several, or other loops inside
-  // its nest than the one that updates it.
+  // Absent when the stage has no accumulator, several, no step loop that
+  // updates it, or other loops inside its nest than that one.
   std::optional<StageReduction> reduction;
   // A stage whose nest has Local axes is the program of one thread of a GPU
   // block. The last `local` entries of loops are those axes: the digits of

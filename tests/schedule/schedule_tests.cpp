@@ -9,6 +9,7 @@
 #include "render/cstyle.hpp"
 #include "render/asm.hpp"
 #include "compiler/kernel_internal.hpp"
+#include "compiler/moves.hpp"
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -2774,10 +2775,10 @@ static void wgsl_attention_plans() {
     auto p = matmul(y, u({32, 32}));
     for (size_t i = 0; i + 1 < wgsl_max_stage_reads; ++i) p = p + u({32});
     auto unbiased = [&] { return split_heads(matmul(y, u({32, 32})), 2); };
+    const auto keys = unbiased(), values = unbiased(), side = u({32, 32});
     const auto capped =
-        plan(matmul(nn::softmax(matmul(split_heads(p, 2), permute(unbiased(), {0, 1, 3, 2})) * tensor(0.25f)),
-                    unbiased()) +
-                 reshape(split_heads(matmul(p, u({32, 32})), 2), {1, 2, 128, 16}),
+        plan(matmul(nn::softmax(matmul(split_heads(p, 2), permute(keys, {0, 1, 3, 2})) * tensor(0.25f)), values) +
+                 reshape(split_heads(matmul(p, side), 2), {1, 2, 128, 16}),
              genType::WGSL);
     validate_plan(capped, genType::WGSL);
     check(fused(capped) == 0, "an attention over a projection the read cap split keeps its scores");
@@ -3705,7 +3706,8 @@ static void tree_tampering() {
     return std::make_shared<Tensor>(h.shape, h.values);
   };
   ComputationGraph graph;
-  auto root = graph.lower(sum(matmul(t({9, 33}), t({33, 13})), {1}) + sum((max)(t({4096, 40}), {1})));
+  auto a = t({9, 33}), b = t({33, 13}), rows = t({4096, 40});
+  auto root = graph.lower(sum(matmul(a, b), {1}) + sum((max)(rows, {1})));
   auto base = plan_stages(root, genType::CUDA, ScheduleMode::Baseline);
   size_t reduce = 0, wide = 0, matmul_stage = 0;
   for (size_t i = 0; i < base.stages.size(); ++i) {
@@ -3776,6 +3778,54 @@ static void tree_tampering() {
   auto tree_on_c = cpu;
   tree_on_c.stages[0].schedule = tree_reduction_schedule(32);
   accepted_and_rejected(cpu, tree_on_c, genType::C, "tree on C");
+}
+
+static void one_term_groups() {
+  using RK = ReduceKind;
+  const char *kind_names[] = {"sum", "mean", "min", "max"};
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  auto group = [](int amount) {
+    return StageSchedule{ScheduleKind::Scalar, 0, {{TransformKind::Group, 1, amount}}};
+  };
+  struct Case { genType backend; std::vector<RK> kinds; std::vector<StageSchedule> schedules; };
+  const Case cases[] = {
+    {genType::CUDA, {RK::Min, RK::Max, RK::Sum, RK::Mean},
+     {tree_reduction_schedule(32), tree_reduction_schedule(64, 2), tree_reduction_schedule(1024, 32)}},
+    {genType::WGSL, {RK::Min, RK::Max, RK::Sum, RK::Mean}, {group(64), group(256)}},
+    {genType::C, {RK::Sum, RK::Mean}, {group(2), group(64)}},
+    {genType::LLVM, {RK::Sum, RK::Mean}, {group(2), group(64)}},
+  };
+  for (const auto &c : cases)
+    for (RK kind : c.kinds)
+      for (const auto &[shape, axes] : {std::pair{std::vector<int>{8, 1}, std::vector<int>{1}},
+                                        {std::vector<int>{8, 1, 1}, std::vector<int>{1, 2}},
+                                        {std::vector<int>{8, 2}, std::vector<int>{1}}}) {
+        const bool one = shape.back() == 1;
+        const std::string tag = std::string(backend_label(c.backend)) + " " + kind_names[int(kind)] + " over " +
+                                shape_to_str(shape);
+        ComputationGraph graph;
+        const auto base = plan_stages(graph.lower(reduce(t(shape), kind, axes, false)), c.backend,
+                                      ScheduleMode::Baseline);
+        for (const auto &s : c.schedules) {
+          auto forced = base;
+          forced.stages.at(0).schedule = s;
+          GenerateOptions options{c.backend};
+          if (!one) {
+            validate_plan(forced, c.backend);
+            kernel_detail::render_plan(forced, options);
+            continue;
+          }
+          const std::string message = rejects([&] { validate_plan(forced, c.backend); }, tag);
+          check(message.find("a reduction of 1 step") != std::string::npos, tag + " names the step count: " + message);
+          rejects([&] { kernel_detail::render_plan(forced, options); }, "renderer " + tag);
+        }
+        if (one && c.backend != genType::WGSL)
+          for (auto sums : {SumOrder::Strict, SumOrder::Reordered})
+            for (const auto &move : schedule_moves(base, 0, c.backend, sums))
+              check(!groups_steps(move), tag + " has no grouped move");
+      }
 }
 
 static void matmul_views() {
@@ -4139,6 +4189,7 @@ int main(int argc, char **argv) {
       row_fusion();
       wgsl_attention_plans();
       tree_tampering();
+      one_term_groups();
       shared_tile_plans();
       reduction_tile_plans();
       padded_plans();

@@ -34,6 +34,13 @@ std::shared_ptr<Tensor> random(HostRandom &rng, std::vector<int> shape) {
   return tensor(host.shape, host.values);
 }
 
+// Draws a before b, which two arguments of one call would not promise.
+std::shared_ptr<Tensor> random_matmul(HostRandom &rng, std::vector<int> a_shape, std::vector<int> b_shape) {
+  auto a = random(rng, std::move(a_shape));
+  auto b = random(rng, std::move(b_shape));
+  return matmul(a, b);
+}
+
 GeneratedKernel with_schedule(const GeneratedKernel &kernel, size_t stage, StageSchedule schedule) {
   KernelPlan plan = kernel.plan;
   plan.stages[stage].schedule = schedule;
@@ -65,7 +72,7 @@ std::vector<Graph> graphs() {
   std::vector<Graph> result;
   auto a = random(rng, {24, 40}), b = random(rng, {40, 16}), bias = random(rng, {16});
   result.push_back({"matmul bias relu", relu(matmul(a, b) + bias)});
-  result.push_back({"batched matmul", matmul(random(rng, {3, 8, 40}), random(rng, {3, 40, 16}))});
+  result.push_back({"batched matmul", random_matmul(rng, {3, 8, 40}, {3, 40, 16})});
   result.push_back({"transposed operand", matmul(a, transpose(random(rng, {16, 40}), 0, 1))});
   auto x = random(rng, {8, 48, 64});
   result.push_back({"sum of products last axis", sum(x * x, {2})});
@@ -81,7 +88,8 @@ std::vector<Graph> graphs() {
     ids[i] = static_cast<float>((i * 7) % 24);
   result.push_back({"embedding gradient", scatter_add(zeros({24, 16}), tensor({40}, ids),
                                                       random(rng, {40, 16}), 0)});
-  result.push_back({"convolution", nn::conv2d(random(rng, {2, 4, 10, 10}), random(rng, {8, 4, 3, 3}))});
+  auto image = random(rng, {2, 4, 10, 10}), filters = random(rng, {8, 4, 3, 3});
+  result.push_back({"convolution", nn::conv2d(image, filters)});
   result.push_back({"max of 100 rows", max(random(rng, {100, 70}), {1})});
   return result;
 }
@@ -145,7 +153,7 @@ void moves() {
              {unroll(0, 32), unroll(0, 16), unroll(0, 8), unroll(0, 4), unroll(0, 2)}, "a vector matmul");
   const auto elementwise = generate(a + b, options(Backend::C, ScheduleMode::Baseline));
   check(schedule_moves(elementwise.plan, 0, Backend::C).empty(), "an elementwise stage has no move");
-  const auto no_k = generate(matmul(random(rng, {8, 0}), random(rng, {0, 8})),
+  const auto no_k = generate(random_matmul(rng, {8, 0}, {0, 8}),
                              options(Backend::C, ScheduleMode::Baseline));
   check(schedule_moves(no_k.plan, 0, Backend::C).empty(), "a matmul without steps has no move");
 
@@ -194,7 +202,7 @@ void moves() {
   auto has = [](const List &list, const StageSchedule &s) {
     return std::find(list.begin(), list.end(), s) != list.end();
   };
-  const auto small = generate(matmul(random(rng, {15, 15}), random(rng, {15, 15})),
+  const auto small = generate(random_matmul(rng, {15, 15}, {15, 15}),
                               options(Backend::CUDA, ScheduleMode::Baseline));
   const auto flat = pad(0, 32) + local(0, 32);
   const auto flat_blocks = with_schedule(small, 0, flat);
@@ -214,7 +222,7 @@ void moves() {
   // And a block's tiles must fit 48 KiB: 64 threads of 8 lanes along a row
   // of 512 columns share chunks of 16 steps, 8,192 floats of the right
   // operand, but not of 32.
-  const auto long_rows = generate(matmul(random(rng, {4, 64}), random(rng, {64, 512})),
+  const auto long_rows = generate(random_matmul(rng, {4, 64}, {64, 512}),
                                   options(Backend::CUDA, ScheduleMode::Baseline));
   const auto row_block = local(0, 64) + unroll(0, 8);
   const auto in_row_blocks = with_schedule(long_rows, 0, row_block);
@@ -229,7 +237,7 @@ void moves() {
     check(why.find("past 48 KiB") != std::string::npos && !has(from_row_blocks, chunked.stages[0].schedule),
           "a chunk whose tiles exceed shared memory is no move");
   }
-  const auto one_row = generate(matmul(random(rng, {1, 9}), random(rng, {9, 32})),
+  const auto one_row = generate(random_matmul(rng, {1, 9}, {9, 32}),
                                 options(Backend::CUDA, ScheduleMode::Baseline));
   same_moves(schedule_moves(one_row.plan, 0, Backend::CUDA),
              {unroll(0, 8), unroll(0, 4), unroll(0, 16), unroll(0, 2), unroll(0, 32), local(0, 32),
@@ -470,7 +478,7 @@ void sum_orders() {
 
 GeneratedKernel two_matmuls() {
   HostRandom rng(11);
-  auto first = matmul(random(rng, {32, 64}), random(rng, {64, 48}));
+  auto first = random_matmul(rng, {32, 64}, {64, 48});
   return generate(matmul(first, random(rng, {48, 8})), options(Backend::C, ScheduleMode::Baseline));
 }
 
@@ -646,7 +654,8 @@ void search() {
             found.selected_ms == 0 && found.rounds == 0,
         "an expired budget measures nothing");
   HostRandom rng(3);
-  const auto plain = generate(random(rng, {8}) + random(rng, {8}), options(Backend::C, ScheduleMode::Baseline));
+  auto left = random(rng, {8}), right = random(rng, {8});
+  const auto plain = generate(left + right, options(Backend::C, ScheduleMode::Baseline));
   auto idle = Script{&plain.plan, [](const KernelPlan &) { return std::optional(1.0); }};
   found = beam_search(plain.plan, Backend::C, 2, idle.measure(), never);
   check(found.complete && idle.batches == 0 && found.rounds == 0, "a plan without moves is complete unmeasured");
@@ -778,7 +787,7 @@ void rejected_options() {
   check(!none.complete && !none.cache_hit && none.measured == 0 && none.kernel.source == kernel.source,
         "a zero budget returns the requested kernel");
   HostRandom rng(5);
-  const auto empty = generate(matmul(random(rng, {0, 8}), random(rng, {8, 8})),
+  const auto empty = generate(random_matmul(rng, {0, 8}, {8, 8}),
                               options(Backend::C, ScheduleMode::Baseline));
   check(search_schedule(empty, {}, search).complete, "an empty output has nothing to search");
 }
@@ -958,8 +967,8 @@ void reordering_bench(Backend backend, const CompileOptions &compile, const std:
     for (float &v : host.values) v = std::fabs(v) + 0.25f;
     return tensor(host.shape, host.values);
   };
-  const auto kernel = generate(sum(matmul(positive({64, 64}), positive({64, 64})), {1}),
-                               options(backend, ScheduleMode::Default));
+  auto a = positive({64, 64}), b = positive({64, 64});
+  const auto kernel = generate(sum(matmul(a, b), {1}), options(backend, ScheduleMode::Default));
   const size_t product = stage_of(kernel.plan, Op::MATMUL), total = stage_of(kernel.plan, Op::REDUCE);
   check(kernel.schedule == ScheduleMode::Default && kernel.plan.stages.size() == 2 &&
             reassociates(kernel.plan.stages[total]) && reordered_terms(kernel.plan, total) == 64 &&
@@ -1312,8 +1321,8 @@ void two_steps(Backend backend, int extent, const CompileOptions &compile, const
     return tensor(host.shape, host.values);
   };
   auto root = [](std::shared_ptr<Tensor> x) { return sqrt(sqrt(sqrt(std::move(x)))); };
-  const auto kernel = generate(sum(root(positive({extent, 1, 32})) * root(positive({1, extent, 32})), {2}),
-                               options(backend, ScheduleMode::Baseline));
+  auto rows = positive({extent, 1, 32}), columns = positive({1, extent, 32});
+  const auto kernel = generate(sum(root(rows) * root(columns), {2}), options(backend, ScheduleMode::Baseline));
   const size_t total = stage_of(kernel.plan, Op::REDUCE);
   check(kernel.plan.stages.size() == 3 && kernel.plan.stages[total].schedule == StageSchedule{},
         tag + ": a scalar stage sums the products of the two stored factors");
@@ -1382,8 +1391,8 @@ void frozen_sum(Backend backend, const CompileOptions &compile, const fs::path &
     for (float &v : host.values) v = std::fabs(v) + 0.25f;
     return tensor(host.shape, host.values);
   };
-  const auto strict = generate(sum(matmul(positive({16, 16}), positive({16, 64})), {1}),
-                               options(backend, ScheduleMode::Baseline));
+  auto a = positive({16, 16}), b = positive({16, 64});
+  const auto strict = generate(sum(matmul(a, b), {1}), options(backend, ScheduleMode::Baseline));
   const size_t total = stage_of(strict.plan, Op::REDUCE);
   const auto kernel = with_schedule(strict, total, group_sum(strict.plan.stages[total], 4));
   check(kernel.schedule == ScheduleMode::Baseline && kernel.plan.stages.size() == 2 &&
@@ -1512,7 +1521,7 @@ void hanging_compiles(const JitOptions &cc) {
   compile.native.compiler = compiler;
   compile.native.compile_cache_directory.clear();
   HostRandom rng(20261115);
-  const auto kernel = generate(matmul(random(rng, {16, 16}), random(rng, {16, 16})),
+  const auto kernel = generate(random_matmul(rng, {16, 16}, {16, 16}),
                                options(Backend::C, ScheduleMode::Baseline));
   ScheduleSearchOptions search;
   search.cache_directory.clear();
@@ -1554,7 +1563,7 @@ void overlapping_compiles(const JitOptions &cc) {
   compile.native.compiler = compiler;
   compile.native.compile_cache_directory.clear();
   HostRandom rng(20261122);
-  const auto kernel = generate(matmul(random(rng, {32, 32}), random(rng, {32, 32})),
+  const auto kernel = generate(random_matmul(rng, {32, 32}, {32, 32}),
                                options(Backend::C, ScheduleMode::Baseline));
   std::vector<KernelPlan> batch{kernel.plan};
   for (const auto &move : schedule_moves(kernel.plan, 0, Backend::C)) {
@@ -1586,7 +1595,7 @@ void trial_memory(const JitOptions &cc) {
   compile.native.compile_cache_directory.clear();
   compile.native.compile_memory_limit = std::uint64_t{800} << 20;
   HostRandom rng(20261122);
-  const auto kernel = generate(matmul(random(rng, {32, 32}), random(rng, {32, 32})),
+  const auto kernel = generate(random_matmul(rng, {32, 32}, {32, 32}),
                                options(Backend::C, ScheduleMode::Baseline));
   KernelPlan candidate = kernel.plan;
   candidate.stages[0].schedule = schedule_moves(kernel.plan, 0, Backend::C).at(0);
@@ -1649,7 +1658,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   ScheduleSearchOptions search;
   search.cache_directory.clear();
   source_capture::on_compile = count_capture;
-  const auto kernel = generate(matmul(random(rng, {64, 64}), random(rng, {64, 64})),
+  const auto kernel = generate(random_matmul(rng, {64, 64}, {64, 64}),
                                options(Backend::C, ScheduleMode::Baseline));
   const auto found = search_schedule(kernel, compile, search);
   const bool restored = source_capture::on_compile == count_capture;
@@ -1664,7 +1673,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   check(search_schedule(kernel, compile, search).cache_hit == (cpu_threads() == 1),
         "two threads are another device");
   check(search_schedule(kernel, compile, search).cache_hit, "which is cached too");
-  const auto other = generate(matmul(random(rng, {64, 64}), random(rng, {64, 32})),
+  const auto other = generate(random_matmul(rng, {64, 64}, {64, 32}),
                               options(Backend::C, ScheduleMode::Baseline));
   check(!search_schedule(other, compile, search).cache_hit, "another shape is another workload");
   set_cpu_threads(0);
@@ -1672,7 +1681,7 @@ void native(const JitOptions &cc, const JitOptions &clang) {
 
 void cuda_compile_timeout() {
   HostRandom rng(20261126);
-  const auto kernel = generate(matmul(random(rng, {64, 64}), random(rng, {64, 64})),
+  const auto kernel = generate(random_matmul(rng, {64, 64}, {64, 64}),
                                options(Backend::CUDA, ScheduleMode::Baseline));
   const size_t stage = stage_of(kernel.plan, Op::MATMUL);
   KernelPlan candidate = kernel.plan;
@@ -1777,7 +1786,7 @@ int cuda(bool required, const fs::path &work_root) {
   };
   move_bits(Backend::CUDA, "CUDA", run, 249, 322, {"matmul bias relu", "max last axis", "convolution"});
   HostRandom rng(20261112);
-  const auto kernel = generate(matmul(random(rng, {1024, 1024}), random(rng, {1024, 1024})),
+  const auto kernel = generate(random_matmul(rng, {1024, 1024}, {1024, 1024}),
                                options(Backend::CUDA, ScheduleMode::Baseline));
   bench_rejections(kernel, {}, "CUDA");
   std::vector<std::uint16_t> bits;

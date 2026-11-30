@@ -497,6 +497,10 @@ collapsed. -->
 
     ### Fixed
 
+    - Several threads asking for WebGPU adapters at once, through
+      `webgpu_adapters()`, `webgpu_availability()` or a first compile, could
+      crash the process in Dawn's Vulkan adapter discovery. Adapter requests
+      now take turns. ([#358](https://github.com/KrispWaffle/intellect/pull/358))
     - A CUDA shared matmul tile with padded rows or columns and lanes along
       another loop axis computed wrong values: under `unroll(0,2)` on the
       batch of a 16x16 tile of `[4,17,17]`, which `schedule_moves` proposes,
@@ -594,9 +598,19 @@ collapsed. -->
       connection open. On Linux and the BSDs viz's sockets are now close-on-exec from
       the moment they are created. On Windows, viz initializes COM before it opens a
       browser with `ShellExecuteW`, as Microsoft asks. ([#335](https://github.com/KrispWaffle/intellect/pull/335))
+    - `validate_plan` rejects a `Group` of a reduction of one term on every backend.
+      Before, a CUDA tree of a min or max over one term rendered with no tree:
+      every block of a split stored the output, and the counter and partials it
+      declared stayed unused. The value was right. WGSL threw only at render, and
+      the schedule search proposed such trees.
 
     ### Testing and CI
 
+    - Tests draw their random inputs in the order they are written, so a GCC
+      build and a clang build test the same numbers; before, nine numeric corpus
+      cases and twelve strict schedule cases drew different inputs in each. `webgpu.hardware` holds
+      `conv2d_padded_bias`, whose sums the shader compiler fuses, to the
+      rounding bound of its sums, so a clang build passes. ([#357](https://github.com/KrispWaffle/intellect/pull/357))
     - Exported pages run in headless Chromium on machines with a GPU. ([#211](https://github.com/KrispWaffle/intellect/pull/211))
     - `codegen.fuzz` draws convolutions, math functions and softmax, and its graph
       fuzzer compares bits. ([#199](https://github.com/KrispWaffle/intellect/pull/199), [#212](https://github.com/KrispWaffle/intellect/pull/212))

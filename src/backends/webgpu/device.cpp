@@ -148,6 +148,10 @@ std::string adapter_type(WGPUAdapterType type) {
   }
 }
 
+// Dawn does not synchronize an instance's adapter requests: two threads making
+// the first one both create its Vulkan connection, and the process crashes.
+std::mutex adapter_mutex;
+
 struct Adapter {
   Ref<WGPUAdapter> handle;
   WebGpuAdapter info;
@@ -267,9 +271,8 @@ std::string pop_scopes(DeviceState &state) {
 }
 
 std::shared_ptr<DeviceState> device(int ordinal) {
-  static std::mutex mutex;
   static auto *devices = new std::map<int, std::shared_ptr<DeviceState>>;
-  std::lock_guard lock(mutex);
+  std::lock_guard lock(adapter_mutex);
   if (auto it = devices->find(ordinal); it != devices->end()) return it->second;
   const Procs &p = procs();
   auto adapters = request_adapters();
@@ -320,6 +323,7 @@ std::shared_ptr<DeviceState> device(int ordinal) {
 WebGpuLibrary webgpu_library() { return webgpu_detail::loaded().library; }
 
 std::vector<WebGpuAdapter> webgpu_adapters() {
+  std::lock_guard lock(webgpu_detail::adapter_mutex);
   std::vector<WebGpuAdapter> result;
   for (auto &adapter : webgpu_detail::request_adapters())
     result.push_back(adapter.info);

@@ -346,7 +346,8 @@ std::shared_ptr<Tensor> random_narrow(std::vector<int> shape, StorageType type, 
     const auto f = minifloat(type);
     for (auto &h : codes) {
       const unsigned exponent = exponent_near_bias(f.bias(), random);
-      h = (random() & 1) << (bits - 1) | exponent << f.mantissa_bits | (random() & ((1u << f.mantissa_bits) - 1));
+      const unsigned negative = random() & 1, mantissa = random() & ((1u << f.mantissa_bits) - 1);
+      h = negative << (bits - 1) | exponent << f.mantissa_bits | mantissa;
     }
     const std::uint32_t sign = 1u << (bits - 1);
     specials = {0, sign, 1, sign | 3};

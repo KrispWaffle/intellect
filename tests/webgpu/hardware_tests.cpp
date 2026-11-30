@@ -25,6 +25,8 @@ enum class Difference {
   Cancelling,      // relative tolerance 1e-3: fused multiply-adds round differently
   AssumesFinite,   // every output whose reference is finite: WGSL may assume no inf or NaN,
                    // and may leave such an output unwritten
+  FusedSums,       // every output within sum_of_products_bounds of the reference: the shader
+                   // compiler may fuse each product into its sum, and the sums cancel
 };
 static const std::map<std::string, Difference> documented_differences{
     {"log_specials", Difference::FlushSubnormals},
@@ -46,15 +48,49 @@ static const std::map<std::string, Difference> documented_differences{
     {"conv2d_lanes_4_groups", Difference::Cancelling},
     {"conv2d_lanes_6_columns", Difference::Cancelling},
     {"conv2d_pool_view", Difference::Cancelling},
+    {"conv2d_padded_bias", Difference::FusedSums},
     {"softmax_single", Difference::AssumesFinite},
     {"loop_const_7f800000", Difference::AssumesFinite},
     {"leaky_relu_zero_slope_specials", Difference::AssumesFinite},
     {"pow_half", Difference::AssumesFinite},
 };
 
+static double rounding_gamma(double n) {
+  const double nu = n * std::ldexp(1.0, -24);
+  return nu / (1 - nu);
+}
+
+// Any two orders of a float32 sum of n terms, fused or not, differ by at most
+// 2 gamma_n sum |term| (docs/testing.md); n + 1 covers magnitude_sums rounding low.
+static std::vector<double> sum_of_products_bounds(const NumericCase &c) {
+  auto abs_inputs = c.inputs, unit_inputs = c.inputs;
+  for (auto &h : abs_inputs)
+    for (float &v : h.values) v = std::fabs(v);
+  for (auto &h : unit_inputs)
+    std::fill(h.values.begin(), h.values.end(), 1.0f);
+  const auto magnitude_sums = c.ref(abs_inputs).values, term_counts = c.ref(unit_inputs).values;
+  std::vector<double> bounds;
+  for (size_t i = 0; i < magnitude_sums.size(); ++i)
+    bounds.push_back(2 * rounding_gamma(term_counts[i] + 1.0) * magnitude_sums[i]);
+  return bounds;
+}
+
+static std::string fused_sums_mismatch(const NumericCase &c, const std::vector<float> &got) {
+  const auto want = c.ref(c.inputs).values;
+  const auto bounds = sum_of_products_bounds(c);
+  if (got.size() != want.size())
+    return "size " + std::to_string(got.size()) + ", expected " + std::to_string(want.size());
+  for (size_t i = 0; i < want.size(); ++i)
+    if (!(std::fabs(double(got[i]) - want[i]) <= bounds[i]))
+      return "output " + std::to_string(i) + " is " + std::to_string(got[i]) + ", expected " +
+             std::to_string(want[i]) + " within " + std::to_string(bounds[i]);
+  return {};
+}
+
 static std::string documented_mismatch(const NumericCase &c, Difference difference,
                                        const std::vector<float> &got) {
   const float tolerance = c.calls_math_library ? 1e-4f : 1e-5f;
+  if (difference == Difference::FusedSums) return fused_sums_mismatch(c, got);
   if (difference == Difference::Cancelling) return mismatch(got, c.ref(c.inputs).values, 1e-3f);
   if (difference == Difference::FlushSubnormals) {
     auto flushed = c.inputs;
@@ -77,6 +113,24 @@ static std::string documented_mismatch(const NumericCase &c, Difference differen
   for (size_t i = 0; i < angles.size(); ++i)
     if (std::isfinite(angles[i]) && std::fabs(angles[i]) > 1e5f) kept[i] = want[i] = 0;
   return mismatch(kept, want, tolerance);
+}
+
+static void fused_sums_reject() {
+  for (const auto &c : numeric_cases()) {
+    const auto difference = documented_differences.find(c.name);
+    if (difference == documented_differences.end() || difference->second != Difference::FusedSums)
+      continue;
+    const auto want = c.ref(c.inputs).values;
+    const auto bounds = sum_of_products_bounds(c);
+    check(documented_mismatch(c, difference->second, want).empty(), c.name + " matches its own reference");
+    size_t rejected = 0;
+    for (size_t i = 0; i < want.size(); ++i) {
+      auto moved = want;
+      moved[i] = std::nextafter(static_cast<float>(want[i] + bounds[i]), INFINITY);
+      rejected += documented_mismatch(c, difference->second, moved).starts_with("output " + std::to_string(i) + " ");
+    }
+    check(rejected == want.size(), c.name + " fails when any one output lies just past its bound");
+  }
 }
 
 static size_t force_blocks(GeneratedKernel &g) {
@@ -105,6 +159,7 @@ static size_t force_blocks(GeneratedKernel &g) {
 }
 
 static void numeric_corpus() {
+  fused_sums_reject();
   size_t failures = 0, runs = 0, documented = 0, blocked = 0;
   for (const auto &c : numeric_cases()) {
     Tensors inputs;

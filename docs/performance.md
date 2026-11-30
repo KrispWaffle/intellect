@@ -265,7 +265,7 @@ axes an earlier one added:
 |---|---|
 | `{TransformKind::Split, axis, n}` | Cuts a `Loop` axis in two: an inner axis of `n` positions and an outer one of the rest. On its own it changes nothing the stage computes; it gives a later transformation its axis. `n` divides the axis and is less than it. |
 | `{TransformKind::Unroll, axis, n}` | Turns the inner `n` positions of a `Loop` axis into an `Unroll` axis: `n` lanes. `n` is 2 or more and divides the axis; a stage has at most 64 lanes. Applied to the untransformed axis over the whole output, as in `{Unroll, 0, n}` alone, `n` need not divide: the stage then runs whole groups of `n` lanes and one last iteration, its tail, with a lane for each output left over. |
-| `{TransformKind::Group, axis, n}` | Deals the steps of the `Reduce` axis across `n` partials, a power of two from 2 to 1024. Applied again, it deals those groups in turn, up to three times; each [backend](#groups) takes its own sizes. |
+| `{TransformKind::Group, axis, n}` | Deals the steps of the `Reduce` axis across `n` partials, a power of two from 2 to 1024. The reduction has 2 or more steps. Applied again, it deals those groups in turn, up to three times; each [backend](#groups) takes its own sizes. |
 | `{TransformKind::Local, axis, n}` | Turns the inner `n` positions of a `Loop` axis into a `Local` axis. `n` divides the axis; a nest's `Local` axes multiply to at most 1024 threads. |
 | `{TransformKind::Share, axis, n}` | Cuts the `Reduce` axis into chunks of `n` steps, 2 to 1024, the last of them short when `n` does not divide the steps, and a `Shared` axis. |
 | `{TransformKind::Pad, axis, n}` | Rounds the extent of a `Loop` axis up to a multiple of `n`, 2 or more, which does not divide it already. The positions past its end store nothing; see [padded axes](#padded-axes). A nest pads an axis once, takes no tail, and keeps its padded positions within 2^31 - 1. |
@@ -391,6 +391,13 @@ and `group(1,128)` a WebGPU workgroup of 128. Each GPU thread runs the scalar
 reduction over its own steps: the linearizer emits that loop once and names it
 in the stage's descriptor (`StageDescriptor::reduction`), and the renderer
 starts each thread at its partial's first step and strides by P.
+
+A reduction of one step takes no `Group` on any backend, and `validate_plan`
+rejects one. A min or max over one term is that term and has no step loop
+for the threads to share, so a CUDA tree or a WGSL workgroup would have
+nothing to fold. More partials than steps are legal: a
+partial that gets no step folds in its start value, +0 for a sum and the
+first term for a min or max.
 
 ### Padded axes
 
@@ -1728,11 +1735,11 @@ while [CPU output blocks](#explicit-cpu-output-blocks) already run independent
 outputs side by side.
 
 An explicit plan may group the sum of a C or LLVM stage whose compute is a
-nonempty sum or mean, of any length and with or without a fused prologue or
+nonempty sum or mean of 2 or more terms, with or without a fused prologue or
 epilogue: `stage.schedule = group_sum(stage)`, or with another power of two
 from 2 to 64 partial sums, `group_sum(stage, 16)`. Validation rejects partial
 sums on other backends, on min, max and matmul stages, on empty outputs or
-domains, and together with lanes. The measurements below are of 8 partial
+domains, on one term, and together with lanes. The measurements below are of 8 partial
 sums; [how many partials](#how-many-partials) compares 4 to 64.
 
 ### Split sum measurements
@@ -2789,7 +2796,7 @@ schedule, whatever that schedule is:
 | Step | Takes | Amounts, in the order tried | Backends |
 |---|---|---|---|
 | `Share` | the `Reduce` axis of a nest with `Local` axes and no chunks yet | chunks of 16, 32, 64 steps | CUDA: a matmul, or an unfused reduction over trailing axes |
-| `Group` | the `Reduce` axis of a reduction | 8, 4, 16, 2, 32 partials | C and LLVM: one group, of a sum or mean. CUDA: 32, then a block's warps, then blocks ([groups](#groups)) |
+| `Group` | the `Reduce` axis of a reduction of 2 or more steps | 8, 4, 16, 2, 32 partials | C and LLVM: one group, of a sum or mean. CUDA: 32, then a block's warps, then blocks ([groups](#groups)) |
 | `Unroll` | positions of a `Loop` axis | 8, 4, 16, 2, 32 lanes, to 64 lanes a stage | C, LLVM, CUDA |
 | `Local` | positions of a `Loop` axis | 32, 64, 16 threads, to 1024 a block | CUDA |
 
