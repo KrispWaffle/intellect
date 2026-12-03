@@ -477,9 +477,9 @@ INTELLECT_BENCH_HISTORY=~/intellect-bench-history \
   flock /tmp/intellect-gpu.lock build/release/intellect bench --suite
 ```
 
-Record `main` only. A run names its commit but not its branch, so a branch
-head's run would sit on `main`'s line and the next run's change would be
-measured from it. No job runs the suite: the machines that record are shared
+Record `main` only. A Release run refuses any branch other than `main` (exit 1),
+because a run names its commit but not its branch, so a branch head's run would
+sit on `main`'s line and the next run's change would be measured from it. No job runs the suite: the machines that record are shared
 with builds and tests most of the day, so a scheduled run would mostly find
 the quiet lock held or the machine busy and record nothing.
 

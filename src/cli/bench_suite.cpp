@@ -409,10 +409,16 @@ std::vector<std::string> refusals(const std::optional<bench_machine::Commit> &co
   std::vector<std::string> reasons;
   if (!commit) {
     reasons.push_back(checkout.string() + " has no git commit to name (not a repository, or git is missing)");
-  } else if (const auto &uncommitted = commit->uncommitted; !uncommitted.empty()) {
-    std::vector<std::string> files(uncommitted.begin(), uncommitted.begin() + std::min<size_t>(5, uncommitted.size()));
-    if (uncommitted.size() > 5) files.push_back("...");
-    reasons.push_back("the checkout has uncommitted changes (" + join(files) + "); a recorded run names a commit");
+  } else {
+    if (commit->branch != "main") {
+      reasons.push_back("the checkout is on branch \"" + commit->branch +
+                        "\", not \"main\"; record main only so branch heads stay off main's line");
+    }
+    if (const auto &uncommitted = commit->uncommitted; !uncommitted.empty()) {
+      std::vector<std::string> files(uncommitted.begin(), uncommitted.begin() + std::min<size_t>(5, uncommitted.size()));
+      if (uncommitted.size() > 5) files.push_back("...");
+      reasons.push_back("the checkout has uncommitted changes (" + join(files) + "); a recorded run names a commit");
+    }
   }
   const auto built = newest_build_time(info, config);
   if (!built) {

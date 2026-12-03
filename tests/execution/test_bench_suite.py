@@ -64,7 +64,7 @@ def release_runs_refuse(cli, config, root):
     header.write_text("")
     (suite / "x.cpp").write_text("int main() {}\n")
     git = ["git", "-C", str(checkout), "-c", "user.name=test", "-c", "user.email=test@example.com"]
-    for argv in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "suite"]):
+    for argv in (["init", "-q", "-b", "main"], ["add", "."], ["commit", "-q", "-m", "suite"]):
         subprocess.run([*git, *argv], check=True)
     (checkout / "notes.txt").write_text("untracked outside the suite and src/\n")
     older_than_the_build(header)
@@ -89,6 +89,13 @@ def release_runs_refuse(cli, config, root):
     assert "/tmp/intellect-quiet.lock is held by another process; nothing measured" in result.stderr, result.stderr
     assert not cache.exists() or not any(cache.iterdir()), sorted(cache.rglob("*"))
     assert not (history / "runs").exists() or not any((history / "runs").iterdir())
+
+    subprocess.run([*git, "checkout", "-q", "-b", "feature/test"], check=True)
+    result = run()
+    assert result.returncode == 1, (result.returncode, result.stdout, result.stderr)
+    assert 'the checkout is on branch "feature/test", not "main"' in result.stderr, result.stderr
+    assert not (history / "runs").exists() or not any((history / "runs").iterdir())
+    subprocess.run([*git, "checkout", "-q", "main"], check=True)
 
     (suite / "new.cpp").write_text("int main() {}\n")
     result = run()

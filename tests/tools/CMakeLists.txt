@@ -23,11 +23,13 @@ intellect_add_test(tools.suite_policy TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/suite_policy.py"
         --ctest "${CMAKE_CTEST_COMMAND}" --build-dir "${PROJECT_BINARY_DIR}" --config "$<CONFIG>"
         --suites "${suites}" --doc "${PROJECT_SOURCE_DIR}/docs/testing.md"
-        --skill "${PROJECT_SOURCE_DIR}/.claude/skills/verify/SKILL.md"
+        --verify "${PROJECT_SOURCE_DIR}/scripts/verify.py"
         --labels "${labels}" --source-dir "${PROJECT_SOURCE_DIR}"
         --cmake "${CMAKE_COMMAND}" --work-dir "${scratch}/suite_policy")
 intellect_add_test(tools.suite_policy_rules TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_suite_policy.py")
+intellect_add_test(tools.verify TIMEOUT 60 LABELS tools
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_verify.py")
 
 intellect_add_test(tools.ci_groups TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_ci_groups.py")

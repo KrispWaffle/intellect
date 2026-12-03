@@ -106,10 +106,11 @@ std::optional<Commit> commit(const fs::path &checkout, const fs::path &suite) {
   };
   const auto id = git({"rev-parse", "HEAD"});
   const auto subject = git({"log", "-1", "--format=%s"});
+  const auto branch = git({"rev-parse", "--abbrev-ref", "HEAD"});
   const auto status = git({"status", "--porcelain", "--untracked-files=no"});
   const auto untracked = git({"ls-files", "--others", "--exclude-standard", "--", suite.string(), "src"});
-  if (!id || !subject || !status || !untracked) return std::nullopt;
-  Commit commit{trim(*id), trim(*subject), {}};
+  if (!id || !subject || !branch || !status || !untracked) return std::nullopt;
+  Commit commit{trim(*id), trim(*subject), trim(*branch), {}};
   for (const auto &line : lines_of(*status))
     commit.uncommitted.push_back(line.size() > 3 ? trim(line.substr(2)) : line);
   for (auto &file : lines_of(*untracked)) commit.uncommitted.push_back(std::move(file));

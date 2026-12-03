@@ -324,10 +324,15 @@ label goes in `INTELLECT_TEST_LABELS` and the table above.
 - is not named, in backticks, on this page. Describe a new test under
   [Coverage](#coverage) in the same change that registers it.
 
-`tools.suite_policy` also checks the path table in the verify skill
-(`.claude/skills/verify/SKILL.md`). It fails if the table names a label outside
-`INTELLECT_TEST_LABELS` or a path that does not exist, or if a directory under
-`src/` that holds files has no row of its own. It also checks `benchmarks/` and
+`tools.suite_policy` also checks `PATH_LABELS` in `scripts/verify.py`. It fails
+if the table names a label outside `INTELLECT_TEST_LABELS` or a path that does
+not exist, or if a directory under `src/` that holds files has no row of its
+own. It checks CMake files so tests register through `cmake/Testing.cmake`
+helpers rather than raw `add_test()`, shared CMake and preset files contain no
+hardcoded user home paths, and `.gitignore` ignores `CMakeUserPresets.json`. It
+checks docs hygiene (`CLAUDE.md` points to `@AGENTS.md`, `zensical.toml` `nav`
+matches `docs/*.md`, relative `.md` links resolve, and consecutive duplicate
+headings are absent). It also checks `benchmarks/` and
 fails if any file outside `benchmarks/suite/` is not `benchmarks/README.md` or a
 top-level `.md` writeup in `benchmarks/studies/`, so raw benchmark captures and
 one-off scripts stay off `main`.
@@ -1136,7 +1141,9 @@ properties.
   `tools.cli_harness` runs both CLI
   harnesses against a fake CLI to check that a sanitizer report fails a check
   that expects an ordinary error. `tools.suite_policy`,
-  `tools.suite_policy_rules` and `tools.cmake_helpers` are described above.
+  `tools.suite_policy_rules`, `tools.verify` and `tools.cmake_helpers` are
+  described above (`tools.verify` tests `scripts/verify.py`'s path matching,
+  CTest command building and lock protocol).
   `tools.benchmark_validator` runs the benchmark artifact validator's
   rejection cases in `tests/examples/test_cuda_bench.py` on synthetic CPU and
   CUDA artifacts, without an executable or GPU, so it runs with examples off.
@@ -1888,8 +1895,8 @@ GPU. For code changes touching GPU or local-only paths, the developer also runs
 the full local suite with every prerequisite the machine has and its `REQUIRE`
 switches on (recording `Full suite on <sha>: N tests, 0 failed`, the machine,
 and any skipped tests in the pull request's Verification section;
-`.claude/skills/verify/SKILL.md` has the commands), along with an independent
-review of the final diff.
+`python3 scripts/verify.py` automates label selection, `--full`, and
+shared-machine locking), along with an independent review of the final diff.
 
 | Configuration | Preset | C++ compiler | JIT and test compiler |
 |---|---|---|---|

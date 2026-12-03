@@ -14,7 +14,7 @@ std::string gpu_name();
 std::optional<std::string> git(const std::filesystem::path &dir, std::vector<std::string> args);
 
 struct Commit {
-  std::string id, subject;
+  std::string id, subject, branch;
   std::vector<std::string> uncommitted;
 };
 // uncommitted lists changed tracked files and the untracked files a suite run
