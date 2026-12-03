@@ -209,7 +209,7 @@ std::string cpu_model() {
 }
 
 std::optional<std::string> cache_key(const GeneratedKernel &requested, Device device,
-                                     const CompileOptions &options) {
+                                     const CompileOptions &options, const ScheduleSearchOptions &search) {
   try {
     sha256::Sha256 digest;
     auto text = [&](std::string_view s) {
@@ -221,14 +221,18 @@ std::optional<std::string> cache_key(const GeneratedKernel &requested, Device de
     text(std::to_string(static_cast<int>(requested.backend)));
     text(std::to_string(static_cast<int>(sum_order(requested.schedule, requested.backend))));
     text(requested.source);
+    text(std::to_string(search.beam));
+    text(std::to_string(search.compile_timeout.count()));
     if (device.kind() == Device::Kind::CUDA) {
       text("cuda");
       text(options.cuda.context->device_name());
+      text(options.cuda.compile_timeout ? std::to_string(options.cuda.compile_timeout->count()) : "none");
     } else if (device.kind() == Device::Kind::CPU) {
       text("cpu");
       text(cpu_model());
       text(std::to_string(cpu_threads()));
       text(std::to_string(options.native.compile_memory_limit));
+      text(std::to_string(options.native.compile_timeout.count()));
       const auto compiler = jit_detail::compiler_path(options.native, requested.backend);
       const auto file = fs::canonical(compiler);
       text(compiler.string());
@@ -812,8 +816,11 @@ Bench::Verdict Bench::check(const KernelPlan &plan) {
     p.prepare();
   if (p.expired())
     return Verdict::Expired;
-  return p.check(encode(plan), plan, p.build(plan, render, p.options.native.compile_memory_limit)).kernel ? Verdict::Accepted
-                                                                           : Verdict::Rejected;
+  Impl::Built built = p.build(plan, render, p.options.native.compile_memory_limit);
+  const bool compiled = built.kernel.has_value();
+  if (p.check(encode(plan), plan, std::move(built)).kernel)
+    return Verdict::Accepted;
+  return compiled ? Verdict::Rejected : Verdict::Unbuilt;
 }
 
 std::optional<Bench::Confirmation> Bench::confirm(const KernelPlan &requested,
@@ -881,7 +888,7 @@ static ScheduleSearch search_kernel(GeneratedKernel requested, const CompileOpti
   };
 
   const auto key = search.cache_directory.empty() ? std::nullopt
-                                                  : cache_key(requested, device, options);
+                                                  : cache_key(requested, device, options, search);
   if (key)
     if (const auto record = module_cache::load(search.cache_directory, *key))
       try {
@@ -994,7 +1001,7 @@ static bool checked_once(const GeneratedKernel &kernel, const KernelPlan &plan,
   using Verdict = Bench::Verdict;
   const auto key = search.cache_directory.empty()
                        ? std::nullopt
-                       : cache_key(kernel, *trial.device, trial);
+                       : cache_key(kernel, *trial.device, trial, search);
   const auto record_key =
       key ? std::optional(sha256::text(*key + encode(plan))) : std::nullopt;
   if (record_key)
@@ -1007,7 +1014,7 @@ static bool checked_once(const GeneratedKernel &kernel, const KernelPlan &plan,
   QuietCapture quiet;
   Bench bench(kernel, trial, expiry(search), search.compile_timeout);
   const Verdict verdict = bench.check(plan);
-  if (verdict != Verdict::Expired && record_key)
+  if ((verdict == Verdict::Accepted || verdict == Verdict::Rejected) && record_key)
     module_cache::store_bytes(search.cache_directory, *record_key,
                               verdict == Verdict::Accepted ? check_accepted : check_rejected);
   return verdict == Verdict::Accepted;

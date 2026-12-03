@@ -60,7 +60,7 @@ public:
         HoldInputs hold_inputs = {}, int compile_jobs = 1);
   ~Bench();
   std::vector<std::optional<double>> measure(const std::vector<KernelPlan> &plans);
-  enum class Verdict { Accepted, Rejected, Expired };
+  enum class Verdict { Accepted, Rejected, Unbuilt, Expired };
   Verdict check(const KernelPlan &plan);
   // Times requested and selected again, in a batch of their own with more
   // samples than a search batch: selected is faster only if its median time

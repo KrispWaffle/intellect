@@ -1673,6 +1673,16 @@ void native(const JitOptions &cc, const JitOptions &clang) {
   check(search_schedule(kernel, compile, search).cache_hit == (cpu_threads() == 1),
         "two threads are another device");
   check(search_schedule(kernel, compile, search).cache_hit, "which is cached too");
+  auto wider = search;
+  wider.beam = search.beam + 1;
+  check(!search_schedule(kernel, compile, wider).cache_hit, "a wider beam is another search");
+  auto patient = search;
+  patient.compile_timeout = search.compile_timeout * 2;
+  check(!search_schedule(kernel, compile, patient).cache_hit, "a longer trial compile_timeout is another search");
+  auto slow_compiles = compile;
+  slow_compiles.native.compile_timeout = compile.native.compile_timeout / 2;
+  check(!search_schedule(kernel, slow_compiles, search).cache_hit,
+        "a shorter native compile_timeout is another search");
   const auto other = generate(random_matmul(rng, {64, 64}, {64, 32}),
                               options(Backend::C, ScheduleMode::Baseline));
   check(!search_schedule(other, compile, search).cache_hit, "another shape is another workload");

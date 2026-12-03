@@ -3029,10 +3029,11 @@ compiling or running anything and reports `cache_hit`. The key covers:
 
 - the requested kernel's source, which holds every shape, constant, stage and
   requested schedule, its backend, and the sum order of its mode
+- the search's `beam` and `compile_timeout`
 - on the CPU, the processor's model (its brand string on x86; elsewhere only
-  the architecture), the thread count, the compile memory limit and the JIT
-  compiler's path, size and modification time
-- on CUDA, the device's name
+  the architecture), the thread count, the compile memory limit, the native
+  `compile_timeout` and the JIT compiler's path, size and modification time
+- on CUDA, the device's name and `options.cuda.compile_timeout`
 - the intellect version, and the search's own, raised when its moves or what
   its trials may hold change
 
@@ -3065,7 +3066,10 @@ The compile search also stores the outcome of checking a kernel of several
 stages with its stages' selections (see
 [searching every compile](#searching-every-compile)): the line
 `intellect-schedule-check-1`, then `accepted` or `rejected`, keyed by the
-kernel's key and the schedules of its stages.
+kernel's key and the schedules of its stages. `rejected` means the kernel
+compiled and its output was not accepted. A check whose kernel did not
+compile, such as one that ran past `compile_timeout` on a busy machine,
+stores nothing, so the next compile checks it again.
 
 ### Measured selections
 

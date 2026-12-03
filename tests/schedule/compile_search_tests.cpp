@@ -17,6 +17,7 @@
 #include <iostream>
 #include <optional>
 #include <set>
+#include <sstream>
 
 namespace fs = std::filesystem;
 
@@ -354,6 +355,15 @@ void broken_plans_in_a_program(const JitOptions &cc) {
 #endif
 }
 
+void forget_checks(const fs::path &cache) {
+  for (const auto &record : fs::directory_iterator(cache)) {
+    std::ifstream in(record.path(), std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (bytes.find("intellect-schedule-check-1") != std::string::npos)
+      fs::remove(record.path());
+  }
+}
+
 // A Kernel::compile of several stages is searched a stage at a time, so each
 // stage counts as a search of its own, and the stages' selections are checked
 // together once more.
@@ -403,12 +413,7 @@ void staged_expression(const JitOptions &cc, const fs::path &work) {
   ScheduleSearchOptions budget_0;
   budget_0.cache_directory = work / "staged-cache";
   budget_0.budget = std::chrono::milliseconds(0);
-  for (const auto &record : fs::directory_iterator(budget_0.cache_directory)) {
-    std::ifstream in(record.path(), std::ios::binary);
-    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    if (bytes.find("intellect-schedule-check-1") != std::string::npos)
-      fs::remove(record.path());
-  }
+  forget_checks(budget_0.cache_directory);
   set_compile_search(budget_0);
   const auto [unchecked, unchecked_source] = modules_built("staged unchecked");
   check(unchecked == 1 && unchecked_source == plain.generated().source,
@@ -431,6 +436,41 @@ void staged_expression(const JitOptions &cc, const fs::path &work) {
             same_bits(run_poisoned(kept, "staged kept"), reference),
         "stages whose kernel together writes nothing are not selected");
   fs::remove_all(dir);
+
+  const fs::path slow = work / "slow-checks", hang = slow / "hang";
+  fs::remove_all(slow);
+  fs::create_directories(slow);
+  CompileOptions slowing = options;
+  slowing.native.compiler = slow / "cc";
+  std::ofstream(slowing.native.compiler)
+      << "#!/bin/sh\nfor a; do case \"$a\" in *.c) [ -e '" << hang.string() << "' ] && grep -qFf '"
+      << hang.string() << "' \"$a\" && exec sleep 60;; esac; done\nexec '" << cc.compiler.string()
+      << "' \"$@\"\n";
+  fs::permissions(slowing.native.compiler, fs::perms::owner_all);
+  ScheduleSearchOptions timed;
+  timed.cache_directory = work / "slow-checks-cache";
+  timed.compile_timeout = std::chrono::seconds(5);
+  fs::remove_all(timed.cache_directory);
+  set_compile_search(timed);
+  const Kernel selected = Kernel::compile(expression, slowing);
+  std::istringstream lines(selected.generated().source);
+  std::string selected_line;
+  for (std::string line; selected_line.empty() && std::getline(lines, line);)
+    if (!line.empty() && plain.generated().source.find(line) == std::string::npos)
+      selected_line = line;
+  check(searched(selected.generated().plan) && !selected_line.empty(),
+        "the slow-check compiler selects stages whose kernel has a line the requested kernel lacks");
+  forget_checks(timed.cache_directory);
+  std::ofstream(hang) << selected_line << '\n';
+  const Kernel timed_out = Kernel::compile(expression, slowing);
+  check(timed_out.generated().source == plain.generated().source,
+        "stages whose kernel together times out compiling are not selected");
+  fs::remove(hang);
+  const Kernel rechecked = Kernel::compile(expression, slowing);
+  check(rechecked.generated().source == selected.generated().source &&
+            same_bits(run_poisoned(rechecked, "staged rechecked"), reference),
+        "a check that timed out is not cached, so a later compile checks the stages again and selects them");
+  fs::remove_all(slow);
 #endif
   set_compile_search(std::nullopt);
 }
