@@ -1378,7 +1378,10 @@ static void strict_legality() {
     }
   }
   std::cout << "Strict legality: " << accepted << " accepted, " << rejected << " rejected\n";
-  check(accepted == 6510 && rejected == 119966, "legality matrix: 6510 accepted and 119966 rejected");
+  check(accepted == 6510 && rejected == 119966,
+        "legality matrix over numeric_cases(): got " + std::to_string(accepted) + " accepted and " +
+            std::to_string(rejected) + " rejected, expected 6510 and 119966 "
+            "(adding or removing cases in tests/support/numeric_cases.cpp changes these totals)");
 }
 
 static KernelPlan strict_plan(genType backend) {

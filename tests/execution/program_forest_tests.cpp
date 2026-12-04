@@ -184,6 +184,28 @@ void failure_recovery() {
   check(empty.empty(), "empty forest is a no-op");
 }
 
+void narrow_array_widening_preserved() {
+  for (StorageType type : {StorageType::F16, StorageType::BF16}) {
+    auto narrow = tensor({4}, type, {0x3c00, 0x4000, 0x4200, 0x4400});
+    for (const auto &[label, expr] : {
+             std::pair{"narrow * 1", narrow * tensor(1.0f)},
+             std::pair{"1 * narrow", tensor(1.0f) * narrow},
+             std::pair{"narrow / 1", narrow / tensor(1.0f)},
+             std::pair{"narrow + -0", narrow + tensor(-0.0f)},
+             std::pair{"narrow - +0", narrow - tensor(+0.0f)},
+         }) {
+      ComputationGraph graph;
+      auto root = graph.lower(expr);
+      graph.optimize(root);
+      const bool stripped_to_narrow =
+          root->op == Op::ARRAY && root->tensor && root->tensor->storage_type() != StorageType::F32;
+      check(!stripped_to_narrow,
+            std::string("optimizer must not strip widening op from narrow-storage ARRAY (") +
+                storage_name(type) + " " + label + ")");
+    }
+  }
+}
+
 void rule_returns_its_argument() {
   auto x = tensor({2}, {1.0f, 2.0f});
   size_t calls = 0;
@@ -514,6 +536,7 @@ int main(int argc, char **argv) {
     observer_order();
     failure_recovery();
     rule_returns_its_argument();
+    narrow_array_widening_preserved();
     deep_forest();
     cut_graph_difference_rejects();
     forest_stages_match_cut_graphs(seed, forests);
