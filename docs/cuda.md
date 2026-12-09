@@ -566,13 +566,13 @@ bytes and slots.
 
 ## CUDA graph replay
 
-Off by default. Set `CudaJitOptions::graphs = true`, or `options.cuda.graphs =
-true` for `Kernel::compile`, to replay a kernel's launches as one CUDA graph
-instead of one `cuLaunchKernel` per stage:
+Automatic by default when `reuse_device_buffers` is true and `stage_timing` is
+false (`CudaJitOptions::graphs` and `options.cuda.graphs` are `std::optional<bool>`,
+unset by default). Set `graphs = true` to force CUDA graph replay even without
+buffer reuse, or `graphs = false` to force one `cuLaunchKernel` per stage:
 
 ```cpp
 CompileOptions options{Device::cuda(0)};
-options.cuda.graphs = true;
 auto kernel = Kernel::compile(nn::log_softmax(x), options);
 kernel.run();                   // captures the stage launches, then replays them
 kernel.run();                   // replays without capturing
@@ -604,7 +604,8 @@ flowchart TD
 - **Counters.** `kernel.graphs()` reports `captures` (including the first),
   `updates` (captures applied in place) and `replays`. All stay zero with graphs off.
 - **Failures and timing.** A failed capture leaves no graph, so the next run
-  tries again. `timings().execution_ms` measures only the replay.
+  tries again. When timing is enabled (`options.cuda.timing = true`),
+  `timings().execution_ms` measures only the replay.
 
 Graphs remove per-launch CPU overhead, not the stages themselves or the host
 transfers of `run`/`run_into`. They help most for small multi-stage programs on
@@ -614,9 +615,14 @@ compares both on a 10-stage layer norm and log-softmax.
 
 ## Per-stage timing
 
-`timings().execution_ms` covers a run's whole launch sequence. Set
-`CudaJitOptions::stage_timing = true`, or `options.cuda.stage_timing = true` for
-`Kernel::compile`, to also record an event after each launch:
+Per-run CUDA event recording and synchronization are off by default so untimed
+runs avoid host stalls; `timings().execution_ms` stays `0` unless you set
+`CudaJitOptions::timing = true` (or `options.cuda.timing = true`), enable
+`stage_timing`, call `run_batched_into`, or run under `VIZ=1` or
+`intellect profile`.
+
+Set `CudaJitOptions::stage_timing = true`, or `options.cuda.stage_timing = true`
+for `Kernel::compile`, to record `execution_ms` and an event after each launch:
 
 ```cpp
 CompileOptions options{Device::cuda(0)};
@@ -631,11 +637,12 @@ kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
   issues launches more slowly than the GPU runs them, the idle wait is charged to
   the next stage.
 - The events add a little per-launch overhead, so measure whole-call time with
-  stage timing off, as
+  `timing = true` and `stage_timing = false`, as
   [examples/benchmarks/kernel_analysis.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/benchmarks/kernel_analysis.cpp)
   does.
-- Stage timing needs direct launches: `Kernel::compile` rejects it together with
-  `graphs`. Runs without launches leave `stage_ms` empty.
+- Stage timing needs direct launches: when `graphs` is unset, `stage_timing = true`
+  automatically uses direct launches; `Kernel::compile` rejects it together with
+  explicit `graphs = true`. Runs without launches leave `stage_ms` empty.
 - A timed Program's stages appear as `stage` rows in
   [`intellect profile`](cli.md#profiling-normal-execution), each the sum of its
   launches' entries. A standalone kernel's launch times stay in `stage_ms`.

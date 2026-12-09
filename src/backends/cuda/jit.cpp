@@ -1,5 +1,6 @@
 #include "backends/cuda/jit.hpp"
 #include "runtime/capture_hooks.hpp"
+#include "viz/viz.hpp"
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/driver_version.hpp"
 #include "backends/cuda/runtime_internal.hpp"
@@ -123,12 +124,12 @@ void copy_htod(ContextOperation &op, CUdeviceptr dst, const void *src, size_t by
   if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::HtoD, bytes);
   check(r, "cuMemcpyHtoD", &op.state());
 }
-void copy_dtoh(ContextOperation &op, void *dst, CUdeviceptr src, size_t bytes) {
+void copy_dtoh_async(ContextOperation &op, void *dst, CUdeviceptr src, size_t bytes, CUstream stream) {
   if (!bytes) return;
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoH);
-  auto r = cuMemcpyDtoH(dst, src, bytes);
+  auto r = cuMemcpyDtoHAsync(dst, src, bytes, stream);
   if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoH, bytes);
-  check(r, "cuMemcpyDtoH", &op.state());
+  check(r, "cuMemcpyDtoHAsync", &op.state());
 }
 struct Executable {
   GeneratedKernel kernel;
@@ -227,7 +228,8 @@ struct CudaJitKernel::Impl {
   void resolve(ContextOperation &, Executable &, CUmodule) const;
   void compile_executable(ContextOperation &, Executable &) const;
   void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
-  double execute(ContextOperation &, Executable &, std::vector<void *> &, size_t repetitions = 1) const;
+  double execute(ContextOperation &, Executable &, std::vector<void *> &, size_t repetitions = 1,
+                 bool batched = false, bool *synchronized = nullptr) const;
   ~Impl() noexcept {
     if (!owner || (!stream && !start && !stop && stage_events.empty() && retained_host.slots.empty() &&
         (!executable || (!executable->module && executable->retained_scratch.slots.empty())))) return;
@@ -400,16 +402,22 @@ void CudaJitKernel::Impl::prepare_graph(ContextOperation &op, Executable &e,
   if (updated) ++graph_info.updates;
 }
 double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
-                                   std::vector<void *> &args, size_t repetitions) const {
-  const bool graph = options.graphs;
+                                   std::vector<void *> &args, size_t repetitions,
+                                   bool batched, bool *synchronized) const {
+  const bool graph =
+      !batched && options.graphs.value_or(options.reuse_device_buffers && !options.stage_timing);
   const bool stages = options.stage_timing;
+  const bool measure_timing =
+      batched || repetitions > 1 || options.timing || stages || viz::enabled() ||
+      source_capture::on_profile != nullptr;
   if (graph) prepare_graph(op, e, args);
   while (stages && stage_events.size() + 1 < e.functions.size()) {
     CUevent event = nullptr;
     check(cuEventCreate(&event, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
     stage_events.push_back(event);
   }
-  check(cuEventRecord(start, stream), "cuEventRecord", &op.state());
+  if (measure_timing)
+    check(cuEventRecord(start, stream), "cuEventRecord", &op.state());
   if (graph) {
     if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
       check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuGraphLaunch injected", &op.state());
@@ -428,8 +436,13 @@ double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
     if (stages && i + 1 < e.functions.size())
       check(cuEventRecord(stage_events[i], stream), "cuEventRecord", &op.state());
   }
+  if (!measure_timing) {
+    if (synchronized) *synchronized = false;
+    return 0.0;
+  }
   check(cuEventRecord(stop, stream), "cuEventRecord", &op.state());
   cuda_detail::execution_sync(op, stop);
+  if (synchronized) *synchronized = true;
   float ms;
   check(cuEventElapsedTime(&ms, start, stop), "cuEventElapsedTime", &op.state());
   if (stages) {
@@ -585,7 +598,7 @@ CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOption
 }
 CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitOptions &options,
                                         bool standalone_resources, bool load) {
-  if (options.graphs && options.stage_timing)
+  if (options.graphs == true && options.stage_timing)
     reject("stage timing requires direct launches; disable graphs");
   if (options.compile_timeout && options.compile_timeout->count() <= 0)
     reject("compile_timeout must be positive");
@@ -637,7 +650,7 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
 namespace cuda_detail {
 ProgramModule ProgramAccess::compile_program(std::vector<GeneratedKernel> kernels,
                                              const CudaJitOptions &options) {
-  if (options.graphs || options.stage_timing)
+  if (options.graphs == true || options.stage_timing)
     reject("program modules require fixed direct-launch compilation");
   ProgramModule program;
   program.stages.reserve(kernels.size());
@@ -780,11 +793,11 @@ void CudaJitKernel::run_batched_into(std::span<float> output, size_t repetitions
   source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   if (repetitions < 1 || repetitions > 1000000)
     reject("batch repetitions must be between 1 and 1000000");
-  if (p.options.graphs || p.options.stage_timing)
+  if (p.options.graphs == true || p.options.stage_timing)
     reject("batched diagnostics require direct launches without stage timing");
-  run_into_impl(output, repetitions);
+  run_into_impl(output, repetitions, true);
 }
-void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) const {
+void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions, bool batched) const {
   const auto &p = checked();
   const auto &out = p.bindings.back();
   if (output.size() != out.numel || (!output.data() && out.numel)) reject("output size or storage is invalid");
@@ -840,14 +853,19 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
     p.times.allocation_ms += elapsed(t);
     cuda_detail::poison_output_if_testing(op.state(), ptrs.back(), out.byte_size, p.stream);
     cuda_detail::fill_output_if_requested(op.state(), ptrs.back(), out.byte_size, p.stream);
-    p.times.execution_ms = p.execute(op, selected, args, repetitions);
-    t = Clock::now(); copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
+    bool synced = false;
+    p.times.execution_ms = p.execute(op, selected, args, repetitions, batched, &synced);
+    t = Clock::now();
+    copy_dtoh_async(op, output.data(), ptrs.back(), out.byte_size, p.stream);
+    if (out.byte_size || !synced)
+      check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize download", &op.state());
     p.times.download_ms = elapsed(t);
     cleanup.finish();
   }
   op.finish();
 #else
   (void)repetitions;
+  (void)batched;
   fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
 }
@@ -909,8 +927,27 @@ void CudaJitKernel::run_device(std::span<const CudaDeviceInput> inputs, CudaDevi
           reject("scratch overlaps device input");
     }
     auto args = arguments(ptrs); p.times.allocation_ms = elapsed(t);
+    for (const auto *buffer : buffers)
+      if (buffer && buffer->pending && buffer->done && buffer->last_writer != p.stream)
+        check(cuStreamWaitEvent(p.stream, buffer->done, 0), "cuStreamWaitEvent", &op.state());
+    if (output.impl->pending && output.impl->done && output.impl->last_writer != p.stream)
+      check(cuStreamWaitEvent(p.stream, output.impl->done, 0), "cuStreamWaitEvent", &op.state());
+    output.impl->pending = false;
+    output.impl->last_writer = nullptr;
     if (out.bytes) output.impl->ready = false;
-    p.times.execution_ms = p.execute(op, selected, args);
+    bool synced = false;
+    p.times.execution_ms = p.execute(op, selected, args, 1, false, &synced);
+    if (!synced) {
+      if (!p.options.reuse_device_buffers) {
+        check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize run_device", &op.state());
+      } else if (out.bytes) {
+        if (!output.impl->done)
+          check(cuEventCreate(&output.impl->done, CU_EVENT_DISABLE_TIMING), "cuEventCreate buffer", &op.state());
+        check(cuEventRecord(output.impl->done, p.stream), "cuEventRecord buffer", &op.state());
+        output.impl->last_writer = p.stream;
+        output.impl->pending = true;
+      }
+    }
     cleanup.finish();
   }
   op.finish(); output.impl->ready = true;

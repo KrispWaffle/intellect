@@ -32,7 +32,10 @@ struct CudaExecutionOptions {
   std::optional<CudaContext> context;
   bool reuse_device_buffers = true;
   bool reuse_scratch = true;
-  bool graphs = false; // CudaJitOptions::graphs
+  // Unset enables CUDA graph replay automatically when reuse_device_buffers
+  // is true and stage_timing is false.
+  std::optional<bool> graphs; // CudaJitOptions::graphs
+  bool timing = false; // CudaJitOptions::timing
   bool stage_timing = false; // CudaJitOptions::stage_timing
   std::filesystem::path compile_cache_directory; // CudaJitOptions::compile_cache_directory
   std::optional<std::chrono::milliseconds> compile_timeout; // CudaJitOptions::compile_timeout

@@ -195,8 +195,9 @@ private:
     }
     if (cuda && resident) {
       const auto &graphs = session->cuda_graphs();
-      check(graphs.captures == (options.cuda.graphs ? 2u : 0u), name + " graph capture count");
-      check(graphs.replays == (options.cuda.graphs ? rates.size() : 0u), name + " graph replay count");
+      const bool use_graphs = options.cuda.graphs == true;
+      check(graphs.captures == (use_graphs ? 2u : 0u), name + " graph capture count");
+      check(graphs.replays == (use_graphs ? rates.size() : 0u), name + " graph replay count");
     }
   }
 

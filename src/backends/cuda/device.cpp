@@ -351,6 +351,25 @@ CudaDeviceBuffer::Impl::Impl(std::shared_ptr<cuda_detail::ContextState> s,
                              std::vector<int> dimensions, size_t n, size_t size)
     : state(std::move(s)), shape(std::move(dimensions)), count(n), bytes(size),
       ready(!size), allocation(state) {}
+CudaDeviceBuffer::Impl::~Impl() noexcept {
+#if INTELLECT_ENABLE_CUDA
+  if (!done) return;
+  try {
+    cuda_detail::ContextOperation operation(state, true);
+    if (pending) {
+      auto drained = cuEventSynchronize(done);
+      cuda_detail::cleanup_result(drained, operation.state());
+      if (drained != CUDA_SUCCESS) allocation.abandon();
+    }
+    cuda_detail::cleanup_result(cuEventDestroy(done), operation.state());
+    done = nullptr;
+    last_writer = nullptr;
+    pending = false;
+  } catch (...) {
+    allocation.abandon();
+  }
+#endif
+}
 cuda_detail::DeviceBufferDescriptor CudaDeviceBuffer::Impl::descriptor() const {
   uint64_t address = 0;
 #if INTELLECT_ENABLE_CUDA
@@ -447,6 +466,11 @@ void CudaDeviceBuffer::upload(std::span<const float> input) {
   cuda_detail::ContextOperation operation(p.state);
   impl->ready = false;
   try {
+    if (p.pending && p.done) {
+      cuda_detail::check(cuEventSynchronize(p.done), "cuEventSynchronize buffer", p.state.get());
+      p.pending = false;
+      p.last_writer = nullptr;
+    }
     cuda_detail::test::record_call(cuda_detail::test::DriverCall::HtoD);
     auto result = cuMemcpyHtoD(p.allocation.pointer(), input.data(), p.bytes);
     if (result == CUDA_SUCCESS)
@@ -476,6 +500,11 @@ void CudaDeviceBuffer::download(std::span<float> output) const {
     return;
   }
   cuda_detail::ContextOperation operation(p.state);
+  if (p.pending && p.done) {
+    cuda_detail::check(cuEventSynchronize(p.done), "cuEventSynchronize buffer", p.state.get());
+    p.pending = false;
+    p.last_writer = nullptr;
+  }
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoH);
   auto result = cuMemcpyDtoH(output.data(), p.allocation.pointer(), p.bytes);
   if (result == CUDA_SUCCESS)

@@ -128,7 +128,13 @@ struct CudaDeviceBuffer::Impl {
   size_t bytes;
   bool ready;
   cuda_detail::DeviceAllocation allocation;
+#if INTELLECT_ENABLE_CUDA
+  mutable CUevent done = nullptr;
+  mutable CUstream last_writer = nullptr;
+  mutable bool pending = false;
+#endif
   Impl(std::shared_ptr<cuda_detail::ContextState>, std::vector<int>, size_t, size_t);
+  ~Impl() noexcept;
   cuda_detail::DeviceBufferDescriptor descriptor() const;
 };
 

@@ -3,6 +3,7 @@
 #error "intellect.hpp must provide the execution API"
 #endif
 #include "backends/cuda/runtime_test.hpp"
+#include "runtime/capture_hooks.hpp"
 #include "support/check.hpp"
 #include "support/equal_bits.hpp"
 #include "support/schedule_cases.hpp"
@@ -325,8 +326,9 @@ static void resident() {
     producer.cuda().run_device(first, mid);
     consumer.cuda().run_device(second, out);
     auto c = probe.counters();
-    check(calls(c, DriverCall::Launch) == 2 && !calls(c, DriverCall::HtoD) && !calls(c, DriverCall::DtoH),
-          "resident chain launches without host copies");
+    check(calls(c, DriverCall::GraphLaunch) == 2 && !calls(c, DriverCall::Launch) &&
+          !calls(c, DriverCall::EventSync) && !calls(c, DriverCall::HtoD) && !calls(c, DriverCall::DtoH),
+          "resident chain replays graphs without event sync or host copies");
   }
   equal_bits(download(out), {3, 5, 7}, "resident chain values");
   caller.preserved("resident chain");
@@ -395,10 +397,26 @@ static void graphs() {
   CallerContexts caller;
   auto x = ramp({4, 8}, 0.25f);
   auto expr = nn::log_softmax(x * tensor(0.5f));
-  auto direct = Kernel::compile(expr, Device::cuda(0));
-  check(direct.generated().launches.size() > 1, "graph test program has several launches");
-  auto expected = direct.run();
-  check(!direct.cuda().graphs().captures && !direct.cuda().graphs().replays, "graphs are opt-in");
+  auto automatic = Kernel::compile(expr, Device::cuda(0));
+  check(automatic.generated().launches.size() > 1, "graph test program has several launches");
+  auto expected = automatic.run();
+  check(automatic.cuda().graphs().captures == 1 && automatic.cuda().graphs().replays == 1,
+        "graphs are automatic when device buffers are reused");
+  auto direct_opts = on_gpu(true); direct_opts.cuda.graphs = false;
+  auto direct = Kernel::compile(expr, direct_opts);
+  equal_bits(direct.run(), expected, "explicit graphs=false matches automatic graphs");
+  check(!direct.cuda().graphs().captures && !direct.cuda().graphs().replays,
+        "explicit graphs=false disables graphs");
+  auto ephemeral = Kernel::compile(expr, on_gpu(false));
+  equal_bits(ephemeral.run(), expected, "non-persistent automatic run matches");
+  check(!ephemeral.cuda().graphs().captures && !ephemeral.cuda().graphs().replays,
+        "automatic graphs stay off when reuse_device_buffers is false");
+  auto timed_opts = on_gpu(true); timed_opts.cuda.stage_timing = true;
+  auto timed = Kernel::compile(expr, timed_opts);
+  equal_bits(timed.run(), expected, "stage_timing with unset graphs matches");
+  check(!timed.cuda().graphs().captures && !timed.cuda().graphs().replays &&
+        !timed.cuda().timings().stage_ms.empty(),
+        "stage_timing automatically uses direct launches when graphs is unset");
   for (bool reuse : {true, false}) {
     auto o = on_gpu(reuse); o.cuda.graphs = true;
     auto k = Kernel::compile(expr, o);
@@ -546,10 +564,12 @@ static std::vector<float> values_of(const std::shared_ptr<Tensor> &t) {
 static void function_program() {
   CallerContexts caller;
   auto w = ramp({16, 64}, 0.125f);
+  FunctionOptions fopts{Device::cuda(0)};
+  fopts.compile.cuda.timing = true;
   auto f = jit([&](const TensorList &in) -> TensorList {
     auto y = matmul(in.at(0), w);
     return {y, sum(y), y, in.at(1), sum(in.at(1), {1}), in.at(2) * in.at(2)};
-  }, Device::cuda(0));
+  }, fopts);
   const std::vector<std::vector<int>> shapes{{1024, 16}, {1024, 128}, {0, 3}};
   TensorList outputs;
   for (const auto &shape : std::vector<std::vector<int>>{{1024, 64}, {}, {1024, 64}, {1024, 128}, {1024}, {0, 3}})
@@ -697,8 +717,10 @@ static void changed_inputs() {
     equal_bits(values_of(out[0]), Kernel::compile(matmul(x, w) + b, on_gpu(false)).run(), "jit after eviction");
   }
 
+  FunctionOptions fault_opts{Device::cuda(0)};
+  fault_opts.compile.cuda.timing = true;
   auto h = jit([&](const TensorList &in) -> TensorList { return {matmul(in.at(0), w) + b}; },
-               Device::cuda(0));
+               fault_opts);
   h({x});
   {
     ScopedDriverProbe probe;
@@ -797,6 +819,93 @@ static void function_download_timing() {
             std::to_string(large_ms) + " ms for the large output alone");
 }
 
+static void timing_and_hooks() {
+  CallerContexts caller;
+  auto x = ramp({4, 8}, 0.25f);
+  auto expr = nn::log_softmax(x * tensor(0.5f));
+  auto untimed = Kernel::compile(expr, Device::cuda(0));
+  const auto expected = untimed.run();
+  {
+    ScopedDriverProbe probe;
+    equal_bits(untimed.run(), expected, "untimed run result");
+    auto c = probe.counters();
+    check(!calls(c, DriverCall::EventSync) && calls(c, DriverCall::GraphLaunch) == 1,
+          "untimed run skips event synchronization");
+    check(untimed.cuda().timings().execution_ms == 0, "untimed execution_ms stays zero");
+  }
+  {
+    CompileOptions timed_opts{Device::cuda(0)};
+    timed_opts.cuda.timing = true;
+    auto timed = Kernel::compile(expr, timed_opts);
+    ScopedDriverProbe probe;
+    equal_bits(timed.run(), expected, "explicitly timed run result");
+    auto c = probe.counters();
+    check(calls(c, DriverCall::EventSync) == 1 && calls(c, DriverCall::GraphLaunch) == 1,
+          "explicit timing records event sync with automatic graphs");
+    check(timed.cuda().timings().execution_ms > 0, "explicit timing populates execution_ms");
+  }
+  {
+    struct VizGuard {
+      VizGuard() { viz::enable(true); }
+      ~VizGuard() { viz::enable(false); viz::clear(); }
+    } guard;
+    ScopedDriverProbe probe;
+    equal_bits(untimed.run(), expected, "viz-enabled run result");
+    check(calls(probe.counters(), DriverCall::EventSync) == 1 &&
+          untimed.cuda().timings().execution_ms > 0,
+          "active viz hook enables CUDA timing");
+  }
+  {
+    static int profile_calls = 0;
+    profile_calls = 0;
+    struct ProfileGuard {
+      ProfileGuard() {
+        source_capture::on_profile = [](source_capture::Kind, std::uint64_t, std::uint64_t,
+                                        double, bool) noexcept { ++profile_calls; };
+      }
+      ~ProfileGuard() { source_capture::on_profile = nullptr; }
+    } guard;
+    ScopedDriverProbe probe;
+    equal_bits(untimed.run(), expected, "source_capture profile run result");
+    check(calls(probe.counters(), DriverCall::EventSync) == 1 &&
+          untimed.cuda().timings().execution_ms > 0 && profile_calls > 0,
+          "active source_capture::on_profile enables CUDA timing");
+  }
+  {
+    auto context = CudaContext::create(0);
+    CompileOptions o{Device::cuda(0)}; o.cuda.context = context;
+    auto a = tensor({4, 8}, std::vector<float>(32, 0.0f));
+    auto b = tensor({4, 8}, std::vector<float>(32, 0.0f));
+    auto k1 = Kernel::compile(a * tensor(2.0f) + tensor(1.0f), o);
+    auto k2 = Kernel::compile(b * tensor(3.0f) - tensor(2.0f), o);
+    auto in = context.allocate({4, 8});
+    auto mid = context.allocate({4, 8});
+    auto out = context.allocate({4, 8});
+    in.upload(x->values());
+    const CudaDeviceInput in1[] = {{input_index(k1.generated(), a), &in}};
+    const CudaDeviceInput in2[] = {{input_index(k2.generated(), b), &mid}};
+    std::vector<float> expected_chain(32);
+    for (size_t i = 0; i < 32; ++i) expected_chain[i] = (x->values()[i] * 2.0f + 1.0f) * 3.0f - 2.0f;
+    {
+      ScopedDriverProbe probe;
+      for (int iter = 0; iter < 3; ++iter) {
+        k1.cuda().run_device(in1, mid);
+        k2.cuda().run_device(in2, out);
+      }
+      auto c = probe.counters();
+      check(!calls(c, DriverCall::EventSync) && !calls(c, DriverCall::StreamSync) &&
+            calls(c, DriverCall::GraphLaunch) == 6,
+            "cross-stream run_device chaining avoids host syncs");
+    }
+    equal_bits(download(out), expected_chain, "cross-stream run_device chaining values");
+    out.upload(std::vector<float>(32, 0.0f));
+    k1.cuda().run_device(in1, mid);
+    k2.cuda().run_device(in2, out);
+    equal_bits(download(out), expected_chain, "cross-stream run_device after upload");
+  }
+  caller.preserved("timing and hooks");
+}
+
 int main(int argc, char **argv) {
   try {
     bool required = false;
@@ -820,6 +929,7 @@ int main(int argc, char **argv) {
     resident();
     graphs();
     stage_timing();
+    timing_and_hooks();
     function_graphs();
     function_program();
     changed_inputs();

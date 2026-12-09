@@ -93,6 +93,8 @@ static void check_options(Device device, const CompileOptions &options) {
       reject("options.cuda.reuse_scratch requires a CUDA device");
     if (cuda.graphs != defaults.graphs)
       reject("options.cuda.graphs requires a CUDA device");
+    if (cuda.timing != defaults.timing)
+      reject("options.cuda.timing requires a CUDA device");
     if (cuda.stage_timing != defaults.stage_timing)
       reject("options.cuda.stage_timing requires a CUDA device");
     if (cuda.compile_cache_directory != defaults.compile_cache_directory)
@@ -190,6 +192,7 @@ struct Kernel::Impl {
       cuda.reuse_device_buffers = options.cuda.reuse_device_buffers;
       cuda.reuse_scratch = options.cuda.reuse_scratch;
       cuda.graphs = options.cuda.graphs;
+      cuda.timing = options.cuda.timing;
       cuda.stage_timing = options.cuda.stage_timing;
       cuda.compile_cache_directory = options.cuda.compile_cache_directory;
       cuda.compile_timeout = options.cuda.compile_timeout;

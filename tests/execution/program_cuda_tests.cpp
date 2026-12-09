@@ -111,8 +111,8 @@ void resident(bool graphs) {
     const auto after = probe.counters();
     for (auto kind : {DriverCall::HtoD, DriverCall::DtoH, DriverCall::Allocate, DriverCall::Compile, DriverCall::ModuleLoad, DriverCall::StreamSync})
       check(calls(before, kind) == calls(after, kind), "resident run has no transfers/allocations/compiles/stream waits");
-    check(calls(after, DriverCall::EventSync) - calls(before, DriverCall::EventSync) == 1,
-          "one execution synchronization for the entire program");
+    check(calls(after, DriverCall::EventSync) - calls(before, DriverCall::EventSync) == (graphs ? 0u : 1u),
+          "event sync runs only when timing is enabled");
     caller.preserved("run");
     equal_bits(read(e, t.forward, 3), expected_y, "shared forward");
     equal_bits(read(e, t.next, 3), expected_w, "next weights before commit");
@@ -448,7 +448,7 @@ void rejected_and_empty() {
   CudaJitOptions bad;
   bad.reuse_device_buffers = false;
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, bad); }, "nonpersistent storage rejected");
-  bad = {}; bad.stage_timing = bad.graphs = true;
+  bad = {}; bad.stage_timing = true; bad.graphs = true;
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, bad); }, "graph stage timing rejected");
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, {}, {{t.weights, t.weights}}); }, "self swap");
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, {}, {{t.weights, t.loss}}); }, "swap shape mismatch");
@@ -484,7 +484,7 @@ void allocation_and_execution_failure() {
     check(probe.counters().injected_failures == 1, "allocation fault reached");
   }
   auto context = CudaContext::create();
-  CudaJitOptions options; options.context = context;
+  CudaJitOptions options; options.context = context; options.timing = true;
   ProgramExecutor e(t.plan, options, t.swaps());
   upload(e, t.weights, t.w->values()); upload(e, t.inputs, t.x->values());
   {
@@ -534,6 +534,7 @@ void adam_transaction(bool graphs) {
   const auto reference_recipe = nn::detail::prepare_recipe(reference, reference_loss, false);
   CompileOptions options = Device::cuda(0);
   options.cuda.context = CudaContext::create();
+  options.cuda.timing = true;
   auto legacy = reference.compile(reference_loss, options);
   options.cuda.graphs = graphs;
   auto session = nn::compile_resident(optimizer, loss, options);

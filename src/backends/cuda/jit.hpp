@@ -24,10 +24,16 @@ struct CudaJitOptions {
   // cuGraphLaunch. A run whose device pointers changed recaptures and updates
   // the graph in place, so graphs pay off when pointers stay put: retained
   // buffers for run/run_into, the same buffers for run_device.
-  bool graphs = false;
+  // Unset enables graphs automatically when reuse_device_buffers && !stage_timing.
+  std::optional<bool> graphs;
+  // Records start/stop CUDA events and synchronizes on every run so
+  // CudaTimings::execution_ms is populated. When false, timing events and
+  // per-run event synchronization are skipped unless stage_timing, viz,
+  // source_capture profiling, or run_batched_into is active.
+  bool timing = false;
   // Records an event after every launch so CudaTimings::stage_ms holds each
   // launch's GPU time. The extra events add a little overhead per launch.
-  // Requires direct launches, so it cannot be combined with graphs.
+  // Requires direct launches, so it cannot be combined with explicit graphs = true.
   bool stage_timing = false;
   // PTX from earlier compiles, by any process. Empty disables disk caching;
   // cache errors never fail a compile. The CUDA driver keeps its own
@@ -113,7 +119,7 @@ private:
   std::unique_ptr<Impl> impl;
   explicit CudaJitKernel(std::unique_ptr<Impl>);
   const Impl &checked() const;
-  void run_into_impl(std::span<float>, size_t repetitions) const;
+  void run_into_impl(std::span<float>, size_t repetitions, bool batched = false) const;
   static CudaJitKernel compile_impl(GeneratedKernel, const CudaJitOptions &,
                                     bool standalone_resources, bool load = true);
   friend struct cuda_detail::ProgramAccess;

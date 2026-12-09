@@ -80,17 +80,17 @@ static void batched_host_launches() {
           "batch submits the complete program for each repetition");
     check(delta(before,after,DriverCall::HtoD) == 1 && delta(before,after,DriverCall::DtoH) == 1,
           "batch uploads and downloads once");
-    check(delta(before,after,DriverCall::EventSync) == 1 && delta(before,after,DriverCall::StreamSync) == 1,
-          "batch synchronizes once at event completion and once after the upload");
+    check(delta(before,after,DriverCall::EventSync) == 1 && delta(before,after,DriverCall::StreamSync) == 2,
+          "batch synchronizes once at event completion, once after upload, and once after async download");
     check(kernel.timings().execution_ms >= 0 && kernel.timings().stage_ms.empty(),
           "batch exposes total event timing without per-stage events");
   }
   auto before = probe.counters();
   kernel.run_batched_into(output,1);
   auto after = probe.counters();
-  check(delta(before,after,DriverCall::HtoD) == 0 && delta(before,after,DriverCall::StreamSync) == 0 &&
+  check(delta(before,after,DriverCall::HtoD) == 0 && delta(before,after,DriverCall::StreamSync) == 1 &&
         delta(before,after,DriverCall::EventSync) == 1,
-        "a run with unchanged inputs waits only for its event");
+        "a run with unchanged inputs waits for its event and async download");
   equal_bits(output,expected,"unchanged inputs keep dependent-stage results");
   before = probe.counters();
   rejects<std::invalid_argument>([&] { kernel.run_batched_into(output,0); },"zero batch repetitions");
@@ -225,8 +225,9 @@ static void unread_and_empty() {
   {
     ScopedDriverProbe probe; k.run_device(inputs.args,out);
     auto p = probe.counters();
-    check(calls(p,DriverCall::Launch) == g.launches.size() && !calls(p,DriverCall::HtoD) &&
-          !calls(p,DriverCall::DtoH),"K0 launches without copies");
+    check(calls(p,DriverCall::GraphLaunch) == 1 && !calls(p,DriverCall::Launch) &&
+          !calls(p,DriverCall::EventSync) && !calls(p,DriverCall::HtoD) &&
+          !calls(p,DriverCall::DtoH),"K0 replays graph without event sync or copies");
   }
   equal_bits(download(out),std::vector<float>(12,0.0f),"K0 +0 output");
   auto empty = generate(tensor({0},{})+tensor(2.0f),{genType::CUDA});
@@ -253,7 +254,7 @@ static void empty_output_with_scratch(bool retain, bool sharing) {
           g.bindings[g.launches[0].destination_buffer].role == BufferRole::Scratch,
           "empty output retains nonempty scratch launch");
     auto c = CudaContext::create(); CudaJitOptions o; o.context = c;
-    o.reuse_device_buffers = retain; o.reuse_scratch = sharing;
+    o.reuse_device_buffers = retain; o.reuse_scratch = sharing; o.timing = true;
     auto k = CudaJitKernel::compile(g,o), peer = CudaJitKernel::compile(g,o);
     Inputs inputs(c,g); auto out = c.allocate(g.bindings.back().shape);
     check(out.initialized(),"empty scratch output initially initialized");
@@ -278,7 +279,8 @@ static void empty_output_with_scratch(bool retain, bool sharing) {
     check(out.initialized(),"empty scratch validation preserves readiness");
     caller.preserved("empty scratch validation");
     auto before = probe.counters(); k.run_device(inputs.args,out); auto after = probe.counters();
-    check(out.initialized() && delta(before,after,DriverCall::Launch) == 1,
+    check(out.initialized() &&
+          (retain ? delta(before,after,DriverCall::GraphLaunch) : delta(before,after,DriverCall::Launch)) == 1,
           "empty output successful scratch submission");
     caller.preserved("empty scratch success"); transfers();
     probe.fail_on(FaultPoint::Launch); before = probe.counters();
@@ -478,7 +480,9 @@ static void cross_product(bool retain, bool sharing) {
   auto after = probe.counters();
   check(delta(before,after,DriverCall::Allocate) == info.allocations * (retain ? 1 : 3),"resident allocation retention count");
   check(delta(before,after,DriverCall::Free) == info.allocations * (retain ? 0 : 3),"resident scratch freed once per physical slot");
-  check(delta(before,after,DriverCall::Launch) == 3 * g.launches.size() &&
+  check((retain ? delta(before,after,DriverCall::GraphLaunch) == 3 && delta(before,after,DriverCall::Launch) == 0
+                : delta(before,after,DriverCall::Launch) == 3 * g.launches.size() && delta(before,after,DriverCall::GraphLaunch) == 0) &&
+        delta(before,after,DriverCall::EventSync) == 0 &&
         delta(before,after,DriverCall::HtoD) == 0 && delta(before,after,DriverCall::DtoH) == 0 &&
         after.htod_bytes == 0 && after.dtoh_bytes == 0,"repeated resident launches have no hidden transfers");
   equal_bits(download(out),std::vector<float>(4,37.0f),"resident shared values");
@@ -522,6 +526,7 @@ static void host_observation() {
 static void faults(bool retain, bool sharing) {
   auto c = CudaContext::create(); auto g = chain();
   CudaJitOptions o; o.context = c; o.reuse_device_buffers = retain; o.reuse_scratch = sharing;
+  o.graphs = false; o.timing = true;
   auto k = CudaJitKernel::compile(g,o); auto peer = CudaJitKernel::compile(g,o);
   Inputs inputs(c,g); auto out = c.allocate(g.bindings.back().shape);
   std::vector<float> sentinel(4,99); out.upload(sentinel);
@@ -578,7 +583,9 @@ static void chaining_and_lifetime() {
     }
     auto after = probe.counters();
     check(delta(before,after,DriverCall::HtoD) == 0 && delta(before,after,DriverCall::DtoH) == 0 &&
-          delta(before,after,DriverCall::Launch) == 4,"resident kernel chaining has no transfers");
+          delta(before,after,DriverCall::EventSync) == 0 && delta(before,after,DriverCall::StreamSync) == 0 &&
+          delta(before,after,DriverCall::GraphLaunch) == 4 && delta(before,after,DriverCall::Launch) == 0,
+          "resident kernel chaining has no transfers or host syncs");
     equal_bits(download(*survivor),{9,12,15},"chained values");
   }
   check(calls(probe.counters(),DriverCall::ContextCreate) == 1 &&
@@ -727,7 +734,7 @@ static void contexts() {
       caller.preserved("origin after cross-thread moves");
       {
         auto isolated = CudaContext::create(); CudaJitOptions fault_options;
-        fault_options.context = isolated;
+        fault_options.context = isolated; fault_options.timing = true;
         auto staged = chain(); auto failing = CudaJitKernel::compile(staged,fault_options);
         Inputs fin(isolated,staged); auto fout = isolated.allocate(staged.bindings.back().shape);
         probe.fail_on(FaultPoint::Allocation);

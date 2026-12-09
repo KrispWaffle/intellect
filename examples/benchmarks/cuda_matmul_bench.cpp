@@ -76,7 +76,9 @@ int main(int argc, char **argv) {
     auto b = tensor({size, size}, std::vector<float>(count, 0.25f));
     std::cout << "Compiling " << size << "x" << size << " float32 matmul on CUDA device "
               << device << "..." << std::endl;
-    auto kernel = Kernel::compile(matmul(a, b), Device::cuda(device));
+    CompileOptions opts{Device::cuda(device)};
+    opts.cuda.timing = true;
+    auto kernel = Kernel::compile(matmul(a, b), opts);
     std::vector<float> output(count);
     const auto check_output = [&] {
       // Binary fractions accumulate exactly for every supported size.
