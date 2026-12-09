@@ -734,6 +734,34 @@ void narrow_stages() {
   equal_bits(read(e, plan.results[0], 1), std::vector<float>{5}, "sum of a bf16 input");
   equal_bits(read(e, plan.results[1], 4), std::vector<float>{2, 4, -2, 6}, "doubled bf16 input");
 }
+
+void deduplicated_stages() {
+  auto x = tensor({4, 16}, std::vector<float>(64, 0.25f));
+  std::vector<std::shared_ptr<Tensor>> weights, biases;
+  auto y = x;
+  for (int l = 0; l < 4; ++l) {
+    weights.push_back(tensor({16, 16}, std::vector<float>(256, 0.05f * static_cast<float>(l + 1))));
+    biases.push_back(tensor({16}, std::vector<float>(16, 0.1f * static_cast<float>(l + 1))));
+    y = relu(matmul(y, weights.back()) + biases.back());
+    y = y - mean(y, {1}, true);
+  }
+  auto plan = plan_program({y}, code());
+  std::vector<GeneratedKernel> kernels;
+  kernels.reserve(plan.stages.size());
+  for (const auto &stage : plan.stages) kernels.push_back(stage.kernel);
+  const auto merged = cuda_detail::merge_program_sources(kernels);
+  check(merged.unique_kernels < plan.stages.size(), "repeated layers deduplicate in merged CUDA source");
+
+  ScopedDriverProbe probe;
+  ProgramExecutor e(plan, {});
+  check(calls(probe.counters(), DriverCall::Compile) == 1 && calls(probe.counters(), DriverCall::ModuleLoad) == 1,
+        "deduplicated multi-layer program compiles and loads as one module");
+  for (ValueId id = 0; id < plan.values.size(); ++id)
+    if (plan.values[id].input) upload(e, id, plan.values[id].input->values());
+  e.run();
+  const auto expected = Kernel::compile(y, Device::cuda(0)).run();
+  equal_bits(read(e, plan.results[0], 64), expected, "4-layer deduplicated CUDA program matches standalone kernel");
+}
 }
 
 int main(int argc, char **argv) {
@@ -764,6 +792,7 @@ int main(int argc, char **argv) {
     context_owned_host_cleanup();
     narrow_stages();
     hand_written_stages();
+    deduplicated_stages();
     std::cout << "CUDA program: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {

@@ -1065,9 +1065,19 @@ static void program_cache(const std::filesystem::path &root) {
   auto run = [&] { return flat(jit(half_and_center, FunctionOptions(options))({x})[0]); };
   const auto once = run();
   const auto after_function = compiles();
-  check(after_function > compiled, "the first jit() of a new function runs NVRTC");
+  check(after_function - compiled == 2,
+        "a 6-stage repeated function compiles only its 2 unique kernels via NVRTC, got " +
+            std::to_string(after_function - compiled));
   equal_bits(run(), once, "a function compiled from the cache");
   check(compiles() == after_function, "a second jit() of the same function makes no NVRTC call");
+  // Also verify in-program deduplication without a disk cache.
+  CompileOptions uncached = options;
+  uncached.nerve.compile_cache_directory.clear();
+  const auto before_uncached = compiles();
+  equal_bits(flat(jit(half_and_center, FunctionOptions(uncached))({x})[0]), once,
+             "uncached deduplicated Nerve function matches cached output");
+  check(compiles() - before_uncached == 2,
+        "without disk cache, a 6-stage repeated function still invokes NVRTC once per unique kernel");
   fs::remove_all(directory);
 
   for (Device elsewhere : {Device::cpu(), Device::cuda()}) {
@@ -1179,6 +1189,7 @@ static void program_fault(bool timed) {
   check(good.nerve_timings().stage_ms.size() == (timed ? launch_count(plan) : 0u),
         "the program runs before the fault are timed only with stage timing");
   auto &faulty = plan.stages[4].kernel;
+  const std::string label = plan.stages[4].label;
   const std::string entry = faulty.launches.front().entry_name;
   const size_t body = faulty.source.find('{', faulty.source.find("void " + entry + "("));
   check(body != std::string::npos, "stage 4's entry point is in its source");
@@ -1188,11 +1199,11 @@ static void program_fault(bool timed) {
   const std::string error = rejects_exactly<std::runtime_error>([&] { program.run(); }, "a program whose fifth stage faults", "nerve: ");
   std::cout << "nerve fault in a" << (timed ? " timed" : "") << " program: " << error << '\n';
   check(program.nerve_timings().stage_ms.empty(), "a program run that faults records no stage times");
-  check(error.find("stage " + entry + " faulted writing the page at 0x7f0000000000") != std::string::npos,
+  check(error.find("stage " + label + " faulted writing the page at 0x7f0000000000") != std::string::npos,
         "the error names the program's stage that faulted: " + error);
   for (size_t other = 0; other < plan.stages.size(); ++other)
     if (other != 4)
-      check(error.find(plan.stages[other].kernel.launches.front().entry_name) == std::string::npos,
+      check(error.find(plan.stages[other].label) == std::string::npos,
             "the error names no other stage: " + error);
 }
 

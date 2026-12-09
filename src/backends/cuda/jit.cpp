@@ -16,6 +16,9 @@
 #include <map>
 #include <optional>
 #include <stdexcept>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 #include <variant>
 
 #if INTELLECT_ENABLE_CUDA
@@ -224,7 +227,8 @@ struct CudaJitKernel::Impl {
   void check_limits(const Executable &) const;
   std::vector<char> ptx(const std::string &source, CudaTimings &) const;
   CUmodule load(ContextOperation &, const std::vector<char> &ptx) const;
-  void resolve(ContextOperation &, Executable &, CUmodule) const;
+  void resolve(ContextOperation &, Executable &, CUmodule,
+               std::span<const std::string> entry_names = {}) const;
   void compile_executable(ContextOperation &, Executable &) const;
   void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
   double execute(ContextOperation &, Executable &, std::vector<void *> &, size_t repetitions = 1) const;
@@ -334,10 +338,13 @@ CUmodule CudaJitKernel::Impl::load(ContextOperation &op, const std::vector<char>
   }
   return module;
 }
-void CudaJitKernel::Impl::resolve(ContextOperation &op, Executable &e, CUmodule module) const {
-  for (const auto &l : e.launches) {
+void CudaJitKernel::Impl::resolve(ContextOperation &op, Executable &e, CUmodule module,
+                                  std::span<const std::string> entry_names) const {
+  for (size_t i = 0; i < e.launches.size(); ++i) {
+    const auto &l = e.launches[i];
+    const std::string &symbol = i < entry_names.size() ? entry_names[i] : l.entry_name;
     CUfunction fn;
-    auto found = cuModuleGetFunction(&fn, module, l.entry_name.c_str());
+    auto found = cuModuleGetFunction(&fn, module, symbol.c_str());
     if (found == CUDA_ERROR_NOT_FOUND)
       reject("cuModuleGetFunction: the source defines no extern \"C\" __global__ function " + l.entry_name);
     check(found, "cuModuleGetFunction", &op.state());
@@ -635,10 +642,55 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
 #endif
 }
 namespace cuda_detail {
+namespace {
+bool has_cuda_op(const GeneratedKernel &kernel) {
+  return std::any_of(kernel.plan.stages.begin(), kernel.plan.stages.end(),
+                     [](const auto &stage) { return stage.schedule.kind == ScheduleKind::CudaOp; });
+}
+}
+
+MergedProgramSource merge_program_sources(std::span<const GeneratedKernel> kernels) {
+  MergedProgramSource result;
+  result.stage_entries.resize(kernels.size());
+  std::unordered_map<std::string_view, size_t> seen;
+  std::vector<std::unordered_map<std::string, std::string>> unique_entries;
+  for (size_t i = 0; i < kernels.size(); ++i) {
+    const auto &kernel = kernels[i];
+    if (kernel.launches.empty() || has_cuda_op(kernel)) continue;
+    auto [it, fresh] = seen.emplace(kernel.source, result.unique_kernels);
+    if (fresh) {
+      const size_t unique = result.unique_kernels++;
+      std::unordered_map<std::string, std::string> entry_map;
+      std::vector<std::pair<std::string, std::string>> renames;
+      for (const auto &launch : kernel.launches) {
+        std::string exported = "intellect_stage_" + std::to_string(unique) + "_" + launch.entry_name;
+        if (entry_map.emplace(launch.entry_name, exported).second)
+          renames.emplace_back(launch.entry_name, std::move(exported));
+      }
+      for (const auto &[orig, exported] : renames)
+        result.source += "#define " + orig + " " + exported + "\n";
+      result.source += "namespace intellect_stage_" + std::to_string(unique) + " {\n" +
+                       kernel.source + "\n}\n";
+      for (const auto &[orig, exported] : renames)
+        result.source += "#undef " + orig + "\n";
+      unique_entries.push_back(std::move(entry_map));
+    }
+    const auto &entry_map = unique_entries[it->second];
+    auto &entries = result.stage_entries[i];
+    entries.reserve(kernel.launches.size());
+    for (const auto &launch : kernel.launches) {
+      const auto found = entry_map.find(launch.entry_name);
+      entries.push_back(found != entry_map.end() ? found->second : launch.entry_name);
+    }
+  }
+  return result;
+}
+
 ProgramModule ProgramAccess::compile_program(std::vector<GeneratedKernel> kernels,
                                              const CudaJitOptions &options) {
   if (options.graphs || options.stage_timing)
     reject("program modules require fixed direct-launch compilation");
+  const MergedProgramSource merged_source = merge_program_sources(kernels);
   ProgramModule program;
   program.stages.reserve(kernels.size());
   std::vector<bool> merged;
@@ -646,14 +698,12 @@ ProgramModule ProgramAccess::compile_program(std::vector<GeneratedKernel> kernel
     // A hand-written operation's source may hold constants, pragmas or C names
     // that add up or collide in one translation unit, so its stage keeps a
     // module of its own, as a kernel's module holds each such source once.
-    const bool own = std::any_of(kernel.plan.stages.begin(), kernel.plan.stages.end(),
-                                 [](const auto &stage) { return stage.schedule.kind == ScheduleKind::CudaOp; });
+    const bool own = has_cuda_op(kernel);
     merged.push_back(!own);
     program.stages.push_back(CudaJitKernel::compile_impl(std::move(kernel), options, false, own));
     program.stages.back().impl->capture.id = source_capture::compiled(program.stages.back().generated());
   }
 #if INTELLECT_ENABLE_CUDA
-  std::string source;
   const CudaJitKernel::Impl *compiler = nullptr;
   CudaTimings own;
   bool compiled = false, hits = true;
@@ -668,18 +718,17 @@ ProgramModule ProgramAccess::compile_program(std::vector<GeneratedKernel> kernel
       continue;
     }
     compiler = &stage;
-    source += "namespace intellect_stage_" + std::to_string(i) + " {\n" +
-              stage.executable->kernel.source + "\n}\n";
   }
   if (compiler) {
     ContextOperation op(compiler->owner->state);
-    const auto code = compiler->ptx(source, program.times);
+    const auto code = compiler->ptx(merged_source.source, program.times);
     const auto loaded = Clock::now();
     program.module = compiler->load(op, code);
     try {
       for (size_t i = 0; i < program.stages.size(); ++i)
         if (merged[i] && !program.stages[i].impl->executable->launches.empty())
-          program.stages[i].impl->resolve(op, *program.stages[i].impl->executable, program.module);
+          program.stages[i].impl->resolve(op, *program.stages[i].impl->executable, program.module,
+                                          merged_source.stage_entries[i]);
       op.finish();
     } catch (...) {
       retain_module(op.state(), program.module);

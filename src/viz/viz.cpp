@@ -669,7 +669,7 @@ struct KernelRecord {
     steps.push_back(std::move(step));
   }
 
-  void add_plan(const KernelPlan &plan) {
+  void add_plan(const KernelPlan &plan, const std::string &entry_base = {}) {
     stages = static_cast<int>(plan.stages.size());
     Step step{"schedule", "schedule"};
     std::unordered_map<std::uintptr_t, int> memo;
@@ -715,7 +715,7 @@ struct KernelRecord {
         put_string(out, program_detail::stage_summary(s));
         if (entries && checked_numel(s.value->shape)) {
           put_key(out, "entry");
-          put_string(out, stage_name(name, emitted++));
+          put_string(out, stage_name(entry_base.empty() ? name : entry_base, emitted++));
         }
       }
       put_key(out, "nodes");
@@ -797,7 +797,7 @@ struct KernelRecord {
       const auto &kernel = stage.kernel;
       Node node;
       node.op = "STAGE";
-      node.arg = kernel.kernel_name;
+      node.arg = stage.label.empty() ? kernel.kernel_name : stage.label;
       node.id = static_cast<int>(k);
       if (kernel.plan.root)
         node.shape = kernel.plan.root->shape;
@@ -2659,14 +2659,15 @@ std::uint64_t program(program_detail::ProgramPlan &plan, const GenerateOptions &
     std::vector<std::unique_ptr<KernelRecord>> children;
     for (const auto &stage : plan.stages) {
       const auto &kernel = stage.kernel;
-      auto child = new_record(options, kernel.kernel_name, kernel.viz_id);
+      const std::string &label = stage.label.empty() ? kernel.kernel_name : stage.label;
+      auto child = new_record(options, label, kernel.viz_id);
       child->parent = parent->id;
       child->backend = kernel.backend;
       if (kernel.plan.root) {
         child->root_op = op_to_str(kernel.plan.root->op);
         child->shape = kernel.plan.root->shape;
       }
-      guarded(child, [&](KernelRecord &r) { r.add_plan(kernel.plan); });
+      guarded(child, [&](KernelRecord &r) { r.add_plan(kernel.plan, kernel.kernel_name); });
       guarded(child, [&](KernelRecord &r) { r.add_linear(kernel.plan); });
       guarded(child, [&](KernelRecord &r) { r.add_source(kernel); });
       children.push_back(std::move(child));

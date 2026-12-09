@@ -30,6 +30,10 @@ struct ProgramStage {
   // The external value a ScatterInPlace stage scatters into, whose storage
   // its output takes over; no_value for any other stage.
   ValueId updates = no_value;
+  // Stage-indexed diagnostic label for tracing, visualization, and fault
+  // reporting, kept separate from kernel.kernel_name so identical CUDA stages
+  // can share compiled code.
+  std::string label;
 };
 
 struct ProgramPlan {

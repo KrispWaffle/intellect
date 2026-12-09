@@ -365,8 +365,13 @@ def validate_kernel(k):
             entries = [s["entry"] for s in st["stages"] if "entry" in s]
             code = next((s for s in k["steps"] if s["kind"] == "code"), None)
             if code and k["backend"] in ("C", "CUDA", "WGSL"):
-                defined = re.findall(rf"^\S.*?\b({re.escape(k['name'])}_stage_\d+)\(",
-                                     code["source"], re.M)
+                if k.get("parent") and k["backend"] == "CUDA":
+                    defined = re.findall(
+                        r'^extern "C" __global__ void (?:__launch_bounds__\([^)]*\)\s+)?([A-Za-z_]\w*)\(',
+                        code["source"], re.M)
+                else:
+                    defined = re.findall(rf"^\S.*?\b({re.escape(k['name'])}_stage_\d+)\(",
+                                         code["source"], re.M)
                 check(entries and entries == defined,
                       f"{where}: entries {entries} are the stage definitions {defined}")
                 if code["launches"]:

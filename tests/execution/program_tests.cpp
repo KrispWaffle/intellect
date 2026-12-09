@@ -2,6 +2,8 @@
 #include "runtime/function.hpp"
 #include "runtime/cpu_pool.hpp"
 #include "runtime/program_storage.hpp"
+#include "backends/cuda/access.hpp"
+#include "backends/cuda/program_internal.hpp"
 #include "frontend/autograd.hpp"
 #include "frontend/nn.hpp"
 #include "support/check.hpp"
@@ -428,6 +430,8 @@ void stage_names() {
   check(plan.stages.size() == expected.size(), "one stage per root and the copy");
   for (size_t k = 0; k < plan.stages.size(); ++k) {
     const auto &kernel = plan.stages[k].kernel;
+    check(plan.stages[k].label == expected[k], "stage " + std::to_string(k) + " label is " +
+                                                   expected[k] + ", not " + plan.stages[k].label);
     check(kernel.kernel_name == expected[k], "stage " + std::to_string(k) + " is named " +
                                                  expected[k] + ", not " + kernel.kernel_name);
     validate_kernel_name(kernel.kernel_name);
@@ -450,11 +454,108 @@ void stage_names() {
   for (const auto &[root, kind] : {std::pair{sum(y - mean(y, {1}, true), {1}, true), "sum"},
                                    std::pair{(max)(y - mean(y, {1}, true), {1}, true), "max"}}) {
     const auto row = plan_program({root}, rows);
-    const auto &last = row.stages.back().kernel;
+    const auto &stage = row.stages.back();
+    const auto &last = stage.kernel;
     check(last.plan.stages[0].schedule.kind == ScheduleKind::CudaTreeRow, std::string(kind) + " runs as a CUDA row stage");
-    const auto name = "row_stage_" + std::to_string(row.stages.size() - 1) + "_reduce_" + kind + "_2x1";
-    check(last.kernel_name == name, "a CUDA row stage is named " + name + ", not " + last.kernel_name);
+    const auto expected_label = "row_stage_" + std::to_string(row.stages.size() - 1) + "_reduce_" + kind + "_2x1";
+    const auto expected_kernel = std::string("row_reduce_") + kind + "_2x1";
+    check(stage.label == expected_label, "a CUDA row stage label is " + expected_label + ", not " + stage.label);
+    check(last.kernel_name == expected_kernel, "a CUDA row stage kernel is named " + expected_kernel + ", not " + last.kernel_name);
+    check(last.launches.size() == 1 && last.launches[0].entry_name == stage_name(expected_kernel, 0),
+          "a CUDA row stage entry uses the canonical kernel name");
+    (void)cuda_detail::prepare_cuda_access(last, {false});
   }
+}
+
+void cuda_stage_deduplication() {
+  GenerateOptions cuda;
+  cuda.backend = genType::CUDA;
+  cuda.kernel_name = "step";
+  cuda.schedule = ScheduleMode::Default;
+
+  auto build_layers = [&](int layers) {
+    auto x = tensor({4, 16}, pattern(64, 5));
+    auto y = x;
+    for (int l = 0; l < layers; ++l) {
+      auto w = tensor({16, 16}, pattern(256, l + 1));
+      auto b = tensor({16}, pattern(16, l + 10));
+      y = relu(matmul(y, w) + b);
+      y = y - mean(y, {1}, true);
+    }
+    auto plan = plan_program({y}, cuda);
+    append_program_copy(plan, plan.results[0], cuda);
+    append_program_copy(plan, plan.results[0], cuda);
+    return plan;
+  };
+
+  const auto two = build_layers(2);
+  const auto four = build_layers(4);
+  check(four.stages.size() > two.stages.size(), "4 layers produce more stages than 2 layers");
+
+  auto kernels_of = [](const ProgramPlan &plan) {
+    std::vector<GeneratedKernel> out;
+    out.reserve(plan.stages.size());
+    for (const auto &stage : plan.stages) out.push_back(stage.kernel);
+    return out;
+  };
+  for (size_t i = 0; i < four.stages.size(); ++i) {
+    const auto &stage = four.stages[i];
+    const std::string prefix = "step_stage_" + std::to_string(i) + "_";
+    check(stage.label.rfind(prefix, 0) == 0, "CUDA stage " + std::to_string(i) + " keeps its stage-indexed label");
+    check(stage.kernel.kernel_name.find("step_stage_") == std::string::npos,
+          "CUDA stage kernel_name does not embed stage index: " + stage.kernel.kernel_name);
+    check(stage.kernel.source.find("step_stage_") == std::string::npos,
+          "CUDA stage source does not embed stage index");
+    (void)cuda_detail::prepare_cuda_access(stage.kernel, {false});
+  }
+
+  const auto merged_two = cuda_detail::merge_program_sources(kernels_of(two));
+  const auto merged_four = cuda_detail::merge_program_sources(kernels_of(four));
+  check(merged_two.unique_kernels < two.stages.size(),
+        "2-layer CUDA program deduplicates repeated stages");
+  check(merged_four.unique_kernels == merged_two.unique_kernels,
+        "doubling identical layers keeps unique CUDA kernel count constant (" +
+            std::to_string(merged_two.unique_kernels) + " vs " + std::to_string(merged_four.unique_kernels) + ")");
+  check(merged_four.source == merged_two.source,
+        "doubling identical layers produces identical merged NVRTC source");
+  check(merged_four.stage_entries.size() == four.stages.size(), "stage_entries matches stage count");
+  check(merged_four.stage_entries[four.stages.size() - 1] == merged_four.stage_entries[four.stages.size() - 2],
+        "duplicate copy stages resolve to the same exported entry symbol");
+
+  // Two distinct kernels with the same stage_summary (matmul_4x16) must get
+  // distinct namespaces and distinct exported entry symbols.
+  auto a1 = tensor({4, 8}, pattern(32, 1)), b1 = tensor({8, 16}, pattern(128, 2));
+  auto a2 = tensor({4, 12}, pattern(48, 3)), b2 = tensor({12, 16}, pattern(192, 4));
+  const auto same_summary = plan_program({matmul(a1, b1), matmul(a2, b2)}, cuda);
+  check(same_summary.stages.size() == 2, "two independent matmuls plan as two stages");
+  check(same_summary.stages[0].kernel.kernel_name == same_summary.stages[1].kernel.kernel_name,
+        "distinct matmuls with matching output shape share the same canonical kernel_name");
+  check(same_summary.stages[0].kernel.source != same_summary.stages[1].kernel.source,
+        "distinct K dimensions produce distinct CUDA source");
+  const auto merged_same = cuda_detail::merge_program_sources(kernels_of(same_summary));
+  check(merged_same.unique_kernels == 2, "distinct sources with the same summary are not merged");
+  check(merged_same.stage_entries[0][0] != merged_same.stage_entries[1][0],
+        "distinct sources with the same summary get distinct exported entry symbols");
+
+  // CudaOp stages are excluded from merged translation units so each keeps its own module.
+  const CudaOp op{"__device__ void id(const float *x, float *out) { if (threadIdx.x < 4) out[threadIdx.x] = x[threadIdx.x]; }",
+                  "id", 1, 4};
+  auto v = tensor({4}, {1, 2, 3, 4});
+  const auto with_op = plan_program({cuda_op(op, {v}, {4}) + tensor(1.0f)}, cuda);
+  const auto merged_op = cuda_detail::merge_program_sources(kernels_of(with_op));
+  size_t excluded = 0;
+  for (size_t i = 0; i < with_op.stages.size(); ++i)
+    if (with_op.stages[i].kernel.plan.stages[0].schedule.kind == ScheduleKind::CudaOp) {
+      check(merged_op.stage_entries[i].empty(), "CudaOp stage stays excluded from merged TU");
+      ++excluded;
+    }
+  check(excluded == 1, "found one CudaOp stage excluded from merging");
+
+  // Standalone generate() keeps its existing naming untouched.
+  const auto standalone = generate(v * tensor(2.0f), cuda);
+  check(standalone.kernel_name == "step" && standalone.launches.size() == 1 &&
+            standalone.launches[0].entry_name == "step_stage_0",
+        "standalone generate() keeps its existing naming");
 }
 // A program splits between its kernels only while every kernel's source is
 // the renderer's, since one kernel may read what another declares.
@@ -723,7 +824,7 @@ int main(int argc, char **argv) {
     check(!options.native.work_root.empty() && !options.native.compiler.empty() && !hog.empty(), "test arguments");
     fs::remove_all(options.native.work_root);
     fs::create_directories(options.native.work_root);
-    differential(); transaction(); edges(); borrowed_inputs(); borrowed_state(); in_place_state(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); split_program(); combined_module();
+    differential(); transaction(); edges(); borrowed_inputs(); borrowed_state(); in_place_state(); borrowed_results(); recycled_storage(); traced_placeholders(); stage_names(); cuda_stage_deduplication(); split_program(); combined_module();
     memory_limit(hog, false);
     memory_limit(hog, true);
     cached_module(); parallel_stages();

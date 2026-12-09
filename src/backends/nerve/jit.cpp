@@ -176,9 +176,24 @@ std::string nerve_detail::cubin_cache_key(std::string_view source, std::string_v
   return cuda_detail::ptx_cache_key(source, nvrtc_options(target), major, minor, cuda_detail::cache_fingerprint());
 }
 
+namespace nerve_detail {
+struct LoadedCubin {
+  Cubin cubin;
+  std::shared_ptr<Gpu> state;
+  Control code;
+
+  ~LoadedCubin() noexcept {
+    if (!state) return;
+    std::lock_guard lock(state->mutex);
+    state->give_control(code);
+  }
+};
+}
+
 struct NerveKernel::Impl {
   GeneratedKernel kernel;
   std::shared_ptr<Gpu> state;
+  std::shared_ptr<const LoadedCubin> shared_code;
   std::shared_ptr<const Work> work;
   std::vector<Memory> owned;
   std::vector<std::uint64_t> own;
@@ -258,17 +273,27 @@ struct NerveKernel::Impl {
     own_inputs_and_output = true;
   }
 
-  void load(const Cubin &cubin, bool timed) {
+  void load(const Cubin *cubin_ptr, bool timed, const Control *shared_code_control = nullptr,
+            std::string_view stage_label = {}) {
     const auto &bindings = kernel.bindings;
     const Generation &generation = *state->generation;
     const qmd::Format &format = *generation.descriptor;
     const std::uint64_t qmd_bytes = descriptor_bytes(format);
     const std::uint32_t driver_parameter_bytes = generation.parameters.words * 4;
     std::vector<const KernelLaunch *> active;
-    Work runs{"running " + kernel.kernel_name, {}};
+    for (const auto &launch : kernel.launches)
+      if (launch.grid_x) active.push_back(&launch);
+    Work runs{"running " + (stage_label.empty() ? kernel.kernel_name : std::string(stage_label)), {}};
+    if (active.empty()) {
+      allocate_scratch();
+      bound = own;
+      work = std::make_shared<const Work>(std::move(runs));
+      return;
+    }
+    const Cubin &cubin = *cubin_ptr;
     std::uint32_t stack = 0;
-    for (const auto &launch : kernel.launches) {
-      if (!launch.grid_x) continue;
+    for (size_t i = 0; i < active.size(); ++i) {
+      const KernelLaunch &launch = *active[i];
       const auto found = cubin.kernels.find(launch.entry_name);
       if (found == cubin.kernels.end())
         reject("the source defines no extern \"C\" __global__ function " + launch.entry_name);
@@ -287,8 +312,10 @@ struct NerveKernel::Impl {
         reject(launch.entry_name + " asks for a launch this GPU cannot run: grid " + std::to_string(launch.grid_x) +
                ", block " + std::to_string(launch.block_x));
       stack = std::max(stack, k.stack_bytes);
-      active.push_back(&launch);
-      runs.stages.push_back({launch.entry_name});
+      std::string name = stage_label.empty()
+                             ? launch.entry_name
+                             : (active.size() == 1 ? std::string(stage_label) : stage_name(std::string(stage_label), i));
+      runs.stages.push_back({std::move(name)});
     }
     state->need_stack(stack + stack_reserved_bytes);
     allocate_scratch();
@@ -297,14 +324,22 @@ struct NerveKernel::Impl {
     stride = 0;
     for (const KernelLaunch *launch : active)
       stride = std::max(stride, qmd_bytes + round_up(cubin.kernels.at(launch->entry_name).constant0.size(), 256));
-    blocks_at = cubin.image.size();
-    control = state->take_control(blocks_at + stride * active.size(), 4096);
+    std::uint64_t code_base = 0;
+    if (shared_code_control) {
+      blocks_at = 0;
+      control = state->take_control(stride * active.size(), 256);
+      code_base = shared_code_control->address;
+    } else {
+      blocks_at = cubin.image.size();
+      control = state->take_control(blocks_at + stride * active.size(), 4096);
+      std::memcpy(control.host, cubin.image.data(), cubin.image.size());
+      cubin.relocate(control.host, control.address);
+      code_base = control.address;
+    }
     if (timed && !active.empty()) stamps = state->allocate_pinned(sizeof(Stamp) * (active.size() + 1));
-    std::memcpy(control.host, cubin.image.data(), cubin.image.size());
-    cubin.relocate(control.host, control.address);
     for (size_t i = 0; i < active.size(); ++i) {
       const CubinKernel &k = cubin.kernels.at(active[i]->entry_name);
-      runs.stages[i].code_address = control.address + k.text_offset;
+      runs.stages[i].code_address = code_base + k.text_offset;
       runs.stages[i].code_bytes = k.text_bytes;
     }
     work = std::make_shared<const Work>(std::move(runs));
@@ -314,7 +349,7 @@ struct NerveKernel::Impl {
       const KernelLaunch &launch = *active[i];
       const CubinKernel &k = cubin.kernels.at(launch.entry_name);
       const std::uint64_t descriptor_address = control.address + blocks_at + i * stride;
-      const std::uint64_t constants_address = descriptor_address + qmd_bytes, code = control.address + k.text_offset;
+      const std::uint64_t constants_address = descriptor_address + qmd_bytes, code = code_base + k.text_offset;
       std::uint8_t *constants = blocks.data() + i * stride + qmd_bytes;
       std::memcpy(constants, k.constant0.data(), k.constant0.size());
       write_driver_parameters(constants, generation.parameters, launch);
@@ -352,7 +387,7 @@ struct NerveKernel::Impl {
       };
       constant_buffer(0, constants_address, k.constant0.size());
       for (const auto *list : {&cubin.constants, &k.constants})
-        for (const CubinConstants &c : *list) constant_buffer(c.index, control.address + c.offset, c.bytes);
+        for (const CubinConstants &c : *list) constant_buffer(c.index, code_base + c.offset, c.bytes);
       write_when_finished(q.data(), format.release0, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1),
                           qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
       if (i + 1 < active.size()) {
@@ -439,7 +474,7 @@ NerveKernel NerveKernel::compile(GeneratedKernel kernel, const NerveOptions &opt
   {
     std::lock_guard lock(impl->state->mutex);
     impl->state->throw_if_poisoned();
-    impl->load(cubin, options.stage_timing);
+    impl->load(&cubin, options.stage_timing);
   }
   impl->capture.id = source_capture::compiled(impl->kernel);
   return NerveKernel(std::move(impl));
@@ -564,6 +599,44 @@ void NerveKernel::run_device(std::span<const NerveDeviceInput> inputs, NerveDevi
 
 namespace nerve_detail {
 std::shared_ptr<Gpu> ProgramAccess::state(const NerveContext &context) { return context.checked(); }
+
+std::shared_ptr<const LoadedCubin> ProgramAccess::load_cubin(const std::shared_ptr<Gpu> &device,
+                                                             const std::string &source,
+                                                             const std::filesystem::path &compile_cache_directory) {
+  auto loaded = std::make_shared<LoadedCubin>();
+  loaded->cubin = read_cubin(cached_cubin(source, device->generation->target, compile_cache_directory));
+  loaded->state = device;
+  if (!loaded->cubin.image.empty()) {
+    std::lock_guard lock(device->mutex);
+    device->throw_if_poisoned();
+    loaded->code = device->take_control(loaded->cubin.image.size(), 4096);
+    std::memcpy(loaded->code.host, loaded->cubin.image.data(), loaded->cubin.image.size());
+    loaded->cubin.relocate(loaded->code.host, loaded->code.address);
+    _mm_sfence();
+    device->caches_stale = true;
+  }
+  return loaded;
+}
+
+NerveKernel ProgramAccess::instantiate(GeneratedKernel kernel, const std::shared_ptr<const LoadedCubin> &loaded,
+                                       const NerveOptions &options, std::string_view stage_label) {
+  if (kernel.backend != genType::CUDA) reject("NerveKernel needs a CUDA kernel");
+  if (kernel.bindings.empty() || kernel.bindings.back().role != BufferRole::Output) reject("kernel has no output binding");
+  auto impl = std::make_unique<NerveKernel::Impl>();
+  impl->state = options.context ? options.context->checked() : NerveContext::create(options.device).checked();
+  impl->shared_code = loaded;
+  impl->kernel = std::move(kernel);
+  impl->replacements.resize(impl->kernel.bindings.size());
+  impl->uploads.resize(impl->kernel.bindings.size());
+  {
+    std::lock_guard lock(impl->state->mutex);
+    impl->state->throw_if_poisoned();
+    impl->load(loaded ? &loaded->cubin : nullptr, options.stage_timing, loaded ? &loaded->code : nullptr, stage_label);
+  }
+  impl->capture.id = source_capture::compiled(impl->kernel);
+  return NerveKernel(std::move(impl));
+}
+
 bool ProgramAccess::has_launches(const NerveKernel &kernel) { return !kernel.impl->launches.empty(); }
 
 const std::vector<Work::Stage> &ProgramAccess::stages(const NerveKernel &kernel) { return kernel.impl->work->stages; }

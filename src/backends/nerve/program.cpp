@@ -7,6 +7,7 @@
 #include "backends/nerve/device_internal.hpp"
 #include "backends/nerve/program_internal.hpp"
 #include "runtime/program_storage.hpp"
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <cstdint>
@@ -15,6 +16,8 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <string_view>
+#include <unordered_map>
 
 namespace nerve_detail {
 namespace {
@@ -110,9 +113,18 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan program, NerveOptio
   p.device = ProgramAccess::state(context);
   p.timed = options.stage_timing;
   p.stages.reserve(plan.stages.size());
+  std::unordered_map<std::string_view, std::shared_ptr<const LoadedCubin>> cubins;
+  const NerveOptions stage_options{options.device, context, options.compile_cache_directory, options.stage_timing};
   for (const auto &stage : plan.stages) {
-    p.stages.push_back(NerveKernel::compile(
-        stage.kernel, NerveOptions{options.device, context, options.compile_cache_directory, options.stage_timing}));
+    const bool has_active = std::any_of(stage.kernel.launches.begin(), stage.kernel.launches.end(),
+                                        [](const KernelLaunch &l) { return l.grid_x != 0; });
+    std::shared_ptr<const LoadedCubin> loaded;
+    if (has_active) {
+      auto &entry = cubins[stage.kernel.source];
+      if (!entry) entry = ProgramAccess::load_cubin(p.device, stage.kernel.source, options.compile_cache_directory);
+      loaded = entry;
+    }
+    p.stages.push_back(ProgramAccess::instantiate(stage.kernel, loaded, stage_options, stage.label));
     if (ProgramAccess::has_launches(p.stages.back())) p.chain.push_back(p.stages.size() - 1);
   }
   Work runs{"running a program of " + std::to_string(plan.stages.size()) + " stages", {}};

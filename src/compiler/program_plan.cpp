@@ -79,15 +79,17 @@ ValueId append_stage(ProgramPlan &result, const StagePlan &own,
   StagePlan local{cut.at(own.value.get()), own.compute ? cut.at(own.compute.get()) : nullptr,
                   0, {}, own.schedule, own.reason};
   GenerateOptions stage_options = options;
+  const std::string summary = stage_summary(local);
+  std::string label = stage_name(options.kernel_name, result.stages.size()) + '_' + summary;
   stage_options.kernel_name =
-      stage_name(options.kernel_name, result.stages.size()) + '_' + stage_summary(local);
+      options.backend == genType::CUDA ? options.kernel_name + '_' + summary : label;
   auto kernel = kernel_detail::render_plan(
       schedule_detail::one_stage_plan(std::move(local), options.backend,
                                       sum_order(options.schedule, options.backend)),
       stage_options);
   const ValueId destination = result.values.size();
   result.values.push_back({own.value->shape, {}});
-  ProgramStage stage{std::move(kernel), {}};
+  ProgramStage stage{std::move(kernel), {}, no_value, std::move(label)};
   for (const auto &binding : stage.kernel.bindings) {
     if (binding.role == BufferRole::Input)
       stage.binding_values.push_back(inputs.at(binding.input.get()));
@@ -361,7 +363,7 @@ void scatter_states_in_place(ProgramPlan &plan,
           id = stage.binding_values[old.argument_index];
       binding_values.push_back(id);
     }
-    stage = {std::move(kernel), std::move(binding_values), state};
+    stage = {std::move(kernel), std::move(binding_values), state, std::move(stage.label)};
   }
 }
 
@@ -384,9 +386,14 @@ ValueId append_program_copy(ProgramPlan &plan, ValueId source,
     placeholder->tensor = plan.values[source].input;
   auto local = plan_stages(placeholder, options.backend, options.schedule);
   GenerateOptions stage_options = options;
-  stage_options.kernel_name = stage_name(options.kernel_name, plan.stages.size()) + '_' +
-                              stage_summary(local.stages.at(0));
-  ProgramStage stage{kernel_detail::render_plan(std::move(local), stage_options), {}};
+  const std::string summary = stage_summary(local.stages.at(0));
+  std::string label = stage_name(options.kernel_name, plan.stages.size()) + '_' + summary;
+  stage_options.kernel_name =
+      options.backend == genType::CUDA ? options.kernel_name + '_' + summary : label;
+  ProgramStage stage{kernel_detail::render_plan(std::move(local), stage_options),
+                     {},
+                     no_value,
+                     std::move(label)};
   const ValueId destination = plan.values.size();
   for (const auto &binding : stage.kernel.bindings)
     stage.binding_values.push_back(binding.role == BufferRole::Input

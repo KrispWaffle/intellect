@@ -6,6 +6,16 @@
 #include "backends/cuda/scratch_plan.hpp"
 
 namespace cuda_detail {
+struct MergedProgramSource {
+  std::string source;
+  // For each stage: exported symbol name per launch when merged into source,
+  // or empty when the stage keeps its own module (CudaOp) or has no launches.
+  std::vector<std::vector<std::string>> stage_entries;
+  size_t unique_kernels = 0;
+};
+
+MergedProgramSource merge_program_sources(std::span<const GeneratedKernel> kernels);
+
 struct ProgramModule {
   std::vector<CudaJitKernel> stages;
   CudaTimings times;
