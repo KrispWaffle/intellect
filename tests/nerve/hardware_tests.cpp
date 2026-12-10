@@ -96,6 +96,10 @@ static void nan_and_signed_zero_comparisons() {
   nan_row_values[5] = qnan;
   const auto nan_rows = tensor({2, 64}, nan_row_values);
   const auto u8_rows = packed({2, 64}, StorageType::U8, std::vector<std::uint8_t>(128, 0));
+  const auto zero_rows = tensor({4, 8}, std::vector<float>(32, 0.0f));
+  const auto x_rows = tensor({4, 4}, {-1.0f, -2.0f, -3.0f, -4.0f, 1.0f, 2.0f, 3.0f, 4.0f,
+                                      -0.0f, +0.0f, -0.5f, 0.5f, qnan, -1.0f, 1.0f, 0.0f});
+  const auto k1 = maximum(tensor(1.0f), tensor(1.0f));
   const std::vector<std::pair<std::string, TensorPtr>> cases = {
       {"minimum(-a, abs(x))", minimum(tensor(-a), abs(x))},
       {"minimum(abs(x), +0)", minimum(abs(x), tensor(0.0f))},
@@ -105,6 +109,11 @@ static void nan_and_signed_zero_comparisons() {
       {"row where(u8, u8 - sum, maximum(u8, -0))",
        where(u8_rows, u8_rows - sum(u8_rows, {1}, true), maximum(u8_rows, tensor(-0.0f)))},
       {"where(less(x, 0), 1, -0)", where(less(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f))},
+      {"where(less(x, +0), x, +0)", where(less(x, tensor(0.0f)), x, tensor(0.0f))},
+      {"where(less(x, -0), x, +0)", where(less(x, tensor(-0.0f)), x, tensor(0.0f))},
+      {"max(where(mask, 1, 1 * -0))", max(where(zero_rows, tensor(1.0f), tensor(1.0f) * tensor(-0.0f)), {1})},
+      {"max(1 / where(x < 0, k1 * -0, k1))",
+       max(tensor(1.0f) / where(less(x_rows, tensor(0.0f)), k1 * tensor(-0.0f), k1), {1})},
       {"minimum(where(less(x, 0), -0, 5), 1)",
        minimum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(5.0f)), tensor(1.0f))},
   };

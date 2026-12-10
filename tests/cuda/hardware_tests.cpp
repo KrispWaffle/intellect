@@ -327,6 +327,10 @@ public:
     const auto e4m3 = packed({8}, StorageType::E4M3, {0x7f, 0xff, 0x00, 0x80, 0x38, 0xb8, 0x7e, 0xfe});
     const auto e2m1 = packed({8}, StorageType::E2M1, {0x80, 0x91, 0xa2, 0xf7});
     const auto finite_rows = tensor({2, 64}, std::vector<float>(128, 1.0f));
+    const auto zero_rows = tensor({4, 8}, std::vector<float>(32, 0.0f));
+    const auto x_rows = tensor({4, 4}, {-1.0f, -2.0f, -3.0f, -4.0f, 1.0f, 2.0f, 3.0f, 4.0f,
+                                        -0.0f, +0.0f, -0.5f, 0.5f, qnan, -1.0f, 1.0f, 0.0f});
+    const auto u8_4x4 = packed({4, 4}, StorageType::U8, std::vector<std::uint8_t>(16, 1));
     std::vector<float> nan_row_values(128, 2.0f);
     nan_row_values[5] = qnan;
     nan_row_values[67] = nqnan;
@@ -363,12 +367,30 @@ public:
       same(maximum(less(x, tensor(0.0f)), tensor(-0.0f)), optimize, "maximum(less(x, 0), -0)");
       same(where(less(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f)), optimize, "where(less(x, 0), 1, -0)");
       same(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(1.0f)), optimize, "where(less(x, 0), -0, 1)");
+      same(where(less(x, tensor(0.0f)), x, tensor(0.0f)), optimize, "where(less(x, +0), x, +0)");
+      same(where(less(x, tensor(-0.0f)), x, tensor(0.0f)), optimize, "where(less(x, -0), x, +0)");
+      same(where(less(x, tensor(0.0f)), tensor(0.0f), x), optimize, "where(less(x, +0), +0, x)");
+      same(where(less(tensor(0.0f), x), x, tensor(-0.0f)), optimize, "where(less(+0, x), x, -0)");
+      same(where(equal(equal(less(x, tensor(0.0f)), tensor(0.0f)), tensor(0.0f)), x, tensor(0.0f)),
+           optimize, "where(!!less(x, +0), x, +0)");
+      same(where(less(e2m1, tensor(0.0f)), e2m1, tensor(0.0f)), optimize, "where(less(e2m1, +0), e2m1, +0)");
+      const auto neg_abs = tensor(-1.0f) * abs(x);
+      same(where(less(neg_abs, tensor(0.0f)), neg_abs, tensor(0.0f)), optimize,
+           "where(less(-abs(x), +0), -abs(x), +0)");
       same(where(equal(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f)), optimize, "where(equal(x, 0), 1, -0)");
       same(where(x, tensor(1.0f), tensor(-0.0f)), optimize, "where(x, 1, -0)");
       same(where(x, tensor(-1.0f), tensor(-0.0f)), optimize, "where(x, -1, -0)");
       same(where(x, tensor(-0.0f), tensor(-1.0f)), optimize, "where(x, -0, -1)");
       same(where(less(x, tensor(0.0f)), tensor(1.0f), tensor(0.0f) * tensor(-1.0f)), optimize,
            "where(less(x, 0), 1, 0 * -1)");
+      same(max(where(zero_rows, tensor(1.0f), tensor(1.0f) * tensor(-0.0f)), {1}), optimize,
+           "max(where(mask, 1, 1 * -0))");
+      const auto k1 = maximum(tensor(1.0f), tensor(1.0f));
+      same(max(tensor(1.0f) / where(less(x_rows, tensor(0.0f)), k1 * tensor(-0.0f), k1), {1}),
+           optimize, "max(1 / where(x < 0, k1 * -0, k1))");
+      const auto eq_u8 = equal(u8_4x4, u8_4x4);
+      same(min(where(less(x_rows, tensor(0.0f)), eq_u8 * tensor(-0.0f), eq_u8) * tensor(1.0f), {1}),
+           optimize, "min(where(x < 0, eq(u8) * -0, eq(u8)) * 1)");
       same(minimum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(5.0f)), tensor(1.0f)), optimize,
            "minimum(where(less(x, 0), -0, 5), 1)");
       same(maximum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(-5.0f)), tensor(-1.0f)), optimize,
@@ -381,6 +403,13 @@ public:
          "row stage minimum(abs(x), +0)", row);
     same((finite_rows - sum(finite_rows, {1}, true)) + less(tensor(-a), abs(nan_rows)), true,
          "row stage less(-a, abs(x))", row);
+    std::vector<float> zero_sign_rows(128, 0.0f);
+    for (size_t i = 0; i < zero_sign_rows.size(); i += 2)
+      zero_sign_rows[i] = -0.0f;
+    const auto zrows = tensor({2, 64}, zero_sign_rows);
+    const auto zbase = zrows - sum(zrows, {1}, true);
+    same(where(zbase, zbase, where(less(zrows, tensor(0.0f)), zrows, tensor(0.0f))), true,
+         "row stage where(less(x, +0), x, +0)", row);
     std::cout << "CUDA NaN and signed-zero comparisons: " << checks << " checks passed\n";
   }
 };
