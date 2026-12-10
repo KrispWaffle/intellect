@@ -228,9 +228,11 @@ int main() {
   program no longer needs share buffers, as on CUDA. A resident program
   keeps two buffers per state tensor and swaps them after each call, or one
   buffer for a state it is asked to
-  [update in place](api.md#states-updated-in-place). The swap
-  rewrites those buffers' addresses in the stages that read or write them and
-  asks the GPU to drop what it cached of them, in the same submission.
+  [update in place](api.md#states-updated-in-place). A program with swapped
+  state builds each stage's launch descriptors and constant buffers twice when
+  it compiles, once with each buffer of every pair, and alternates between the
+  two chains, so a swap rewrites nothing and the GPU keeps its caches. A
+  program without swapped state builds one chain.
 - A call uploads its inputs, and a captured tensor only when its `version`
   moved since its last upload, then downloads its outputs. An input or output
   of up to 4 KiB, such as a learning rate, Adam's correction scalars or a loss,
@@ -484,11 +486,15 @@ flowchart LR
   first launch waits for the GPU to go idle and writes the run's start the same way. The host clears them
   before the run and reads them after the run's sequence number arrives.
 - **Transfers.** `upload` and `download` of a device buffer, the inputs and
-  output `run` moves, and a program's values over 4 KiB go through 8 MiB of
-  pinned host memory and the GPU's copy engine, one piece at a time. Each
-  piece is a submission on a channel of its own that the host waits for
-  before writing the next, so that channel has one command slot. A program's
-  small inputs and outputs [skip the copy engine](#run-a-program).
+  output `run` moves, and a program's values over 4 KiB go through two 8 MiB
+  buffers of pinned host memory and the GPU's copy engine, in pieces of up to
+  8 MiB. Each piece is a submission on a channel of its own with two command
+  slots, one per buffer, so the host copies a piece into or out of one buffer
+  while the copy engine moves the other, and waits for a buffer's previous
+  piece before reusing it. The copy engine runs the pieces in order. A
+  program's download waits for the program once, then copies each value
+  straight into the caller's span. A program's small inputs and outputs
+  [skip the copy engine](#run-a-program).
 
 `run_device` with the buffers of the previous call rewrites nothing. With
 other buffers it waits for the queued runs, then rewrites their addresses in
@@ -499,7 +505,7 @@ every stage's constant buffer and asks the GPU to drop what it cached of them.
 | What | Size | Where |
 |---|---|---|
 | Kernel stacks | 162 MiB on an RTX 5070 for kernels with small frames; grows with the largest frame | GPU, allocated by the first compile |
-| Transfer staging | 8 MiB | Host, pinned |
+| Transfer staging | 16 MiB, two buffers of 8 MiB | Host, pinned |
 | Stage timestamps | 16 bytes per launch plus 16, rounded up to 4 KiB, for each kernel or program stage compiled with stage timing | Host, pinned |
 | Control memory (rings, code, launch descriptors) | 2 MiB slabs, as needed | GPU, mapped into the process |
 | Each device buffer and scratch buffer | Its size, rounded up to 4 KiB, or to 2 MiB from 8 MiB | GPU |
