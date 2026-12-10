@@ -176,6 +176,58 @@ static void constant_tie_sources() {
   check(cuda_detail::prepare_cuda_access(chain, {.reuse_scratch = true})->verified_access(),
         "shielded constant arithmetic keeps verified buffer access");
 }
+static void nan_and_signed_zero_sources() {
+  const auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6}), y = tensor({2, 3}, {6, 5, 4, 3, 2, 1});
+  const auto mask = tensor({2, 3}, {1, 0, 1, 0, 1, 0});
+  const auto u8 = packed({4}, StorageType::U8, {0, 1, 100, 255});
+  const auto rows = tensor({2, 64}, std::vector<float>(128, 1.0f));
+  const auto a = tensor(std::bit_cast<float>(0x3fd6e74au));
+
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+    GenerateOptions cuda{genType::CUDA};
+    cuda.schedule = mode;
+    for (const auto &[name, root] :
+         {std::pair{"minimum(-a, abs(x))", minimum(-a, abs(x))},
+          {"less(-a, abs(x))", less(-a, abs(x))},
+          {"row stage abs", (rows - sum(rows, {1}, true)) + minimum(-a, abs(rows))}}) {
+      const auto gen = generate(root, cuda);
+      check(gen.source.find("fabsf(") == std::string::npos &&
+                gen.source.find("intellect_abs(") != std::string::npos,
+            std::string(name) + " avoids PTX abs.f32");
+      check(gen.source.find("intellect_select(") == std::string::npos,
+            std::string(name) + " keeps direct select for non-zero constants");
+      check(cuda_detail::prepare_cuda_access(gen, {.reuse_scratch = true})->verified_access(),
+            std::string(name) + " keeps verified buffer access");
+    }
+    for (const auto &[name, root] :
+         {std::pair{"x + y", x + y},
+          {"relu(x)", relu(x)},
+          {"minimum(x, y)", minimum(x, y)},
+          {"where(mask, x, y)", where(mask, x, y)},
+          {"leaky_relu(x)", nn::leaky_relu(x)},
+          {"pad(x, +0)", pad(x, {{1, 1}, {0, 0}}, 0.0f)}}) {
+      const auto source = generate(root, cuda).source;
+      check(source.find("intellect_abs(") == std::string::npos &&
+                source.find("intellect_select(") == std::string::npos,
+            std::string(name) + " emits neither abs nor bitwise select helper");
+    }
+    for (const auto &[name, root] :
+         {std::pair{"maximum(u8, -0)", maximum(u8, tensor(-0.0f))},
+          {"where(x, 1, -0)", where(x, tensor(1.0f), tensor(-0.0f))},
+          {"minimum(where(x<0, -0, 5), 1)",
+           minimum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(5.0f)), tensor(1.0f))},
+          {"row stage where(x, 1, -0)",
+           (rows - sum(rows, {1}, true)) + where(rows, tensor(1.0f), tensor(-0.0f))}}) {
+      const auto gen = generate(root, cuda);
+      check(gen.source.find("intellect_select(") != std::string::npos,
+            std::string(name) + " uses bitwise select");
+      check(cuda_detail::prepare_cuda_access(gen, {.reuse_scratch = true})->verified_access(),
+            std::string(name) + " keeps verified buffer access");
+    }
+    const auto empty = generate(minimum(-a, abs(zeros({0}))), cuda);
+    check(empty.launches.empty() && empty.source.empty(), "empty minimum(-a, abs(empty)) emits no launches");
+  }
+}
 static void scheduled_sources() {
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
     for (bool optimize : {false, true}) for (const auto &c : schedule_cases()) {
@@ -786,6 +838,7 @@ int main() {
 #endif
     scratch_reuse_qualifiers();
     constant_tie_sources();
+    nan_and_signed_zero_sources();
     scheduled_sources();
     reduction_sources();
     row_sources();

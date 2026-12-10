@@ -288,6 +288,103 @@ public:
   }
 };
 
+class NanAndSignedZeroHardwareTests {
+  static float f(uint32_t bits) { return std::bit_cast<float>(bits); }
+  static void same(const std::shared_ptr<Tensor> &expr, bool optimize, const std::string &name,
+                   std::optional<ScheduleKind> kind = std::nullopt) {
+    CompileOptions c;
+    c.backend = Backend::C;
+    c.graph.emplace();
+    c.graph->optimize = optimize;
+    const auto reference = Kernel::compile(expr, c).run();
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+      GenerateOptions o{genType::CUDA};
+      o.optimize = optimize;
+      o.schedule = mode;
+      auto generated = generate(expr, o);
+      if (kind && mode == ScheduleMode::Default)
+        check(std::any_of(generated.launches.begin(), generated.launches.end(),
+                          [&](const auto &l) { return l.schedule.kind == *kind; }),
+              name + " runs its expected schedule");
+      const std::string label = name + (optimize ? " optimized" : " unoptimized") +
+                                (mode == ScheduleMode::Baseline ? " baseline" : " default");
+      const auto actual = CudaJitKernel::compile(std::move(generated), shared_options(true)).run();
+      equal_bits(actual, reference, label + " against C");
+    }
+  }
+public:
+  static void run() {
+    const float a = f(0x3fd6e74au);
+    const float qnan = std::numeric_limits<float>::quiet_NaN();
+    const float nqnan = f(0xffc00001u);
+    const float snan = f(0x7f800001u);
+    const float inf = std::numeric_limits<float>::infinity();
+    const auto x = tensor({10}, {qnan, nqnan, snan, -0.0f, +0.0f, -1.0f, +1.0f, -5.0f, -inf, +inf});
+    const auto x4 = tensor({4}, {qnan, nqnan, +0.0f, -0.0f});
+    const auto u8 = packed({8}, StorageType::U8, {0, 1, 2, 0, 10, 255, 0, 5});
+    const auto u4 = packed({8}, StorageType::U4, {0x10, 0x02, 0xfa, 0x50});
+    const auto e8m0 = packed({8}, StorageType::E8M0, {255, 0, 1, 127, 128, 254, 255, 127});
+    const auto e4m3 = packed({8}, StorageType::E4M3, {0x7f, 0xff, 0x00, 0x80, 0x38, 0xb8, 0x7e, 0xfe});
+    const auto e2m1 = packed({8}, StorageType::E2M1, {0x80, 0x91, 0xa2, 0xf7});
+    const auto finite_rows = tensor({2, 64}, std::vector<float>(128, 1.0f));
+    std::vector<float> nan_row_values(128, 2.0f);
+    nan_row_values[5] = qnan;
+    nan_row_values[67] = nqnan;
+    const auto nan_rows = tensor({2, 64}, nan_row_values);
+    const auto u8_rows = packed({2, 64}, StorageType::U8, std::vector<std::uint8_t>(128, 0));
+    std::vector<float> big_values(1024, 2.0f);
+    big_values[513] = qnan;
+    const auto big = tensor({1024}, big_values);
+    const auto row = ScheduleKind::CudaTreeRow;
+
+    for (bool optimize : {false, true}) {
+      same(minimum(tensor(-a), abs(x)), optimize, "minimum(-a, abs(x))");
+      same(minimum(abs(x), tensor(-a)), optimize, "minimum(abs(x), -a)");
+      same(minimum(abs(x), tensor(0.0f)), optimize, "minimum(abs(x), +0)");
+      same(minimum(abs(x), tensor(-0.0f)), optimize, "minimum(abs(x), -0)");
+      same(maximum(tensor(a), -abs(x)), optimize, "maximum(a, -abs(x))");
+      same(less(tensor(-a), abs(x)), optimize, "less(-a, abs(x))");
+      same(where(less(tensor(-a), abs(x)), tensor(2.0f), tensor(3.0f)), optimize,
+           "where(less(-a, abs(x)), 2, 3)");
+      same(min(pad(abs(x4), {{1, 0}}, -a)), optimize, "min(pad(abs(x), -a))");
+      same(min(pad(abs(x4), {{0, 1}}, 0.0f)), optimize, "min(pad(abs(x), +0))");
+      same(min(minimum(tensor(-a), abs(big))), optimize, "tree min(minimum(-a, abs(big)))");
+      same(minimum(tensor(-a), sqrt(x)), optimize, "minimum(-a, sqrt(x))");
+      same(minimum(tensor(-a), exp(x)), optimize, "minimum(-a, exp(x))");
+      same(minimum(tensor(-a), x * x), optimize, "minimum(-a, x * x)");
+      same(minimum(tensor(-a), e8m0), optimize, "minimum(-a, e8m0)");
+      same(minimum(tensor(-1000.0f), e4m3), optimize, "minimum(-1000, e4m3)");
+      same(maximum(e2m1, tensor(-0.0f)), optimize, "maximum(e2m1, -0)");
+      same(minimum(e2m1, tensor(0.0f)), optimize, "minimum(e2m1, +0)");
+      same(maximum(u8, tensor(-0.0f)), optimize, "maximum(u8, -0)");
+      same(maximum(u4, tensor(-0.0f)), optimize, "maximum(u4, -0)");
+      same(where(u8_rows, u8_rows - sum(u8_rows, {1}, true), maximum(u8_rows, tensor(-0.0f))),
+           optimize, "row where(u8, u8 - sum, maximum(u8, -0))", row);
+      same(maximum(less(x, tensor(0.0f)), tensor(-0.0f)), optimize, "maximum(less(x, 0), -0)");
+      same(where(less(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f)), optimize, "where(less(x, 0), 1, -0)");
+      same(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(1.0f)), optimize, "where(less(x, 0), -0, 1)");
+      same(where(equal(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f)), optimize, "where(equal(x, 0), 1, -0)");
+      same(where(x, tensor(1.0f), tensor(-0.0f)), optimize, "where(x, 1, -0)");
+      same(where(x, tensor(-1.0f), tensor(-0.0f)), optimize, "where(x, -1, -0)");
+      same(where(x, tensor(-0.0f), tensor(-1.0f)), optimize, "where(x, -0, -1)");
+      same(where(less(x, tensor(0.0f)), tensor(1.0f), tensor(0.0f) * tensor(-1.0f)), optimize,
+           "where(less(x, 0), 1, 0 * -1)");
+      same(minimum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(5.0f)), tensor(1.0f)), optimize,
+           "minimum(where(less(x, 0), -0, 5), 1)");
+      same(maximum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(-5.0f)), tensor(-1.0f)), optimize,
+           "maximum(where(less(x, 0), -0, -5), -1)");
+      same(minimum(tensor(-a), abs(zeros({0}))), optimize, "empty minimum(-a, abs(empty))");
+    }
+    same((finite_rows - sum(finite_rows, {1}, true)) + minimum(tensor(-a), abs(nan_rows)), true,
+         "row stage minimum(-a, abs(x))", row);
+    same((finite_rows - sum(finite_rows, {1}, true)) + minimum(abs(nan_rows), tensor(0.0f)), true,
+         "row stage minimum(abs(x), +0)", row);
+    same((finite_rows - sum(finite_rows, {1}, true)) + less(tensor(-a), abs(nan_rows)), true,
+         "row stage less(-a, abs(x))", row);
+    std::cout << "CUDA NaN and signed-zero comparisons: " << checks << " checks passed\n";
+  }
+};
+
 static void matches(const std::vector<float> &got, const std::vector<float> &want, float tolerance,
                     const std::string &name, double reorder = 0) {
   check(got.size() == want.size(), name + " size");
@@ -2250,6 +2347,7 @@ int main(int argc,char **argv) {
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
     ConstantDivisionHardwareTests::run();
     if (!schedule_only) ConstantTieHardwareTests::run();
+    if (!schedule_only) NanAndSignedZeroHardwareTests::run();
     size_t runs=0, reductions=0, trees=0, failures=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
     std::set<std::string> reordered;
     auto stricts=strict_schedule_cases();

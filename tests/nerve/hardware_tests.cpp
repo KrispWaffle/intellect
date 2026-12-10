@@ -84,6 +84,52 @@ static void numeric_corpus() {
   std::cout << "nerve numeric corpus: " << runs << " kernels, " << launches << " launches, " << reordered << " with reordered sums\n";
 }
 
+static void nan_and_signed_zero_comparisons() {
+  const float a = std::bit_cast<float>(0x3fd6e74au);
+  const float qnan = std::bit_cast<float>(0x7fc00000u);
+  const float nqnan = std::bit_cast<float>(0xffc00001u);
+  const float snan = std::bit_cast<float>(0x7f800001u);
+  const auto x = tensor({8}, {qnan, nqnan, snan, -0.0f, +0.0f, -1.0f, +1.0f, -5.0f});
+  const auto x4 = tensor({4}, {qnan, nqnan, +0.0f, -0.0f});
+  const auto finite_rows = tensor({2, 64}, std::vector<float>(128, 1.0f));
+  std::vector<float> nan_row_values(128, 2.0f);
+  nan_row_values[5] = qnan;
+  const auto nan_rows = tensor({2, 64}, nan_row_values);
+  const auto u8_rows = packed({2, 64}, StorageType::U8, std::vector<std::uint8_t>(128, 0));
+  const std::vector<std::pair<std::string, TensorPtr>> cases = {
+      {"minimum(-a, abs(x))", minimum(tensor(-a), abs(x))},
+      {"minimum(abs(x), +0)", minimum(abs(x), tensor(0.0f))},
+      {"less(-a, abs(x))", less(tensor(-a), abs(x))},
+      {"min(pad(abs(x), -a))", min(pad(abs(x4), {{1, 0}}, -a))},
+      {"row minimum(-a, abs(x))", (finite_rows - sum(finite_rows, {1}, true)) + minimum(tensor(-a), abs(nan_rows))},
+      {"row where(u8, u8 - sum, maximum(u8, -0))",
+       where(u8_rows, u8_rows - sum(u8_rows, {1}, true), maximum(u8_rows, tensor(-0.0f)))},
+      {"where(less(x, 0), 1, -0)", where(less(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f))},
+      {"minimum(where(less(x, 0), -0, 5), 1)",
+       minimum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(5.0f)), tensor(1.0f))},
+  };
+  NerveOptions nerve;
+  nerve.context = shared_context();
+  for (const auto &[name, expr] : cases) {
+    for (bool optimize : {false, true}) {
+      CompileOptions c;
+      c.backend = Backend::C;
+      c.graph.emplace();
+      c.graph->optimize = optimize;
+      const auto reference = Kernel::compile(expr, c).run();
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        GenerateOptions go{genType::CUDA};
+        go.optimize = optimize;
+        go.schedule = mode;
+        const auto actual = NerveKernel::compile(generate(expr, go), nerve).run();
+        equal_bits(actual, reference,
+                   "nerve " + name + (optimize ? " opt" : " unopt") +
+                       (mode == ScheduleMode::Baseline ? " baseline" : " default"));
+      }
+    }
+  }
+}
+
 static void large_graphs_match_cuda() {
   HostRandom rng(20261116);
   auto input = [&](std::vector<int> shape) {
@@ -1906,6 +1952,7 @@ int main(int argc, char **argv) {
     host_visible_values();
     chained_stages_see_previous_stage_writes();
     numeric_corpus();
+    nan_and_signed_zero_comparisons();
     large_graphs_match_cuda();
     many_pointer_arguments();
     contexts_release();
