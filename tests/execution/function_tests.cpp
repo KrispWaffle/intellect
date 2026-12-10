@@ -304,7 +304,8 @@ void cuda_construction() {
   copies.compile.cuda.reuse_device_buffers = false;
   invalid([&] { jit(identity, copies); }, "CUDA function without persistent buffers");
   FunctionOptions timed{Device::cuda(0)};
-  timed.compile.cuda.graphs = timed.compile.cuda.stage_timing = true;
+  timed.compile.cuda.graphs = true;
+  timed.compile.cuda.stage_timing = true;
   invalid([&] { jit(identity, timed); }, "CUDA function graphs with stage timing");
   for (FunctionOptions elsewhere : {cpu(), FunctionOptions{Device::cuda(0)}}) {
     elsewhere.compile.nerve.stage_timing = true;

@@ -131,8 +131,14 @@ prerequisites.
 tensor on its first use, after `bind_input` or `reset_inputs` changes it, and
 when its `version` moved since its last upload; it uploads a borrowed span on
 every run. Without it, every run uploads every input (see
-[unchanged inputs](#unchanged-inputs)). Shapes are fixed; a new shape needs a
-new compile.
+[unchanged inputs](#unchanged-inputs)). Host transfers up to 32 MiB stage
+through reusable pinned host memory (`cuMemAllocHost`) owned by the kernel or
+program, so small and medium uploads stay asynchronous without caller-lifetime
+waits and downloads avoid an extra pageable copy in the driver. Transfers over
+32 MiB stream directly on upload and use a temporary staging buffer on download.
+If a stream fails to drain, pinned staging is abandoned to the owning context's
+destruction rather than freed while in flight. Shapes are fixed; a new shape
+needs a new compile.
 
 | Call | Behavior |
 |---|---|
@@ -566,18 +572,26 @@ bytes and slots.
 
 ## CUDA graph replay
 
-Off by default. Set `CudaJitOptions::graphs = true`, or `options.cuda.graphs =
-true` for `Kernel::compile`, to replay a kernel's launches as one CUDA graph
-instead of one `cuLaunchKernel` per stage:
+Enabled automatically for multi-launch kernels and programs when
+`CudaJitOptions::graphs` (or `options.cuda.graphs` for `Kernel::compile` and
+`jit()`) is unset, `reuse_device_buffers` is `true`, and `stage_timing` is
+`false`:
 
 ```cpp
 CompileOptions options{Device::cuda(0)};
-options.cuda.graphs = true;
 auto kernel = Kernel::compile(nn::log_softmax(x), options);
 kernel.run();                   // captures the stage launches, then replays them
 kernel.run();                   // replays without capturing
 kernel.cuda().graphs().replays; // 2
 ```
+
+`graphs` is a `std::optional<bool>`:
+
+| `graphs` | Behavior |
+|---|---|
+| Unset (default) | Captures and replays when the kernel or program has more than one launch, `reuse_device_buffers` is `true`, and `stage_timing` is `false`. Single-launch kernels, `reuse_device_buffers = false`, `stage_timing = true`, and `run_batched_into` stay on direct launches without error. |
+| `true` | Forces graph capture and replay even for one launch or `reuse_device_buffers = false`. Rejected together with `stage_timing = true` or `run_batched_into`. |
+| `false` | Always uses direct `cuLaunchKernel` launches. |
 
 A graph is only valid for the device pointers it captured, so each run checks them:
 
@@ -602,9 +616,11 @@ flowchart TD
   `run_device` with the same buffers. Per-call allocation or alternating resident
   outputs recapture on most runs: still correct, but little benefit.
 - **Counters.** `kernel.graphs()` reports `captures` (including the first),
-  `updates` (captures applied in place) and `replays`. All stay zero with graphs off.
+  `updates` (captures applied in place) and `replays`. All stay zero when graphs
+  are inactive.
 - **Failures and timing.** A failed capture leaves no graph, so the next run
-  tries again. `timings().execution_ms` measures only the replay.
+  tries again. When GPU timing is enabled, `timings().execution_ms` measures
+  only the replay.
 
 Graphs remove per-launch CPU overhead, not the stages themselves or the host
 transfers of `run`/`run_into`. They help most for small multi-stage programs on
@@ -612,11 +628,27 @@ resident buffers.
 [examples/basics/function_jit.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/basics/function_jit.cpp)
 compares both on a 10-stage layer norm and log-softmax.
 
+## GPU timing
+
+CUDA timing events (`cuEventRecord`, `cuEventSynchronize`, and
+`cuEventElapsedTime`) are skipped by default so steady-state runs pay no event
+overhead and `timings().execution_ms` stays `0`. Untimed `ProgramExecutor`
+runs submit launches asynchronously on their stream and synchronize on download
+or explicit `sync()`. `CudaJitKernel::run_device()` still synchronizes its
+stream before returning.
+
+GPU event timing activates when any of these is enabled:
+
+- `CudaJitOptions::timing = true` (or `options.cuda.timing = true`), which
+  populates `timings().execution_ms` for the whole launch sequence.
+- `CudaJitOptions::stage_timing = true` (or `options.cuda.stage_timing = true`),
+  which also records an event after each launch into `timings().stage_ms`.
+- Visualization tracing (`viz::enabled()`) or `intellect profile`.
+
 ## Per-stage timing
 
-`timings().execution_ms` covers a run's whole launch sequence. Set
-`CudaJitOptions::stage_timing = true`, or `options.cuda.stage_timing = true` for
-`Kernel::compile`, to also record an event after each launch:
+Set `CudaJitOptions::stage_timing = true`, or `options.cuda.stage_timing = true`
+for `Kernel::compile`, to record an event after each launch:
 
 ```cpp
 CompileOptions options{Device::cuda(0)};
@@ -634,8 +666,10 @@ kernel.cuda().timings().stage_ms; // one GPU time per launch, in launch order
   stage timing off, as
   [examples/benchmarks/kernel_analysis.cpp](https://github.com/KrispWaffle/intellect/blob/main/examples/benchmarks/kernel_analysis.cpp)
   does.
-- Stage timing needs direct launches: `Kernel::compile` rejects it together with
-  `graphs`. Runs without launches leave `stage_ms` empty.
+- Stage timing needs direct launches. When `graphs` is unset, `stage_timing`
+  falls back cleanly to direct launches; `Kernel::compile` and `jit()` reject
+  `stage_timing = true` together with explicit `graphs = true`. Runs without
+  launches leave `stage_ms` empty.
 - A timed Program's stages appear as `stage` rows in
   [`intellect profile`](cli.md#profiling-normal-execution), each the sum of its
   launches' entries. A standalone kernel's launch times stay in `stage_ms`.

@@ -365,6 +365,7 @@ CompileOptions variant_options(const Options &o, const std::string &variant,
   if (o.cuda) {
     options.cuda.context = context;
     options.cuda.reuse_scratch = variant == "default-reuse";
+    options.cuda.timing = true;
   }
   return options;
 }

@@ -34,6 +34,7 @@ public:
     CudaJitOptions result;
     result.device = options.device;
     result.reuse_device_buffers = reuse;
+    result.timing = true;
     result.compile_cache_directory = options.cache_directory;
     return result;
   }

@@ -166,8 +166,10 @@ int main(int argc, char **argv)
     auto logits = model.forward(reshape(x, {context}));
     auto loss = nn::sparse_categorical_crossentropy(logits, reshape(y, {context}));
     CompileOptions options{cuda ? Device::cuda(0) : Device::cpu()};
-    if (cuda)
+    if (cuda) {
       options.cuda.context = CudaContext::create(0);
+      options.cuda.timing = inspect;
+    }
     std::cout << "Transformer: " << (cuda ? "CUDA" : "CPU") << ", context " << context
               << ", width " << config.width << ", " << config.heads << " heads, "
               << config.layers << " layers, vocabulary " << vocab << ", "

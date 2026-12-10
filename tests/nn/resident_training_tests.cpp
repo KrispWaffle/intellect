@@ -95,7 +95,7 @@ void parity(bool adam) {
           "Adam commits exactly five steps");
   if (cuda) {
     const auto &graphs = resident.cuda_graphs();
-    if (options.cuda.graphs) {
+    if (options.cuda.graphs == true) {
       check(graphs.captures == 2, "two parity graphs captured");
       check(graphs.replays == 5, "whole program replayed five times");
     } else {
@@ -134,7 +134,7 @@ void embedding_training() {
   resident.download_state();
   compare(a.table->values(), b.table->values(), "embedding table parity");
   check(copy(a.table) != initial, "embedding training moved the table");
-  if (cuda && options.cuda.graphs)
+  if (cuda && options.cuda.graphs == true)
     check(resident.cuda_graphs().replays == 4, "embedding program replayed four times");
 }
 
@@ -178,7 +178,7 @@ void scheduled_training(bool adam) {
   compare(p->values(), q->values(), "scheduled optimizer updates match Baseline", state_tolerance);
   if (adam)
     check(static_cast<nn::Adam &>(*optimizer).steps() == 4, "scheduled Adam advances four steps");
-  if (cuda && options.cuda.graphs) {
+  if (cuda && options.cuda.graphs == true) {
     check(actual.cuda_graphs().captures == 2 && actual.cuda_graphs().replays == 4,
           "scheduled training replays both state parities");
   }

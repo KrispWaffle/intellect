@@ -272,6 +272,82 @@ CUresult DeviceAllocation::clear(ContextOperation &operation) noexcept {
   return result;
 }
 void DeviceAllocation::abandon() noexcept { value = 0; }
+#endif
+
+PinnedBuffer::PinnedBuffer(std::shared_ptr<ContextState> state)
+    : owner(std::move(state)) {}
+PinnedBuffer::~PinnedBuffer() noexcept { release(); }
+PinnedBuffer::PinnedBuffer(PinnedBuffer &&other) noexcept
+    : owner(std::move(other.owner)) {
+#if INTELLECT_ENABLE_CUDA
+  value = other.value;
+  bytes_capacity = other.bytes_capacity;
+  other.value = nullptr;
+  other.bytes_capacity = 0;
+#endif
+}
+PinnedBuffer &PinnedBuffer::operator=(PinnedBuffer &&other) noexcept {
+  if (this == &other) return *this;
+  release();
+  owner = std::move(other.owner);
+#if INTELLECT_ENABLE_CUDA
+  value = other.value;
+  bytes_capacity = other.bytes_capacity;
+  other.value = nullptr;
+  other.bytes_capacity = 0;
+#endif
+  return *this;
+}
+void PinnedBuffer::release() noexcept {
+#if INTELLECT_ENABLE_CUDA
+  if (!value) return;
+  try {
+    ContextOperation operation(owner, true);
+    clear(operation);
+  } catch (...) {
+    value = nullptr;
+    bytes_capacity = 0;
+  }
+#endif
+}
+#if INTELLECT_ENABLE_CUDA
+char *PinnedBuffer::data() const noexcept { return static_cast<char *>(value); }
+size_t PinnedBuffer::capacity() const noexcept { return bytes_capacity; }
+void PinnedBuffer::ensure(ContextOperation &operation, size_t bytes) {
+  if (&operation.state() != owner.get())
+    throw std::logic_error("cuda device: invalid pinned buffer owner");
+  if (bytes <= bytes_capacity) return;
+  const size_t previous = bytes_capacity;
+  if (value) {
+    auto freed = clear(operation);
+    check(freed, "cuMemFreeHost", owner.get());
+  }
+  size_t target = std::max(bytes, size_t(4096));
+  if (bytes <= max_pinned_staging && previous)
+    target = std::min(max_pinned_staging, std::max(target, previous * 2));
+  void *fresh = nullptr;
+  check(cuMemAllocHost(&fresh, target), "cuMemAllocHost", owner.get());
+  value = fresh;
+  bytes_capacity = target;
+}
+CUresult PinnedBuffer::clear(ContextOperation &operation) noexcept {
+  if (!value) return CUDA_SUCCESS;
+  if (&operation.state() != owner.get()) {
+    owner->poisoned = true;
+    value = nullptr;
+    bytes_capacity = 0;
+    return CUDA_ERROR_INVALID_CONTEXT;
+  }
+  auto result = cuMemFreeHost(value);
+  cleanup_result(result, *owner);
+  value = nullptr;
+  bytes_capacity = 0;
+  return result;
+}
+void PinnedBuffer::abandon() noexcept {
+  value = nullptr;
+  bytes_capacity = 0;
+}
 void cleanup_result(CUresult result, ContextState &state) noexcept {
   if (fatal(result)) state.poisoned = true;
 }
@@ -314,6 +390,11 @@ void execution_sync(ContextOperation &operation, CUevent event) {
   check(result, "cuEventSynchronize", &operation.state());
   if (test::fault(test::FaultPoint::ExecutionSync))
     check(CUDA_ERROR_LAUNCH_FAILED, "cuEventSynchronize injected", &operation.state());
+}
+void execution_stream_sync(ContextOperation &operation, CUstream stream) {
+  check(stream_sync(stream), "cuStreamSynchronize", &operation.state());
+  if (test::fault(test::FaultPoint::ExecutionSync))
+    check(CUDA_ERROR_LAUNCH_FAILED, "cuStreamSynchronize injected", &operation.state());
 }
 #endif
 

@@ -395,10 +395,15 @@ static void graphs() {
   CallerContexts caller;
   auto x = ramp({4, 8}, 0.25f);
   auto expr = nn::log_softmax(x * tensor(0.5f));
-  auto direct = Kernel::compile(expr, Device::cuda(0));
-  check(direct.generated().launches.size() > 1, "graph test program has several launches");
-  auto expected = direct.run();
-  check(!direct.cuda().graphs().captures && !direct.cuda().graphs().replays, "graphs are opt-in");
+  auto auto_graphed = Kernel::compile(expr, Device::cuda(0));
+  check(auto_graphed.generated().launches.size() > 1, "graph test program has several launches");
+  auto expected = auto_graphed.run();
+  check(auto_graphed.cuda().graphs().captures == 1 && auto_graphed.cuda().graphs().replays == 1,
+        "multi-stage kernels enable graphs by default");
+  auto direct_opts = on_gpu(true); direct_opts.cuda.graphs = false;
+  auto direct = Kernel::compile(expr, direct_opts);
+  equal_bits(direct.run(), expected, "explicit graphs=false matches default graph result");
+  check(!direct.cuda().graphs().captures && !direct.cuda().graphs().replays, "explicit graphs=false disables graphs");
   for (bool reuse : {true, false}) {
     auto o = on_gpu(reuse); o.cuda.graphs = true;
     auto k = Kernel::compile(expr, o);
@@ -581,7 +586,8 @@ static void function_program() {
   }
   check(f.traces() == 1, "CUDA function traced once");
   const auto *timings = f.cuda_timings(shapes);
-  check(timings && timings->upload_ms > 0 && timings->execution_ms > 0, "program timings of the last call");
+  check(timings && timings->upload_ms > 0 && timings->execution_ms == 0,
+        "untimed program records upload timing without event execution timing");
 
   auto g = jit([&](const TensorList &in) -> TensorList { return {in.at(0) + w}; }, Device::cuda(0));
   auto x = ramp({16, 64}, 1.0f);
@@ -797,6 +803,153 @@ static void function_download_timing() {
             std::to_string(large_ms) + " ms for the large output alone");
 }
 
+static void default_graphs_timing_and_call_into() {
+  CallerContexts caller;
+  auto x = ramp({4, 8}, 0.25f);
+  auto single = Kernel::compile(x * tensor(2.0f) + tensor(1.0f), Device::cuda(0));
+  check(single.generated().launches.size() == 1, "single-stage test kernel has one launch");
+  {
+    ScopedDriverProbe probe;
+    const auto out = single.run();
+    equal_bits(out, Kernel::compile(x * tensor(2.0f) + tensor(1.0f), Device::cpu()).run(),
+               "single-stage default run matches CPU");
+    check(!single.cuda().graphs().captures && !single.cuda().graphs().replays,
+          "single-stage kernel does not capture a graph by default");
+    check(calls(probe.counters(), DriverCall::EventSync) == 0 &&
+              single.cuda().timings().execution_ms == 0.0,
+          "single-stage default run skips timing events");
+  }
+
+  auto multi_expr = nn::log_softmax(x * tensor(0.5f));
+  auto multi = Kernel::compile(multi_expr, Device::cuda(0));
+  check(multi.generated().launches.size() > 1, "multi-stage default kernel has several launches");
+  {
+    ScopedDriverProbe probe;
+    const auto first = multi.run();
+    const auto second = multi.run();
+    equal_bits(first, second, "default graphed kernel repeats deterministically");
+    check(multi.cuda().graphs().captures == 1 && multi.cuda().graphs().replays == 2,
+          "multi-stage kernel captures once and replays by default");
+    check(calls(probe.counters(), DriverCall::EventSync) == 0 &&
+              multi.cuda().timings().execution_ms == 0.0,
+          "multi-stage default kernel skips timing events");
+  }
+
+  CompileOptions timed_opts{Device::cuda(0)};
+  timed_opts.cuda.timing = true;
+  auto timed = Kernel::compile(multi_expr, timed_opts);
+  {
+    ScopedDriverProbe probe;
+    timed.run();
+    check(calls(probe.counters(), DriverCall::EventSync) == 1 &&
+              timed.cuda().timings().execution_ms > 0.0,
+          "explicit timing=true records GPU execution_ms");
+  }
+
+  CompileOptions stage_opts{Device::cuda(0)};
+  stage_opts.cuda.stage_timing = true;
+  auto staged = Kernel::compile(multi_expr, stage_opts);
+  staged.run();
+  check(!staged.cuda().graphs().captures && !staged.cuda().graphs().replays &&
+            staged.cuda().timings().stage_ms.size() == staged.generated().launches.size(),
+        "stage_timing with unset graphs falls back to direct launches");
+
+  {
+    auto batched_k = Kernel::compile(multi_expr, Device::cuda(0));
+    std::vector<float> out(static_cast<size_t>(x->numel()), 0.0f);
+    std::vector<float> single_out = multi.run();
+    batched_k.cuda().run_batched_into(out, 3);
+    equal_bits(out, single_out, "run_batched_into falls back cleanly when graphs is unset");
+    CompileOptions explicit_g{Device::cuda(0)};
+    explicit_g.cuda.graphs = true;
+    auto graphed_k = Kernel::compile(multi_expr, explicit_g);
+    rejects<std::invalid_argument>([&] { graphed_k.cuda().run_batched_into(out, 3); },
+                                   "run_batched_into still rejects explicit graphs=true");
+  }
+
+  std::vector<std::shared_ptr<Tensor>> caps;
+  caps.reserve(32);
+  for (int i = 0; i < 32; ++i)
+    caps.push_back(ramp({4, 8}, 0.0625f * static_cast<float>(i + 1)));
+  auto state0 = ramp({4, 8}, -0.25f);
+  auto state1 = ramp({4, 8}, 0.125f);
+  for (bool resident : {true, false}) {
+    const std::string tag = resident ? "resident" : "nonresident";
+    FunctionOptions fo{Device::cuda(0)};
+    fo.write_back = {state0, state1};
+    fo.resident = resident;
+    auto fn = jit([&](const TensorList &in) -> TensorList {
+      auto acc = in.at(0) + state0 + state1;
+      for (const auto &c : caps) acc = acc + c;
+      auto probs = nn::log_softmax(acc);
+      return {probs, state0 + tensor(0.01f), state1 - tensor(0.01f)};
+    }, fo);
+    auto unused = ramp({4, 8}, 2.0f);
+    auto out = zeros({4, 8});
+    fn.call_into({x, unused}, {out});
+    {
+      ScopedDriverProbe probe;
+      fn.call_into({x, unused}, {out});
+      const auto c = probe.counters();
+      check(calls(c, DriverCall::ContextPush) == 1 && calls(c, DriverCall::ContextPop) == 1,
+            tag + " call_into uses a single ContextOperation");
+      check(calls(c, DriverCall::EventSync) == 0,
+            tag + " default call_into skips timing events");
+      check(fn.cuda_timings({{4, 8}, {4, 8}})->execution_ms == 0.0,
+            tag + " default call_into leaves execution_ms zero");
+    }
+    const auto *gi = fn.cuda_graphs({{4, 8}, {4, 8}});
+    check(gi && gi->captures >= 1 && gi->replays >= 2,
+          tag + " multi-stage function enables graphs by default");
+
+    rejects<std::invalid_argument>([&] { fn.call_into({x, unused}, {caps.front()}); },
+                                   tag + " rejects output aliasing first captured tensor");
+    rejects<std::invalid_argument>([&] { fn.call_into({x, unused}, {caps[16]}); },
+                                   tag + " rejects output aliasing middle captured tensor");
+    rejects<std::invalid_argument>([&] { fn.call_into({x, unused}, {caps.back()}); },
+                                   tag + " rejects output aliasing last captured tensor");
+    rejects<std::invalid_argument>([&] { fn.call_into({x, unused}, {state0}); },
+                                   tag + " rejects output aliasing write_back tensor");
+    rejects<std::invalid_argument>([&] { fn.call_into({x, unused}, {x}); },
+                                   tag + " rejects output aliasing read input");
+    fn.call_into({x, unused}, {unused});
+
+    caps[15]->shape = {8, 4};
+    rejects<std::invalid_argument>([&] { fn.call_into({x, unused}, {out}); },
+                                   tag + " rejects mutated captured shape after cache warm");
+    caps[15]->shape = {4, 8};
+    caps[15]->op = Op::ADD;
+    rejects<std::invalid_argument>([&] { fn.call_into({x, unused}, {out}); },
+                                   tag + " rejects mutated captured op after cache warm");
+    caps[15]->op = Op::ARRAY;
+    state1->shape = {8, 4};
+    rejects<std::invalid_argument>([&] { fn.call_into({x, unused}, {out}); },
+                                   tag + " rejects mutated write_back shape after cache warm");
+    state1->shape = {4, 8};
+    state1->op = Op::ADD;
+    rejects<std::invalid_argument>([&] { fn.call_into({x, unused}, {out}); },
+                                   tag + " rejects mutated write_back op after cache warm");
+    state1->op = Op::ARRAY;
+    fn.call_into({x, unused}, {out});
+  }
+
+  FunctionOptions timed_fn_opts{Device::cuda(0)};
+  timed_fn_opts.compile.cuda.timing = true;
+  auto timed_fn = jit([&](const TensorList &in) -> TensorList {
+    return {nn::log_softmax(in.at(0) * tensor(0.5f))};
+  }, timed_fn_opts);
+  auto out = zeros({4, 8});
+  timed_fn.call_into({x}, {out});
+  {
+    ScopedDriverProbe probe;
+    timed_fn.call_into({x}, {out});
+    check(calls(probe.counters(), DriverCall::EventSync) == 1 &&
+              timed_fn.cuda_timings({{4, 8}})->execution_ms > 0.0,
+          "CompiledFunction with cuda.timing=true records execution_ms");
+  }
+  caller.preserved("default graphs, timing, and call_into");
+}
+
 int main(int argc, char **argv) {
   try {
     bool required = false;
@@ -824,6 +977,7 @@ int main(int argc, char **argv) {
     function_program();
     changed_inputs();
     function_download_timing();
+    default_graphs_timing_and_call_into();
     if (work.empty()) throw std::runtime_error("missing --work-root");
     ptx_cache(work);
     std::cout << "Execution CUDA: " << checks << " checks passed\n";

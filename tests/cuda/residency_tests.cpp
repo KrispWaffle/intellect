@@ -88,9 +88,9 @@ static void batched_host_launches() {
   auto before = probe.counters();
   kernel.run_batched_into(output,1);
   auto after = probe.counters();
-  check(delta(before,after,DriverCall::HtoD) == 0 && delta(before,after,DriverCall::StreamSync) == 0 &&
+  check(delta(before,after,DriverCall::HtoD) == 0 && delta(before,after,DriverCall::StreamSync) == 1 &&
         delta(before,after,DriverCall::EventSync) == 1,
-        "a run with unchanged inputs waits only for its event");
+        "a run with unchanged inputs skips uploads and syncs event and pinned download");
   equal_bits(output,expected,"unchanged inputs keep dependent-stage results");
   before = probe.counters();
   rejects<std::invalid_argument>([&] { kernel.run_batched_into(output,0); },"zero batch repetitions");
@@ -295,7 +295,8 @@ static void empty_output_with_scratch(bool retain, bool sharing) {
     rejects<std::runtime_error>([&] { k.run_device(inputs.args,out); },"empty scratch fatal execution failure");
     after = probe.counters();
     check(out.initialized() && after.injected_failures == 2 &&
-          delta(before,after,DriverCall::EventSync) == 1,"empty output remains vacuously initialized after fatal drain");
+          delta(before,after,DriverCall::EventSync) == 0 &&
+          delta(before,after,DriverCall::StreamSync) >= 1,"empty output remains vacuously initialized after fatal drain");
     caller.preserved("empty scratch fatal execution"); before = probe.counters();
     rejects<std::runtime_error>([&] { peer.run_device(inputs.args,out); },"empty scratch poisoned peer");
     rejects<std::runtime_error>([&] { out.upload({}); },"poisoned empty upload");
@@ -478,7 +479,8 @@ static void cross_product(bool retain, bool sharing) {
   auto after = probe.counters();
   check(delta(before,after,DriverCall::Allocate) == info.allocations * (retain ? 1 : 3),"resident allocation retention count");
   check(delta(before,after,DriverCall::Free) == info.allocations * (retain ? 0 : 3),"resident scratch freed once per physical slot");
-  check(delta(before,after,DriverCall::Launch) == 3 * g.launches.size() &&
+  check((retain ? delta(before,after,DriverCall::GraphLaunch) == 3 && delta(before,after,DriverCall::Launch) == 0
+                : delta(before,after,DriverCall::Launch) == 3 * g.launches.size() && delta(before,after,DriverCall::GraphLaunch) == 0) &&
         delta(before,after,DriverCall::HtoD) == 0 && delta(before,after,DriverCall::DtoH) == 0 &&
         after.htod_bytes == 0 && after.dtoh_bytes == 0,"repeated resident launches have no hidden transfers");
   equal_bits(download(out),std::vector<float>(4,37.0f),"resident shared values");
@@ -522,6 +524,7 @@ static void host_observation() {
 static void faults(bool retain, bool sharing) {
   auto c = CudaContext::create(); auto g = chain();
   CudaJitOptions o; o.context = c; o.reuse_device_buffers = retain; o.reuse_scratch = sharing;
+  o.graphs = false;
   auto k = CudaJitKernel::compile(g,o); auto peer = CudaJitKernel::compile(g,o);
   Inputs inputs(c,g); auto out = c.allocate(g.bindings.back().shape);
   std::vector<float> sentinel(4,99); out.upload(sentinel);
@@ -549,7 +552,7 @@ static void faults(bool retain, bool sharing) {
   probe.fail_on(FaultPoint::ExecutionSync); before = probe.counters();
   rejects<std::runtime_error>([&] { k.run_device(inputs.args,out); },"injected fatal execution failure");
   after = probe.counters();
-  check(delta(before,after,DriverCall::EventSync) == 1 && delta(before,after,DriverCall::StreamSync) >= 1,
+  check(delta(before,after,DriverCall::EventSync) == 0 && delta(before,after,DriverCall::StreamSync) >= 1,
         "fatal synthetic failure follows a real execution drain");
   check(!out.initialized() && after.injected_failures == 3,"fatal failure invalidates output");
   before = probe.counters();
