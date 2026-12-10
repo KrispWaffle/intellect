@@ -14,7 +14,7 @@ std::filesystem::path private_temp_directory(std::string_view prefix);
 // Opens url in the default browser without waiting for it.
 void open_url(const std::string &url);
 
-[[noreturn]] void serve_http(const std::string &page, const std::string &json, int port,
+[[noreturn]] void serve_http(std::string page, std::string json, int port,
                 bool open_browser, const std::string &what);
 
 struct RelayOptions {

@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -1806,6 +1807,80 @@ socket_t connect_to(const std::string &host, const std::string &port, int second
   return connected;
 }
 
+struct ServedPage {
+  std::string page;
+  std::string json;
+};
+
+struct HandlerThreads {
+  std::mutex mutex;
+  std::list<std::thread> active;
+  std::list<std::thread> finished;
+  bool closing = false;
+
+  void reap() {
+    std::list<std::thread> done;
+    {
+      std::lock_guard lock(mutex);
+      done.splice(done.end(), finished);
+    }
+    for (std::thread &t : done)
+      t.join();
+  }
+
+  template <class Fn>
+  void start(Fn &&fn) {
+    reap();
+    std::lock_guard lock(mutex);
+    auto it = active.emplace(active.end());
+    try {
+      *it = std::thread([this, it, fn = std::forward<Fn>(fn)]() mutable {
+        struct Done {
+          HandlerThreads *owner;
+          std::list<std::thread>::iterator it;
+          ~Done() {
+            std::lock_guard lock(owner->mutex);
+            if (!owner->closing)
+              owner->finished.splice(owner->finished.end(), owner->active, it);
+          }
+        } done{this, it};
+        fn();
+      });
+    } catch (...) {
+      active.erase(it);
+      throw;
+    }
+  }
+
+  ~HandlerThreads() {
+    std::list<std::thread> all;
+    {
+      std::lock_guard lock(mutex);
+      closing = true;
+      all.splice(all.end(), finished);
+      all.splice(all.end(), active);
+    }
+    for (std::thread &t : all)
+      t.join();
+  }
+};
+
+void reject_busy(socket_t client) noexcept {
+  constexpr std::string_view response =
+      "HTTP/1.0 503 Service Unavailable\r\n"
+      "Content-Type: text/plain\r\n"
+      "Content-Length: 16\r\n"
+      "Cache-Control: no-store\r\n"
+      "Connection: close\r\n\r\n"
+      "busy; try again\n";
+  set_blocking(client, false);
+  send_all(client, response);
+  // Closing with unread data sends TCP RST instead of FIN; drain already-arrived request bytes first.
+  char discard[4096];
+  for (int i = 0; i < 16 && recv(client, discard, static_cast<int>(sizeof discard), 0) > 0; i++) {
+  }
+}
+
 }
 
 void open_url(const std::string &url) {
@@ -1847,25 +1922,41 @@ fs::path private_temp_directory(std::string_view prefix) {
   return make_private_directory(fs::temp_directory_path(), std::string(prefix) + "-");
 }
 
-[[noreturn]] void serve_http(const std::string &page, const std::string &json, int port,
+[[noreturn]] void serve_http(std::string page, std::string json, int port,
                 bool open_browser, const std::string &what) {
   start_sockets();
   Listener server;
   int bound = listen_on(server.socket, "127.0.0.1", port, 20);
+  auto served = std::make_shared<const ServedPage>(ServedPage{std::move(page), std::move(json)});
+  HandlerThreads threads;
   std::string url = "http://127.0.0.1:" + std::to_string(bound) + "/";
   std::cerr << "viz: serving " << what << " at " << url << " (Ctrl+C to stop)"
             << std::endl;
   if (open_browser)
     open_url(url);
+  bool warned_thread_limit = false;
   for (;;) {
     socket_t client = accept_socket(server.socket, nullptr, nullptr);
     if (!valid(client))
       continue;
     no_sigpipe(client);
-    std::thread([client, &page, &json] {
-      handle(client, page, json);
+    try {
+      threads.start([client, served] {
+        try {
+          handle(client, served->page, served->json);
+        } catch (...) {
+        }
+        close_socket(client);
+      });
+      warned_thread_limit = false;
+    } catch (const std::exception &e) {
+      reject_busy(client);
       close_socket(client);
-    }).detach();
+      if (!warned_thread_limit) {
+        std::cerr << "viz: cannot start a connection thread: " << e.what() << "\n";
+        warned_thread_limit = true;
+      }
+    }
   }
 }
 
