@@ -11,6 +11,7 @@
 #include "support/cuda_division_cases.hpp"
 #include "support/cuda_ops.hpp"
 #include "support/schedule_cases.hpp"
+#include <bit>
 #include <climits>
 #include <functional>
 #include <iostream>
@@ -102,6 +103,78 @@ static void scratch_reuse_qualifiers() {
   check(force_test_schedule(g,cuda_reduction_tile()) > 0,
         "scratch qualifier fixture uses tiled reductions");
   input_qualifiers(g);
+}
+static void constant_tie_sources() {
+  auto shielded = [](const std::string &source) {
+    check(source.find("__dadd_rn(") == std::string::npos && source.find("__dsub_rn(") == std::string::npos,
+          "constant arithmetic stays float32");
+    check(source.find("blockIdx.x >= gridDim.x") == std::string::npos,
+          "shield does not depend on blockIdx.x");
+    return source.find("blockIdx.y >= gridDim.y") != std::string::npos;
+  };
+  auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6}), y = tensor({2, 3}, {6, 5, 4, 3, 2, 1});
+  const auto a = tensor(std::bit_cast<float>(0x3fd6e74au)), b = tensor(std::bit_cast<float>(0xbf0f3c25u));
+  const auto u8 = packed({4}, StorageType::U8, {0, 1, 100, 255});
+  const auto e8m0 = packed({2, 3}, StorageType::E8M0, {0, 1, 127, 128, 254, 255});
+  const auto mask = tensor({2, 3}, {1, 0, 1, 0, 1, 0});
+  const auto zeros_1024 = tensor({1024}, std::vector<float>(1024, 0.0f));
+  std::vector<float> square(17 * 17);
+  for (size_t i = 0; i < square.size(); i++)
+    square[i] = static_cast<float>(i % 7);
+  const auto m = tensor({17, 17}, square);
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+    GenerateOptions cuda{genType::CUDA};
+    cuda.schedule = mode;
+    for (const auto &[name, root, intrinsic] :
+         {std::tuple{"x + y", x + y, "__fadd_rn("},
+          {"x + 1", x + tensor(1.0f), "__fadd_rn("},
+          {"x - y", x - y, "__fsub_rn("},
+          {"sum(x) + 1", sum(x, {1}) + tensor(1.0f), "__fadd_rn("},
+          {"x - row sums", x - sum(x, {1}, true), "__fsub_rn("},
+          {"sum(where(mask, x, y))", sum(where(mask, x, y)), "__fadd_rn("}}) {
+      const auto source = generate(root, cuda).source;
+      check(source.find(intrinsic) != std::string::npos && !shielded(source),
+            std::string(name) + " keeps plain float32 arithmetic");
+    }
+    for (const auto &[name, root] :
+         {std::pair{"maximum(a, a) + b", maximum(a, a) + b},
+          {"rows + maximum(a, a) + b", (x - sum(x, {1}, true)) + (maximum(a, a) + b)},
+          {"constant scatter_add", scatter_add(expand(a, {2, 2}), expand(tensor(0.0f), {1}), expand(b, {1, 2}))},
+          {"minimum(u8, b) + a", minimum(u8, b) + a},
+          {"pow(x, x < x) * a + b", pow(x, less(x, x)) * a + b},
+          {"walked scatter_add", scatter_add(expand(a, {8192, 8}), expand(tensor(0.0f), {4}), expand(b, {4, 8}))},
+          {"where(e8m0, a, x) + b", where(e8m0, a, x) + b},
+          {"where(mask, a, where(mask, x, a)) + b", where(mask, a, where(mask, x, a)) + b},
+          {"one-output tree min", min((maximum(a, a) + b) + zeros_1024)},
+          {"where equality arm add", sum(where(equal(x, a), x + b, x), {1})},
+          {"where equality non-arm sink", sum(where(equal(x, a), x + b, y), {1})}})
+      check(shielded(generate(root, cuda).source), std::string(name) + " shields its add");
+  }
+  {
+    const auto table = tensor({8, 64}, std::vector<float>(8 * 64, 1.0f));
+    const auto vals = tensor({4, 64}, std::vector<float>(4 * 64, 2.0f));
+    const auto ids = tensor({4}, {0.0f, 1.0f, 2.0f, 3.0f});
+    GenerateOptions def{genType::CUDA};
+    def.schedule = ScheduleMode::Default;
+    const auto scattered = generate(scatter_add(table, ids, vals), def);
+    check(scattered.launches.at(0).schedule.kind == ScheduleKind::CudaScatter &&
+              scattered.source.find("__fadd_rn(") != std::string::npos && !shielded(scattered.source),
+          "CudaScatter of arrays keeps plain float32 arithmetic");
+  }
+  const auto tiled = force_test_tiles(generate(matmul(m, m), {genType::CUDA})).source;
+  check(tiled.find("__syncthreads();") != std::string::npos && tiled.find("__fadd_rn(") != std::string::npos &&
+            !shielded(tiled),
+        "a padded tiled matmul keeps plain float32 arithmetic");
+  GenerateOptions unoptimized{genType::CUDA};
+  unoptimized.optimize = false;
+  check(shielded(generate(a + b, unoptimized).source), "unoptimized a + b shields its add");
+  auto v = sum(x, {1}, true) + (a + b);
+  for (int i = 0; i < 3; ++i)
+    v = sum(v, {1}, true) - (maximum(a, a) - b);
+  const auto chain = generate(v, unoptimized);
+  check(shielded(chain.source), "the stage chain shields constant arithmetic");
+  check(cuda_detail::prepare_cuda_access(chain, {.reuse_scratch = true})->verified_access(),
+        "shielded constant arithmetic keeps verified buffer access");
 }
 static void scheduled_sources() {
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
@@ -712,6 +785,7 @@ int main() {
     rejects([&]{ CudaJitKernel::compile(tensor(1.0f)); },"disabled Tensor compile");
 #endif
     scratch_reuse_qualifiers();
+    constant_tie_sources();
     scheduled_sources();
     reduction_sources();
     row_sources();
