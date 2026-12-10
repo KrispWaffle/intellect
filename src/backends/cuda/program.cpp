@@ -2,6 +2,7 @@
 #include "backends/cuda/program_internal.hpp"
 #include "runtime/program_storage.hpp"
 #include "runtime/capture_hooks.hpp"
+#include "viz/viz.hpp"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -49,11 +50,24 @@ struct ProgramExecutor::Impl {
   std::vector<bool> readable;
   std::vector<std::optional<std::uint64_t>> uploaded_versions;
   std::vector<ValueId> state_inputs;
+  std::vector<ValueId> external_inputs;
+  std::array<std::vector<size_t>, 2> non_inplace_output_slots;
+  std::array<std::vector<size_t>, 2> produced_slots;
+  std::vector<ValueId> result_poison_ids;
+  std::vector<std::uint32_t> seen_stamp;
+  std::uint32_t stamp = 0;
+  std::vector<const std::byte *> cached_captured_ptr;
+  std::vector<program_detail::ProgramUpload> changed_scratch;
+  std::vector<std::optional<std::uint64_t>> versions_scratch;
+  std::vector<const Tensor *> dropped_scratch;
+  std::vector<size_t> offsets_scratch;
   unsigned parity = 0;
   bool committable = false;
   bool usable = true;
   bool has_swaps = false;
   bool uploads_pending = false;
+  bool work_pending = false;
+  bool has_copies = false;
 #if INTELLECT_ENABLE_CUDA
   std::shared_ptr<ContextState> state;
   std::vector<CudaJitKernel> modules;
@@ -72,7 +86,11 @@ struct ProgramExecutor::Impl {
   std::vector<CUevent> launch_ends;
   std::array<CUgraphExec, 2> graph{};
   size_t launch_count = 0;
-  std::vector<char> download_staging;
+  std::optional<PinnedBuffer> upload_staging;
+  std::optional<PinnedBuffer> download_staging;
+  std::unique_ptr<char[]> fallback_download_staging;
+  size_t fallback_download_capacity = 0;
+  size_t upload_staging_used = 0;
 
   ~Impl() noexcept {
     if (!state) return;
@@ -80,6 +98,10 @@ struct ProgramExecutor::Impl {
       ContextOperation op(state, true);
       const auto drained = stream ? stream_sync(stream) : CUDA_SUCCESS;
       cleanup_result(drained, op.state());
+      const bool was_async_owner = op.state().last_async_stream == stream;
+      if (was_async_owner) op.state().last_async_stream = nullptr;
+      if (drained != CUDA_SUCCESS && has_copies && was_async_owner)
+        op.state().poisoned = true;
       if (drained != CUDA_SUCCESS)
         for (auto &module : modules) ProgramAccess::abandon(module);
       if (module && drained == CUDA_SUCCESS && unload_module(module, op.state()) != CUDA_SUCCESS)
@@ -95,16 +117,31 @@ struct ProgramExecutor::Impl {
       for (auto &slots : scratch) for (auto &s : slots) {
         if (drained == CUDA_SUCCESS) s.clear(op); else s.abandon();
       }
+      const bool host_safe = drained == CUDA_SUCCESS && usable;
+      if (upload_staging) { if (host_safe) upload_staging->clear(op); else upload_staging->abandon(); }
+      if (download_staging) { if (host_safe) download_staging->clear(op); else download_staging->abandon(); }
+      if (!host_safe) {
+        fallback_download_staging.release();
+        fallback_download_capacity = 0;
+      }
       for (auto e : stage_events) cleanup_result(cuEventDestroy(e), op.state());
       if (start) cleanup_result(cuEventDestroy(start), op.state());
       if (stop) cleanup_result(cuEventDestroy(stop), op.state());
       if (stream) cleanup_result(cuStreamDestroy(stream), op.state());
     } catch (...) {
+      if (state && state->last_async_stream == stream) {
+        state->last_async_stream = nullptr;
+        if (has_copies) state->poisoned = true;
+      }
       for (auto &module : modules) ProgramAccess::abandon(module);
       module = nullptr;
       for (auto &v : values) v.abandon();
       abandon_copies();
       for (auto &slots : scratch) for (auto &s : slots) s.abandon();
+      if (upload_staging) upload_staging->abandon();
+      if (download_staging) download_staging->abandon();
+      fallback_download_staging.release();
+      fallback_download_capacity = 0;
     }
   }
 
@@ -117,14 +154,37 @@ struct ProgramExecutor::Impl {
     return copies[id] ? copies[id]->memory.pointer() : values[mapping[side][id]].pointer();
   }
 
+  void wait_other_stream(ContextOperation &op) const {
+    if (has_copies && op.state().last_async_stream && op.state().last_async_stream != stream) {
+      check(stream_sync(op.state().last_async_stream), "cuStreamSynchronize shared copy", &op.state());
+      op.state().last_async_stream = nullptr;
+    }
+  }
+
+  void mark_stream_synced(ContextOperation &op) noexcept {
+    work_pending = false;
+    upload_staging_used = 0;
+    if (op.state().last_async_stream == stream) op.state().last_async_stream = nullptr;
+  }
+
+  void ensure_timing_events(ContextOperation &op) {
+    if (!start) check(cuEventCreate(&start, CU_EVENT_DEFAULT), "cuEventCreate program", &op.state());
+    if (!stop) check(cuEventCreate(&stop, CU_EVENT_DEFAULT), "cuEventCreate program", &op.state());
+  }
+
   void failed(ContextOperation &op) noexcept {
     committable = false;
     const auto drained = stream_sync(stream);
     cleanup_result(drained, op.state());
+    mark_stream_synced(op);
     if (drained == CUDA_SUCCESS) return;
     usable = false;
+    if (upload_staging) upload_staging->abandon();
+    if (download_staging) download_staging->abandon();
+    fallback_download_staging.release();
+    fallback_download_capacity = 0;
     // Its undrained uploads may still write copies that other programs read.
-    if (std::any_of(copies.begin(), copies.end(), [](const auto &copy) { return bool(copy); }))
+    if (has_copies)
       op.state().poisoned = true;
   }
 
@@ -176,18 +236,331 @@ struct ProgramExecutor::Impl {
   void healthy() const {
     if (!usable) throw std::runtime_error("cuda program: earlier work could not be drained");
   }
-  size_t download_slot(ValueId id, std::span<float> output) const {
-    const size_t s = slot(id), size = bytes[id];
-    if (const auto &input = plan.values[id].input; input && input->storage_type() != StorageType::F32)
-      reject(std::string("downloads are float32, so a ") + storage_name(input->storage_type()) +
-             " input needs a copy stage");
-    if (output.size() != size / sizeof(float) || (size && !output.data()))
-      reject("download size or storage is invalid");
-    if (!ready[s]) throw std::logic_error("cuda program: value is uninitialized");
-    if (!readable[id])
-      throw std::logic_error("cuda program: intermediate storage was recycled; request it as a result");
-    return s;
+
+  void validate_uploads(std::span<const program_detail::ProgramUpload> inputs) {
+    if (++stamp == 0) {
+      std::fill(seen_stamp.begin(), seen_stamp.end(), 0);
+      stamp = 1;
+    }
+    for (const auto &[id, input] : inputs) {
+      (void)slot(id);
+      if (!plan.values[id].input) reject("upload requires an external input value");
+      const size_t expected = bytes[id];
+      if (input.size() != expected || (expected && !input.data()))
+        reject("upload size or storage is invalid");
+      if (seen_stamp[id] == stamp) reject("upload batch contains a duplicate input");
+      seen_stamp[id] = stamp;
+    }
   }
+
+  size_t validate_downloads(std::span<const program_detail::ProgramDownload> outputs,
+                            bool check_ready) {
+    offsets_scratch.clear();
+    offsets_scratch.reserve(outputs.size());
+    size_t total = 0;
+    for (const auto &[id, output] : outputs) {
+      const size_t s = slot(id), size = bytes[id];
+      if (const auto &input = plan.values[id].input; input && input->storage_type() != StorageType::F32)
+        reject(std::string("downloads are float32, so a ") + storage_name(input->storage_type()) +
+               " input needs a copy stage");
+      if (output.size() != size / sizeof(float) || (size && !output.data()))
+        reject("download size or storage is invalid");
+      if (check_ready && !ready[s]) throw std::logic_error("cuda program: value is uninitialized");
+      if (!readable[id])
+        throw std::logic_error("cuda program: intermediate storage was recycled; request it as a result");
+      offsets_scratch.push_back(total);
+      if (size > std::numeric_limits<size_t>::max() - total)
+        reject("download staging size overflows");
+      total += size;
+    }
+    return total;
+  }
+
+  void prepare_run() {
+    committable = false;
+    if (!uploads_pending) times.upload_ms = 0;
+    uploads_pending = false;
+    times.allocation_ms = times.execution_ms = times.download_ms = 0;
+    times.stage_ms.clear();
+    // An in-place stage's output shares the slot of the state it updates, which stays ready.
+    for (size_t s : non_inplace_output_slots[parity]) ready[s] = false;
+    for (ValueId id : external_inputs)
+      if (!ready[slot(id)])
+        throw std::logic_error("cuda program: external input is uninitialized");
+  }
+
+#if INTELLECT_ENABLE_CUDA
+  void upload_inputs_locked(ContextOperation &op,
+                            std::span<const program_detail::ProgramUpload> inputs,
+                            bool skip_unchanged) {
+    const auto started = Clock::now();
+    changed_scratch.clear();
+    versions_scratch.clear();
+    for (const auto &entry : inputs) {
+      const auto id = entry.value;
+      const Tensor &tensor = *plan.values[id].input;
+      bool captured = false;
+      if (const std::byte *cached = cached_captured_ptr[id];
+          cached && cached == entry.data.data() && tensor.op == Op::ARRAY &&
+          !tensor_detail::storage_released(tensor) &&
+          tensor.shape == plan.values[id].shape) {
+        captured = true;
+      } else if (tensor.has_storage() && tensor.bytes().data() == entry.data.data()) {
+        captured = true;
+        if (bytes[id]) cached_captured_ptr[id] = entry.data.data();
+      }
+      const auto &copy = copies[id];
+      const bool current = copy ? copy->uploaded_version == tensor.version
+                                : ready[slot(id)] && uploaded_versions[id] == tensor.version;
+      if (skip_unchanged && captured && current) {
+        ready[slot(id)] = true;
+        continue;
+      }
+      changed_scratch.push_back(entry);
+      versions_scratch.push_back(skip_unchanged && captured ? std::optional(tensor.version) : std::nullopt);
+    }
+    if (!changed_scratch.empty()) {
+      wait_other_stream(op);
+      for (const auto &[id, input] : changed_scratch) {
+        uploaded_versions[id].reset();
+        if (copies[id]) copies[id]->uploaded_version.reset();
+        ready[slot(id)] = false;
+      }
+      try {
+        // Stage small uploads up to max_pinned_upload through reusable pinned host
+        // memory so scalars and small batches stay async without caller-lifetime waits.
+        // Larger tensors stream directly so the driver pipelines host copies with DMA.
+        size_t pinned_needed = 0;
+        for (const auto &[id, input] : changed_scratch) {
+          const size_t size = bytes[id];
+          if (!size || size > max_pinned_upload) continue;
+          const size_t aligned = (size + 63u) & ~size_t(63);
+          pinned_needed = aligned <= max_pinned_upload_buffer - pinned_needed
+                              ? pinned_needed + aligned
+                              : max_pinned_upload_buffer;
+        }
+        bool enqueued_pageable = false;
+        dropped_scratch.clear();
+        size_t dropped_bytes = 0;
+        const auto sync = [&] {
+          const bool was_pending = work_pending;
+          check(stream_sync(stream), "cuStreamSynchronize program uploads", &op.state());
+          mark_stream_synced(op);
+          for (const Tensor *tensor : dropped_scratch) tensor_detail::drop_host_pages(*tensor);
+          dropped_scratch.clear();
+          dropped_bytes = 0;
+          enqueued_pageable = false;
+          if (was_pending && test::fault(test::FaultPoint::ExecutionSync))
+            check(CUDA_ERROR_LAUNCH_FAILED, "cuStreamSynchronize program injected", &op.state());
+        };
+        for (const auto &[id, input] : changed_scratch) {
+          const size_t size = bytes[id];
+          if (!size) continue;
+          if (size <= max_pinned_upload) {
+            const size_t aligned = (size + 63u) & ~size_t(63);
+            if (upload_staging_used + aligned > upload_staging->capacity()) {
+              const size_t desired = std::min(
+                  max_pinned_upload_buffer,
+                  std::max(aligned, upload_staging_used + pinned_needed));
+              if (upload_staging_used) sync();
+              if (desired > upload_staging->capacity())
+                upload_staging->ensure(op, desired, max_pinned_upload_buffer);
+            }
+            char *staged = upload_staging->data() + upload_staging_used;
+            std::memcpy(staged, input.data(), size);
+            test::record_call(test::DriverCall::HtoD);
+            check(cuMemcpyHtoDAsync(pointer(id, parity), staged, size, stream),
+                  "cuMemcpyHtoDAsync program", &op.state());
+            test::record_transfer(test::DriverCall::HtoD, size);
+            upload_staging_used += aligned;
+            if (has_copies) op.state().last_async_stream = stream;
+            if (const Tensor *tensor = plan.values[id].input.get(); tensor_detail::drops_host_pages(*tensor))
+              tensor_detail::drop_host_pages(*tensor);
+          } else {
+            test::record_call(test::DriverCall::HtoD);
+            check(cuMemcpyHtoDAsync(pointer(id, parity), input.data(), size, stream),
+                  "cuMemcpyHtoDAsync program", &op.state());
+            enqueued_pageable = true;
+            test::record_transfer(test::DriverCall::HtoD, size);
+            if (const Tensor *tensor = plan.values[id].input.get(); tensor_detail::drops_host_pages(*tensor)) {
+              dropped_scratch.push_back(tensor);
+              if ((dropped_bytes += size) >= (size_t(64) << 20)) sync();
+            }
+          }
+        }
+        if (enqueued_pageable) sync();
+      } catch (...) { failed(op); throw; }
+    }
+    for (size_t i = 0; i < changed_scratch.size(); ++i) {
+      const auto id = changed_scratch[i].value;
+      ready[slot(id)] = true;
+      (copies[id] ? copies[id]->uploaded_version : uploaded_versions[id]) = versions_scratch[i];
+    }
+    if (!uploads_pending) times.upload_ms = 0;
+    if (!inputs.empty()) {
+      uploads_pending = true;
+      times.upload_ms += elapsed(started);
+    }
+  }
+
+  void run_locked(ContextOperation &op) {
+    const bool use_graphs = use_cuda_graphs(options, launch_count);
+    const bool measure_timing =
+        options.timing || options.stage_timing || viz::enabled() ||
+        source_capture::on_profile != nullptr;
+    try {
+      wait_other_stream(op);
+      if (use_graphs) capture(op);
+      for (ValueId id : result_poison_ids)
+        poison_output_if_testing(op.state(), values[slot(id)].pointer(), bytes[id], stream);
+      if (launch_count) {
+        if (measure_timing) {
+          ensure_timing_events(op);
+          check(cuEventRecord(start, stream), "cuEventRecord program start", &op.state());
+        }
+        if (use_graphs) {
+          if (test::fault(test::FaultPoint::Launch))
+            check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuGraphLaunch program injected", &op.state());
+          test::record_call(test::DriverCall::GraphLaunch);
+          check(cuGraphLaunch(graph[parity], stream), "cuGraphLaunch program", &op.state());
+          ++graph_info.replays;
+        } else enqueue(op, false, options.stage_timing);
+        if (measure_timing) {
+          if (!options.stage_timing)
+            check(cuEventRecord(stop, stream), "cuEventRecord program stop", &op.state());
+          execution_sync(op, stop);
+          mark_stream_synced(op);
+          float ms;
+          check(cuEventElapsedTime(&ms, start, stop), "cuEventElapsedTime program", &op.state());
+          times.execution_ms = ms;
+          if (options.stage_timing) {
+            CUevent previous = start;
+            for (auto event : launch_ends) {
+              check(cuEventElapsedTime(&ms, previous, event), "cuEventElapsedTime program stage", &op.state());
+              times.stage_ms.push_back(ms);
+              previous = event;
+            }
+          }
+        } else {
+          work_pending = true;
+          if (has_copies) op.state().last_async_stream = stream;
+        }
+      }
+    } catch (...) {
+      times.stage_ms.clear();
+      failed(op);
+      throw;
+    }
+    for (size_t s : produced_slots[parity]) ready[s] = true;
+    committable = true;
+  }
+
+  void report_stage_timings() const {
+    if (!options.stage_timing) return;
+    auto stage_times = times.stage_ms.cbegin();
+    for (const auto &module : modules) {
+      const auto count = static_cast<std::ptrdiff_t>(module.generated().launches.size());
+      if (count)
+        source_capture::stage_time(ProgramAccess::capture_id(module),
+                                   std::accumulate(stage_times, stage_times + count, 0.0));
+      stage_times += count;
+    }
+  }
+
+  struct StagedDownload {
+    char *staging = nullptr;
+    Clock::time_point started;
+  };
+
+  StagedDownload download_locked(ContextOperation &op,
+                                 std::span<const program_detail::ProgramDownload> outputs,
+                                 size_t total) {
+    StagedDownload result;
+    result.started = Clock::now();
+    // Small readbacks sync first and use synchronous cuMemcpyDtoH to avoid the
+    // compute-to-copy-engine semaphore wait on queued async DtoH transfers.
+    if (total && total <= min_pinned_download) {
+      if (total > fallback_download_capacity) {
+        fallback_download_staging = std::make_unique_for_overwrite<char[]>(total);
+        fallback_download_capacity = total;
+      }
+      result.staging = fallback_download_staging.get();
+      try {
+        wait_other_stream(op);
+        if (work_pending || upload_staging_used) {
+          const bool was_pending = work_pending;
+          check(stream_sync(stream), "cuStreamSynchronize program download", &op.state());
+          mark_stream_synced(op);
+          if (was_pending && test::fault(test::FaultPoint::ExecutionSync))
+            check(CUDA_ERROR_LAUNCH_FAILED, "cuStreamSynchronize program injected", &op.state());
+        }
+        for (size_t i = 0; i < outputs.size(); ++i) {
+          const auto id = outputs[i].value;
+          const size_t size = bytes[id];
+          if (!size) continue;
+          test::record_call(test::DriverCall::DtoH);
+          check(cuMemcpyDtoH(result.staging + offsets_scratch[i], pointer(id, parity), size),
+                "cuMemcpyDtoH program", &op.state());
+          test::record_transfer(test::DriverCall::DtoH, size);
+          if (test::fault(test::FaultPoint::ProgramDownload))
+            check(CUDA_ERROR_INVALID_VALUE, "cuMemcpyDtoH program injected", &op.state());
+        }
+      } catch (...) {
+        failed(op);
+        throw;
+      }
+      return result;
+    }
+    if (total) {
+      if (total <= max_pinned_download) {
+        download_staging->ensure(op, total, max_pinned_download);
+        result.staging = download_staging->data();
+      } else {
+        if (total > fallback_download_capacity) {
+          fallback_download_staging = std::make_unique_for_overwrite<char[]>(total);
+          fallback_download_capacity = total;
+        }
+        result.staging = fallback_download_staging.get();
+      }
+    }
+    if (total || work_pending) {
+      try {
+        if (total) {
+          wait_other_stream(op);
+          for (size_t i = 0; i < outputs.size(); ++i) {
+            const auto id = outputs[i].value;
+            const size_t size = bytes[id];
+            if (!size) continue;
+            test::record_call(test::DriverCall::DtoH);
+            check(cuMemcpyDtoHAsync(result.staging + offsets_scratch[i],
+                                    pointer(id, parity), size, stream),
+                  "cuMemcpyDtoHAsync program", &op.state());
+            test::record_transfer(test::DriverCall::DtoH, size);
+            if (test::fault(test::FaultPoint::ProgramDownload))
+              check(CUDA_ERROR_INVALID_VALUE, "cuMemcpyDtoHAsync program injected", &op.state());
+          }
+        }
+        const bool was_pending = work_pending;
+        check(stream_sync(stream), "cuStreamSynchronize program download", &op.state());
+        mark_stream_synced(op);
+        if (was_pending && test::fault(test::FaultPoint::ExecutionSync))
+          check(CUDA_ERROR_LAUNCH_FAILED, "cuStreamSynchronize program injected", &op.state());
+      } catch (...) {
+        failed(op);
+        throw;
+      }
+    }
+    return result;
+  }
+
+  void finish_download(const StagedDownload &staged,
+                       std::span<const program_detail::ProgramDownload> outputs) {
+    for (size_t i = 0; i < outputs.size(); ++i)
+      if (const size_t size = bytes[outputs[i].value])
+        std::memcpy(outputs[i].data.data(), staged.staging + offsets_scratch[i], size);
+    times.download_ms += elapsed(staged.started);
+  }
+#endif
 };
 
 ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOptions options,
@@ -205,7 +578,7 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
     reject("captured copies belong to another context");
   if (captured && captured->context.device() != options.device)
     reject("captured copies belong to another device");
-  if (options.graphs && options.stage_timing)
+  if (options.graphs == true && options.stage_timing)
     reject("stage timing requires direct launches; disable graphs");
   std::vector<bool> produced(plan.values.size(), false), swapped(plan.values.size(), false);
   for (const auto &stage : plan.stages) {
@@ -241,13 +614,34 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   p.ready.resize(storage.slot_bytes.size(), false);
   p.readable = storage.readable;
   p.uploaded_versions.resize(p.plan.values.size());
+  p.seen_stamp.resize(p.plan.values.size(), 0);
+  p.cached_captured_ptr.resize(p.plan.values.size(), nullptr);
+  for (ValueId id = 0; id < p.plan.values.size(); ++id)
+    if (p.plan.values[id].input) p.external_inputs.push_back(id);
+  for (ValueId id : p.plan.results)
+    if (!p.plan.values[id].input) p.result_poison_ids.push_back(id);
+  for (unsigned side = 0; side != 2; ++side) {
+    for (const auto &stage : p.plan.stages) {
+      const size_t out_slot = p.mapping[side][program_detail::stage_output(stage)];
+      p.produced_slots[side].push_back(out_slot);
+      if (stage.updates == program_detail::no_value)
+        p.non_inplace_output_slots[side].push_back(out_slot);
+    }
+    for (auto *slots : {&p.produced_slots[side], &p.non_inplace_output_slots[side]}) {
+      std::sort(slots->begin(), slots->end());
+      slots->erase(std::unique(slots->begin(), slots->end()), slots->end());
+    }
+  }
 #if INTELLECT_ENABLE_CUDA
   auto context = captured ? captured->context
                           : p.options.context ? *p.options.context : CudaContext::create(p.options.device);
   p.state = ProgramAccess::state(context);
+  p.upload_staging.emplace(p.state);
+  p.download_staging.emplace(p.state);
   auto module_options = p.options;
   module_options.context = context;
-  module_options.graphs = module_options.stage_timing = module_options.reuse_scratch = false;
+  module_options.graphs = false;
+  module_options.timing = module_options.stage_timing = module_options.reuse_scratch = false;
   std::vector<GeneratedKernel> kernels;
   kernels.reserve(p.plan.stages.size());
   for (const auto &stage : p.plan.stages) kernels.push_back(stage.kernel);
@@ -261,8 +655,9 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
   const auto allocation_start = Clock::now();
   ContextOperation op(p.state);
   check(cuStreamCreate(&p.stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate program", &op.state());
-  check(cuEventCreate(&p.start, CU_EVENT_DEFAULT), "cuEventCreate program", &op.state());
-  check(cuEventCreate(&p.stop, CU_EVENT_DEFAULT), "cuEventCreate program", &op.state());
+  if (p.options.timing || p.options.stage_timing) {
+    p.ensure_timing_events(op);
+  }
   std::vector<bool> borrowed(storage.slot_bytes.size(), false);
   for (ValueId id : captured_values) borrowed[p.mapping[0][id]] = true;
   p.values.reserve(storage.slot_bytes.size());
@@ -271,6 +666,7 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan plan, CudaJitOption
     if (!borrowed[slot]) p.values.back().allocate(op, storage.slot_bytes[slot]);
   }
   p.copies.resize(p.plan.values.size());
+  p.has_copies = !captured_values.empty();
   for (ValueId id : captured_values) {
     auto &entry = captured->copies[p.plan.values[id].input.get()];
     auto &copy = p.copies[id];
@@ -345,84 +741,11 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
   auto &p = checked();
   p.committable = false;
   p.healthy();
-  std::vector<bool> seen(p.plan.values.size(), false);
-  for (const auto &[id, input] : inputs) {
-    (void)p.slot(id);
-    if (!p.plan.values[id].input) reject("upload requires an external input value");
-    const size_t bytes = p.bytes[id];
-    if (input.size() != bytes || (bytes && !input.data()))
-      reject("upload size or storage is invalid");
-    if (seen[id]) reject("upload batch contains a duplicate input");
-    seen[id] = true;
-  }
+  p.validate_uploads(inputs);
 #if INTELLECT_ENABLE_CUDA
-  const auto started = Clock::now();
   ContextOperation op(p.state);
-  std::vector<program_detail::ProgramUpload> changed;
-  std::vector<std::optional<std::uint64_t>> versions;
-  changed.reserve(inputs.size());
-  for (const auto &entry : inputs) {
-    const auto id = entry.value;
-    const Tensor &tensor = *p.plan.values[id].input;
-    const bool captured = tensor.has_storage() && tensor.bytes().data() == entry.data.data();
-    const auto &copy = p.copies[id];
-    const bool current = copy ? copy->uploaded_version == tensor.version
-                              : p.ready[p.slot(id)] && p.uploaded_versions[id] == tensor.version;
-    if (skip_unchanged && captured && current) {
-      p.ready[p.slot(id)] = true;
-      continue;
-    }
-    changed.push_back(entry);
-    versions.push_back(skip_unchanged && captured ? std::optional(tensor.version) : std::nullopt);
-  }
-  if (!changed.empty()) {
-    for (const auto &[id, input] : changed) {
-      p.uploaded_versions[id].reset();
-      if (p.copies[id]) p.copies[id]->uploaded_version.reset();
-      p.ready[p.slot(id)] = false;
-    }
-    try {
-      // The driver may read a pageable source until the stream syncs, so host
-      // pages go back after a sync, and a sync for every 64 MiB of them keeps
-      // a model's weights from all being paged in at once.
-      bool enqueued = false;
-      std::vector<const Tensor *> dropped;
-      size_t dropped_bytes = 0;
-      const auto sync = [&] {
-        check(stream_sync(p.stream), "cuStreamSynchronize program uploads", &op.state());
-        for (const Tensor *tensor : dropped) tensor_detail::drop_host_pages(*tensor);
-        dropped.clear();
-        dropped_bytes = 0;
-        enqueued = false;
-      };
-      for (const auto &[id, input] : changed) {
-        const size_t bytes = p.bytes[id];
-        if (!bytes) continue;
-        // The driver stages a pageable async source before the call returns.
-        test::record_call(test::DriverCall::HtoD);
-        check(cuMemcpyHtoDAsync(p.pointer(id, p.parity), input.data(), bytes, p.stream),
-              "cuMemcpyHtoDAsync program", &op.state());
-        enqueued = true;
-        test::record_transfer(test::DriverCall::HtoD, bytes);
-        if (const Tensor *tensor = p.plan.values[id].input.get(); tensor_detail::drops_host_pages(*tensor)) {
-          dropped.push_back(tensor);
-          if ((dropped_bytes += bytes) >= (size_t(64) << 20)) sync();
-        }
-      }
-      if (enqueued) sync();
-    } catch (...) { p.failed(op); throw; }
-  }
+  p.upload_inputs_locked(op, inputs, skip_unchanged);
   op.finish();
-  for (size_t i = 0; i < changed.size(); ++i) {
-    const auto id = changed[i].value;
-    p.ready[p.slot(id)] = true;
-    (p.copies[id] ? p.copies[id]->uploaded_version : p.uploaded_versions[id]) = versions[i];
-  }
-  if (!p.uploads_pending) p.times.upload_ms = 0;
-  if (!inputs.empty()) {
-    p.uploads_pending = true;
-    p.times.upload_ms += elapsed(started);
-  }
 #else
   (void)skip_unchanged;
 #endif
@@ -431,122 +754,79 @@ void ProgramExecutor::upload_inputs(std::span<const program_detail::ProgramUploa
 void ProgramExecutor::download(std::span<const program_detail::ProgramDownload> outputs) const {
   auto &p = checked();
   p.healthy();
-  std::vector<size_t> offsets;
-  offsets.reserve(outputs.size());
-  size_t total = 0;
-  for (const auto &[id, output] : outputs) {
-    (void)p.download_slot(id, output);
-    offsets.push_back(total);
-    if (p.bytes[id] > std::numeric_limits<size_t>::max() - total)
-      reject("download staging size overflows");
-    total += p.bytes[id];
-  }
+  const size_t total = p.validate_downloads(outputs, true);
 #if INTELLECT_ENABLE_CUDA
   try {
-    if (p.download_staging.size() < total) p.download_staging.resize(total);
     ContextOperation op(p.state);
-    const auto started = Clock::now();
-    if (total) {
-      try {
-        for (size_t i = 0; i < outputs.size(); ++i) {
-          const auto id = outputs[i].value;
-          const size_t bytes = p.bytes[id];
-          if (!bytes) continue;
-          test::record_call(test::DriverCall::DtoH);
-          check(cuMemcpyDtoHAsync(p.download_staging.data() + offsets[i],
-                                  p.pointer(id, p.parity), bytes, p.stream),
-                "cuMemcpyDtoHAsync program", &op.state());
-          test::record_transfer(test::DriverCall::DtoH, bytes);
-          if (test::fault(test::FaultPoint::ProgramDownload))
-            check(CUDA_ERROR_INVALID_VALUE, "cuMemcpyDtoHAsync program injected", &op.state());
-        }
-        check(stream_sync(p.stream), "cuStreamSynchronize program download", &op.state());
-      } catch (...) { p.failed(op); throw; }
-    }
+    auto staged = p.download_locked(op, outputs, total);
     op.finish();
-    for (size_t i = 0; i < outputs.size(); ++i)
-      if (const size_t bytes = p.bytes[outputs[i].value])
-        std::memcpy(outputs[i].data.data(), p.download_staging.data() + offsets[i], bytes);
-    p.times.download_ms += elapsed(started);
+    p.finish_download(staged, outputs);
   } catch (...) {
     p.committable = false;
     throw;
   }
+#else
+  (void)total;
 #endif
 }
 
 void ProgramExecutor::run() {
   auto &p = checked();
-  p.committable = false;
   p.healthy();
-  if (!p.uploads_pending) p.times.upload_ms = 0;
-  p.uploads_pending = false;
-  p.times.allocation_ms = p.times.execution_ms = p.times.download_ms = 0;
-  p.times.stage_ms.clear();
-  // An in-place stage's output shares the slot of the state it updates, which stays ready.
-  for (const auto &stage : p.plan.stages)
-    if (stage.updates == program_detail::no_value) p.ready[p.slot(program_detail::stage_output(stage))] = false;
-  for (ValueId id = 0; id < p.plan.values.size(); ++id)
-    if (p.plan.values[id].input && !p.ready[p.slot(id)])
-      throw std::logic_error("cuda program: external input is uninitialized");
-  auto ready = p.ready;
-  for (const auto &stage : p.plan.stages) {
-    for (const auto &b : stage.kernel.bindings)
-      if (b.role == BufferRole::Input && !ready[p.slot(stage.binding_values[b.argument_index])])
-        throw std::logic_error("cuda program: stage input is uninitialized");
-    for (const auto &b : stage.kernel.bindings)
-      if (b.role == BufferRole::Output) ready[p.slot(stage.binding_values[b.argument_index])] = true;
-  }
-  for (ValueId id : p.plan.results)
-    if (!ready[p.slot(id)]) throw std::logic_error("cuda program: result is uninitialized");
+  p.prepare_run();
 #if INTELLECT_ENABLE_CUDA
   ContextOperation op(p.state);
+  p.run_locked(op);
+  op.finish();
+  p.report_stage_timings();
+#endif
+}
+
+void ProgramExecutor::execute(std::span<const program_detail::ProgramUpload> forced_uploads,
+                              std::span<const program_detail::ProgramUpload> cached_uploads,
+                              std::span<const program_detail::ProgramDownload> outputs) {
+  auto &p = checked();
+  p.committable = false;
+  p.healthy();
+  if (!forced_uploads.empty()) p.validate_uploads(forced_uploads);
+  p.validate_uploads(cached_uploads);
+  const size_t total = p.validate_downloads(outputs, false);
+#if INTELLECT_ENABLE_CUDA
+  ContextOperation op(p.state);
+  if (!forced_uploads.empty()) p.upload_inputs_locked(op, forced_uploads, false);
+  p.upload_inputs_locked(op, cached_uploads, true);
+  p.prepare_run();
+  p.run_locked(op);
+  Impl::StagedDownload staged;
   try {
-    if (p.options.graphs) p.capture(op);
-    for (ValueId id : p.plan.results)
-      if (!p.plan.values[id].input) poison_output_if_testing(op.state(), p.values[p.slot(id)].pointer(), p.bytes[id], p.stream);
-    if (p.launch_count) {
-      check(cuEventRecord(p.start, p.stream), "cuEventRecord program start", &op.state());
-      if (p.options.graphs) {
-        if (test::fault(test::FaultPoint::Launch))
-          check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuGraphLaunch program injected", &op.state());
-        test::record_call(test::DriverCall::GraphLaunch);
-        check(cuGraphLaunch(p.graph[p.parity], p.stream), "cuGraphLaunch program", &op.state());
-        ++p.graph_info.replays;
-      } else p.enqueue(op, false, p.options.stage_timing);
-      if (!p.options.stage_timing)
-        check(cuEventRecord(p.stop, p.stream), "cuEventRecord program stop", &op.state());
-      execution_sync(op, p.stop);
-      float ms;
-      check(cuEventElapsedTime(&ms, p.start, p.stop), "cuEventElapsedTime program", &op.state());
-      p.times.execution_ms = ms;
-      if (p.options.stage_timing) {
-        CUevent previous = p.start;
-        for (auto event : p.launch_ends) {
-          check(cuEventElapsedTime(&ms, previous, event), "cuEventElapsedTime program stage", &op.state());
-          p.times.stage_ms.push_back(ms);
-          previous = event;
-        }
-      }
-    }
+    for (const auto &[id, output] : outputs)
+      if (!p.ready[p.slot(id)]) throw std::logic_error("cuda program: value is uninitialized");
+    staged = p.download_locked(op, outputs, total);
   } catch (...) {
-    p.times.stage_ms.clear();
-    p.failed(op);
+    p.committable = false;
     throw;
   }
   op.finish();
-  p.ready = std::move(ready);
-  p.committable = true;
-  if (p.options.stage_timing) {
-    auto times = p.times.stage_ms.cbegin();
-    for (const auto &module : p.modules) {
-      const auto count = static_cast<std::ptrdiff_t>(module.generated().launches.size());
-      if (count)
-        source_capture::stage_time(ProgramAccess::capture_id(module),
-                                   std::accumulate(times, times + count, 0.0));
-      times += count;
-    }
-  }
+  p.report_stage_timings();
+  p.finish_download(staged, outputs);
+#else
+  (void)total;
+#endif
+}
+
+void ProgramExecutor::sync() const {
+  auto &p = checked();
+  p.healthy();
+#if INTELLECT_ENABLE_CUDA
+  ContextOperation op(p.state);
+  try {
+    const bool was_pending = p.work_pending;
+    check(stream_sync(p.stream), "cuStreamSynchronize program", &op.state());
+    p.mark_stream_synced(op);
+    if (was_pending && test::fault(test::FaultPoint::ExecutionSync))
+      check(CUDA_ERROR_LAUNCH_FAILED, "cuStreamSynchronize program injected", &op.state());
+  } catch (...) { p.failed(op); throw; }
+  op.finish();
 #endif
 }
 

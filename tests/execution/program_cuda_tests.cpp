@@ -111,8 +111,9 @@ void resident(bool graphs) {
     const auto after = probe.counters();
     for (auto kind : {DriverCall::HtoD, DriverCall::DtoH, DriverCall::Allocate, DriverCall::Compile, DriverCall::ModuleLoad, DriverCall::StreamSync})
       check(calls(before, kind) == calls(after, kind), "resident run has no transfers/allocations/compiles/stream waits");
-    check(calls(after, DriverCall::EventSync) - calls(before, DriverCall::EventSync) == 1,
-          "one execution synchronization for the entire program");
+    check(calls(after, DriverCall::EventSync) - calls(before, DriverCall::EventSync) == (graphs ? 0u : 1u),
+          graphs ? "untimed graph run is asynchronous without event waits"
+                 : "timed direct run uses one execution synchronization");
     caller.preserved("run");
     equal_bits(read(e, t.forward, 3), expected_y, "shared forward");
     equal_bits(read(e, t.next, 3), expected_w, "next weights before commit");
@@ -190,8 +191,8 @@ void batched_uploads(bool graphs) {
   ScopedDriverProbe probe;
   e.upload_inputs(batch, true);
   auto before = probe.counters();
-  check(calls(before, DriverCall::HtoD) == 2 && calls(before, DriverCall::StreamSync) == 1,
-        "batch uploads all inputs with one wait");
+  check(calls(before, DriverCall::HtoD) == 2 && calls(before, DriverCall::StreamSync) == 0,
+        "small pinned batch uploads without a stream wait");
   e.run();
   equal_bits(read(e, t.loss, 1), std::vector<float>{155}, "batched upload loss");
   before = probe.counters();
@@ -208,8 +209,8 @@ void batched_uploads(bool graphs) {
   e.upload_inputs(batch, true);
   after = probe.counters();
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 1 &&
-        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 1,
-        "only changed input uploads");
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 0,
+        "only changed input uploads through pinned staging");
   changed[0] = 99;
   e.run();
   equal_bits(read(e, t.loss, 1), std::vector<float>{194}, "an upload copies caller storage before it returns");
@@ -219,7 +220,7 @@ void batched_uploads(bool graphs) {
   e.upload_inputs(batch, true);
   after = probe.counters();
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 2 &&
-        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 1,
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 0,
         "state swap invalidates cached state upload in either graph parity");
   e.run();
   equal_bits(read(e, t.loss, 1), std::vector<float>{155}, "batch restores host checkpoint");
@@ -276,22 +277,22 @@ void resident_upload_counts(bool graphs) {
   session();
   auto before = probe.counters();
   check(calls(before, DriverCall::HtoD) == 5 && before.htod_bytes == 28 &&
-        calls(before, DriverCall::StreamSync) == 2 &&
+        calls(before, DriverCall::StreamSync) == 1 &&
         calls(before, DriverCall::DtoH) == 1 && before.dtoh_bytes == 4,
-        "Adam first step batches five inputs with one upload wait and one loss readback wait");
+        "Adam first step stages five small inputs with one loss readback wait");
   session();
   auto after = probe.counters();
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 2 &&
         after.htod_bytes - before.htod_bytes == 8 &&
-        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2,
-        "Adam repeats only two changing correction scalars in one upload batch");
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 1,
+        "Adam repeats only two changing correction scalars in pinned staging");
   x->values()[0] = 3;
   before = after;
   session();
   after = probe.counters();
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 3 &&
         after.htod_bytes - before.htod_bytes == 16 &&
-        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2,
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 1,
         "Adam detects a changed batch while skipping unchanged captured arrays");
   optimizer.lr = 0.0625f;
   before = after;
@@ -299,7 +300,7 @@ void resident_upload_counts(bool graphs) {
   after = probe.counters();
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 3 &&
         after.htod_bytes - before.htod_bytes == 12 &&
-        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2 &&
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 1 &&
         calls(after, DriverCall::DtoH) - calls(before, DriverCall::DtoH) == 1 &&
         after.dtoh_bytes - before.dtoh_bytes == 4,
         "Adam uploads a changed learning rate and two corrections with only loss readback");
@@ -308,7 +309,7 @@ void resident_upload_counts(bool graphs) {
   after = probe.counters();
   check(calls(after, DriverCall::HtoD) - calls(before, DriverCall::HtoD) == 2 &&
         after.htod_bytes - before.htod_bytes == 8 &&
-        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 2,
+        calls(after, DriverCall::StreamSync) - calls(before, DriverCall::StreamSync) == 1,
         "Adam caches the changed learning rate on the next step");
 }
 
@@ -448,7 +449,7 @@ void rejected_and_empty() {
   CudaJitOptions bad;
   bad.reuse_device_buffers = false;
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, bad); }, "nonpersistent storage rejected");
-  bad = {}; bad.stage_timing = bad.graphs = true;
+  bad = {}; bad.stage_timing = true; bad.graphs = true;
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, bad); }, "graph stage timing rejected");
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, {}, {{t.weights, t.weights}}); }, "self swap");
   rejects<std::invalid_argument>([&] { ProgramExecutor e(t.plan, {}, {{t.weights, t.loss}}); }, "swap shape mismatch");
@@ -490,7 +491,7 @@ void allocation_and_execution_failure() {
   {
     ScopedDriverProbe probe;
     probe.fail_on(FaultPoint::ExecutionSync);
-    rejects<std::runtime_error>([&] { e.run(); }, "execution completion failure");
+    rejects<std::runtime_error>([&] { e.run(); e.sync(); }, "execution completion failure");
     check(probe.counters().injected_failures == 1, "completion fault reached");
   }
   e.commit();
@@ -734,6 +735,247 @@ void narrow_stages() {
   equal_bits(read(e, plan.results[0], 1), std::vector<float>{5}, "sum of a bf16 input");
   equal_bits(read(e, plan.results[1], 4), std::vector<float>{2, 4, -2, 6}, "doubled bf16 input");
 }
+
+void async_run_and_pinned_staging() {
+  CallerContext caller;
+  {
+    Training t;
+    ProgramExecutor e(t.plan, {}, t.swaps());
+    {
+      ScopedDriverProbe probe;
+      upload(e, t.weights, t.w->values());
+      upload(e, t.inputs, t.x->values());
+      check(calls(probe.counters(), DriverCall::StreamSync) == 0,
+            "small pinned uploads need zero stream syncs");
+      e.run();
+      e.commit();
+      e.run();
+      e.commit();
+      check(calls(probe.counters(), DriverCall::EventSync) == 0 &&
+                calls(probe.counters(), DriverCall::StreamSync) == 0,
+            "back-to-back untimed program runs execute asynchronously");
+      check(e.graphs().captures == 2 && e.graphs().replays == 2,
+            "default multi-stage resident program captures both parities");
+      const auto got_w = read(e, t.weights, 3);
+      const auto got_loss = read(e, t.loss, 1);
+      check(calls(probe.counters(), DriverCall::StreamSync) == 1,
+            "first small download drains the stream once; second reads synchronously");
+      std::vector<float> w{1, 2, 3}, x{4, 5, 6};
+      float loss = 0;
+      for (int step = 0; step < 2; ++step) {
+        loss = 0;
+        for (size_t i = 0; i < w.size(); ++i) {
+          volatile float y = w[i] + x[i];
+          volatile float sq = y * y;
+          loss += sq;
+          volatile float upd = 0.25f * y;
+          w[i] = w[i] - upd;
+        }
+      }
+      equal_bits(got_w, w, "two back-to-back async steps match reference weights");
+      equal_bits(got_loss, std::vector<float>{loss}, "two back-to-back async steps match reference loss");
+    }
+
+    {
+      ScopedDriverProbe probe;
+      e.run();
+      check(calls(probe.counters(), DriverCall::StreamSync) == 0, "untimed run stays async");
+      e.sync();
+      check(calls(probe.counters(), DriverCall::StreamSync) == 1, "sync() drains the stream");
+    }
+    {
+      ScopedDriverProbe probe;
+      e.run();
+      probe.fail_on(FaultPoint::ExecutionSync);
+      rejects<std::runtime_error>([&] { e.sync(); }, "sync() surfaces ExecutionSync fault");
+    }
+    ProgramExecutor e2(t.plan, {}, t.swaps());
+    upload(e2, t.weights, t.w->values());
+    upload(e2, t.inputs, t.x->values());
+    {
+      ScopedDriverProbe probe;
+      e2.run();
+      probe.fail_on(FaultPoint::ExecutionSync);
+      std::vector<float> loss(1);
+      rejects<std::runtime_error>([&] { download(e2, t.loss, loss); },
+                                  "untimed download() surfaces ExecutionSync fault");
+    }
+  }
+
+  {
+    auto w = tensor({4}, {1.0f, 2.0f, 3.0f, 4.0f});
+    auto a_plan = plan_program({sum(w * tensor(2.0f)), w + tensor(1.0f)}, code());
+    auto b_plan = plan_program({sum(w * tensor(3.0f)), w * tensor(4.0f)}, code());
+    auto copies = std::make_shared<cuda_detail::CapturedCopies>(CudaContext::create());
+    const ValueId wa = input_id(a_plan, w), wb = input_id(b_plan, w);
+    ProgramExecutor ea(a_plan, {}, {}, copies, std::span(&wa, 1));
+    ProgramExecutor eb(b_plan, {}, {}, copies, std::span(&wb, 1));
+    const ProgramUpload ua{wa, w->bytes()}, ub{wb, w->bytes()};
+    ea.upload_inputs(std::span(&ua, 1), true);
+    ea.run();
+    eb.upload_inputs(std::span(&ub, 1), true);
+    eb.run();
+    equal_bits(read(eb, b_plan.results[0], 1), std::vector<float>{30.0f},
+               "second stream reads shared copy uploaded asynchronously on first stream");
+    w->values()[0] = 10.0f;
+    ea.upload_inputs(std::span(&ua, 1), true);
+    ea.run();
+    eb.upload_inputs(std::span(&ub, 1), true);
+    eb.run();
+    equal_bits(read(eb, b_plan.results[0], 1), std::vector<float>{57.0f},
+               "second stream waits for updated async shared copy upload");
+    equal_bits(read(ea, a_plan.results[0], 1), std::vector<float>{38.0f},
+               "first stream keeps consistent result across cross-stream handoff");
+
+    w->values()[0] = 25.0f;
+    ea.run();
+    ea.upload_inputs(std::span(&ua, 1), true);
+    eb.upload_inputs(std::span(&ub, 1), true);
+    equal_bits(read(eb, wb, 4), std::vector<float>{25.0f, 2.0f, 3.0f, 4.0f},
+               "second stream waits before downloading a shared copy uploaded asynchronously");
+  }
+
+  {
+    auto w = tensor({4}, {1.0f, 2.0f, 3.0f, 4.0f});
+    auto a_plan = plan_program({w + tensor(1.0f)}, code());
+    auto b_plan = plan_program({w * tensor(2.0f)}, code());
+    auto copies = std::make_shared<cuda_detail::CapturedCopies>(CudaContext::create());
+    const ValueId wa = input_id(a_plan, w), wb = input_id(b_plan, w);
+    auto ea = std::make_unique<ProgramExecutor>(a_plan, CudaJitOptions{},
+                                                std::vector<std::pair<ValueId, ValueId>>{},
+                                                copies, std::span(&wa, 1));
+    ProgramExecutor eb(b_plan, {}, {}, copies, std::span(&wb, 1));
+    const ProgramUpload ua{wa, w->bytes()}, ub{wb, w->bytes()};
+    ea->upload_inputs(std::span(&ua, 1), true);
+    ea->run();
+    {
+      ScopedDriverProbe probe;
+      probe.fail_on(FaultPoint::Drain);
+      ea.reset();
+      check(probe.counters().injected_failures == 1,
+            "destructor drain failure injected on async shared-copy owner");
+    }
+    rejects<std::runtime_error>([&] {
+      eb.upload_inputs(std::span(&ub, 1), true);
+      eb.run();
+    }, "peer rejects after async shared-copy owner failed to drain in destructor");
+  }
+
+  {
+    constexpr size_t n3 = 768u << 10;
+    auto big = tensor({static_cast<int>(n3)}, std::vector<float>(n3, 1.0f));
+    auto plan = plan_program({big * tensor(2.0f) + tensor(1.0f), sum(big)}, code());
+    ProgramExecutor e(plan, {});
+    const ProgramUpload one{input_id(plan, big), big->bytes()};
+    e.upload_inputs(std::span(&one, 1));
+    e.run();
+    {
+      ScopedDriverProbe probe;
+      probe.fail_on(FaultPoint::ExecutionSync);
+      rejects<std::runtime_error>([&] { e.upload_inputs(std::span(&one, 1)); },
+                                  "upload sync after untimed run surfaces ExecutionSync fault");
+      check(probe.counters().injected_failures == 1,
+            "upload sync injected ExecutionSync fault once");
+    }
+  }
+
+  {
+    auto s = tensor({1}, {3.5f});
+    auto m1 = tensor({1024}, std::vector<float>(1024, 1.25f));
+    auto m2 = tensor({1024}, std::vector<float>(1024, -0.5f));
+    auto m3 = tensor({1024}, std::vector<float>(1024, 2.0f));
+    auto m4 = tensor({1024}, std::vector<float>(1024, 0.25f));
+    auto big_out_in = tensor({32768}, std::vector<float>(32768, 0.5f));
+    auto plan = plan_program({s * tensor(2.0f), (m1 + m2) * (m3 + m4), big_out_in * tensor(3.0f)}, code());
+    ProgramExecutor e(plan, {});
+    const std::array<ProgramUpload, 5> batch{{
+        {input_id(plan, s), s->bytes()},
+        {input_id(plan, m1), m1->bytes()},
+        {input_id(plan, m2), m2->bytes()},
+        {input_id(plan, m3), m3->bytes()},
+        {input_id(plan, m4), m4->bytes()},
+    }};
+    {
+      ScopedDriverProbe probe;
+      e.upload_inputs(batch);
+      check(calls(probe.counters(), DriverCall::StreamSync) == 0,
+            "multi-buffer <= 16 KiB batch uploads with zero stream syncs");
+    }
+    const ProgramUpload med_u{input_id(plan, big_out_in), big_out_in->bytes()};
+    e.upload_inputs(std::span(&med_u, 1));
+    e.run();
+    equal_bits(read(e, plan.results[0], 1), std::vector<float>{7.0f}, "small pinned staging result");
+    const auto med = read(e, plan.results[1], 1024);
+    check(med.front() == 1.6875f && med.back() == 1.6875f, "multi-buffer pinned staging result");
+    const auto pinned_dl = read(e, plan.results[2], 32768);
+    check(pinned_dl.front() == 1.5f && pinned_dl.back() == 1.5f, "medium 128 KiB pinned download result");
+  }
+  {
+    constexpr size_t n16k = 4096;
+    std::vector<std::shared_ptr<Tensor>> bufs;
+    bufs.reserve(20);
+    for (int i = 0; i < 20; ++i)
+      bufs.push_back(tensor({static_cast<int>(n16k)}, std::vector<float>(n16k, 0.5f)));
+    auto acc = bufs[0];
+    for (size_t i = 1; i < bufs.size(); ++i) acc = acc + bufs[i];
+    auto plan = plan_program({acc}, code());
+    ProgramExecutor e(plan, {});
+    std::vector<ProgramUpload> batch;
+    batch.reserve(bufs.size());
+    for (const auto &b : bufs) batch.push_back({input_id(plan, b), b->bytes()});
+    e.upload_inputs(batch);
+    e.run();
+    const auto out = read(e, plan.results[0], n16k);
+    check(out.front() == 10.0f && out[n16k / 2] == 10.0f && out.back() == 10.0f,
+          "multi-buffer upload wrapping > 256 KiB pinned upload buffer matches");
+  }
+  {
+    constexpr size_t n4 = 1u << 20;
+    auto big = tensor({static_cast<int>(n4)}, std::vector<float>(n4, -3.25f));
+    auto plan = plan_program({big * tensor(-2.0f)}, code());
+    ProgramExecutor e(plan, {});
+    const ProgramUpload one{input_id(plan, big), big->bytes()};
+    e.upload_inputs(std::span(&one, 1));
+    e.run();
+    std::vector<float> out(n4, -9.0f);
+    {
+      ScopedDriverProbe probe;
+      probe.fail_on(FaultPoint::ProgramDownload);
+      rejects<std::runtime_error>([&] { download(e, plan.results[0], out); },
+                                  "large fallback download failure rejects");
+    }
+    check(out.front() == -9.0f && out.back() == -9.0f,
+          "failed large fallback download leaves caller span untouched");
+    download(e, plan.results[0], out);
+    check(out.front() == 6.5f && out[n4 / 2] == 6.5f && out.back() == 6.5f,
+          "single > 2 MiB fallback upload and download matches");
+  }
+
+  {
+    ScopedDriverProbe probe;
+    std::weak_ptr<cuda_detail::ContextState> lifetime;
+    {
+      auto context = CudaContext::create();
+      lifetime = cuda_detail::ProgramAccess::state(context);
+      Training t;
+      CudaJitOptions options;
+      options.context = context;
+      auto exec = std::make_unique<ProgramExecutor>(t.plan, options);
+      upload(*exec, t.weights, t.w->values());
+      upload(*exec, t.inputs, t.x->values());
+      exec->run();
+      (void)read(*exec, t.loss, 1);
+      probe.fail_on(FaultPoint::Drain);
+      exec.reset();
+      check(probe.counters().injected_failures == 1,
+            "destructor drain failure injected with live pinned staging");
+    }
+    check(lifetime.expired(), "abandoned pinned staging does not retain context");
+    check(calls(probe.counters(), DriverCall::ContextDestroy) == 1,
+          "context destruction reclaims abandoned pinned staging");
+  }
+  caller.preserved("async run and pinned staging");
+}
 }
 
 int main(int argc, char **argv) {
@@ -764,6 +1006,7 @@ int main(int argc, char **argv) {
     context_owned_host_cleanup();
     narrow_stages();
     hand_written_stages();
+    async_run_and_pinned_staging();
     std::cout << "CUDA program: " << checks << " checks passed\n";
     return 0;
   } catch (const std::exception &e) {

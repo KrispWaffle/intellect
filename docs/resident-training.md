@@ -118,16 +118,19 @@ Custom optimizer subclasses and the assembly backend are rejected
 explicitly. `Optimizer::compile` accepts custom
 subclasses and the assembly backend.
 
-CUDA resident execution requires persistent buffers. Set `options.cuda.graphs`
-to capture the complete stage sequence; the two buffer parities have separate
-cached graphs. Batch data refreshes do not change buffer addresses. Set
-`options.cuda.stage_timing` for individual launch timings in direct mode;
-stage timing and graphs cannot be combined. Timing options have their usual
+CUDA resident execution requires persistent buffers. Multi-launch programs
+capture the complete stage sequence as a CUDA graph by default when
+`options.cuda.graphs` is unset and `stage_timing` is false; the two buffer
+parities have separate cached graphs. Batch data refreshes do not change buffer
+addresses. Set `options.cuda.graphs = false` to force direct launches, or
+`options.cuda.stage_timing = true` for individual launch timings in direct mode
+(which falls back from unset `graphs`, while explicit `graphs = true` with
+`stage_timing` is rejected). Set `options.cuda.timing = true` when reading
+`cuda_timings().execution_ms`. Timing options have their usual
 CUDA meaning, including host launch gaps between recorded stage events.
 
 ```cpp
 CompileOptions options = Device::cuda();
-options.cuda.graphs = true;
 auto train = nn::compile_resident(optimizer, loss, options);
 float loss_before_update = train();
 const auto &activity = train.cuda_graphs();

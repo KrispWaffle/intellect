@@ -2,6 +2,7 @@
 #define CUDA_RUNTIME_INTERNAL_HPP
 
 #include "backends/cuda/device.hpp"
+#include "backends/cuda/jit.hpp"
 #include "compiler/kernel.hpp"
 #include "backends/cuda/runtime_test.hpp"
 #include <cstdint>
@@ -31,6 +32,7 @@ struct ContextState {
 #if INTELLECT_ENABLE_CUDA
   CUdevice device = 0;
   CUcontext context = nullptr;
+  CUstream last_async_stream = nullptr;
   std::vector<CUdeviceptr> unreleased_memory;
   std::vector<CUmodule> unreleased_modules;
 #endif
@@ -80,6 +82,36 @@ private:
   void release() noexcept;
 };
 
+constexpr size_t max_pinned_upload = size_t(16) << 10;
+constexpr size_t max_pinned_upload_buffer = size_t(256) << 10;
+constexpr size_t min_pinned_download = size_t(32) << 10;
+constexpr size_t max_pinned_download = size_t(2) << 20;
+
+class PinnedBuffer {
+public:
+  explicit PinnedBuffer(std::shared_ptr<ContextState>);
+  ~PinnedBuffer() noexcept;
+  PinnedBuffer(PinnedBuffer &&) noexcept;
+  PinnedBuffer &operator=(PinnedBuffer &&) noexcept;
+  PinnedBuffer(const PinnedBuffer &) = delete;
+  PinnedBuffer &operator=(const PinnedBuffer &) = delete;
+#if INTELLECT_ENABLE_CUDA
+  char *data() const noexcept;
+  size_t capacity() const noexcept;
+  void ensure(ContextOperation &, size_t bytes, size_t cap = max_pinned_download);
+  CUresult clear(ContextOperation &) noexcept;
+  void abandon() noexcept;
+#endif
+
+private:
+  std::shared_ptr<ContextState> owner;
+#if INTELLECT_ENABLE_CUDA
+  void *value = nullptr;
+  size_t bytes_capacity = 0;
+#endif
+  void release() noexcept;
+};
+
 struct DeviceBufferDescriptor {
   std::vector<int> shape;
   Dtype dtype;
@@ -104,6 +136,12 @@ RetainedRelease release_fault(FaultPoint, uint64_t) noexcept;
 
 std::vector<std::string> nvrtc_options(int compute_target);
 
+inline bool use_cuda_graphs(const CudaJitOptions &options, size_t launches) noexcept {
+  if (!launches) return false;
+  if (options.graphs.has_value()) return *options.graphs;
+  return options.reuse_device_buffers && !options.stage_timing && launches > 1;
+}
+
 #if INTELLECT_ENABLE_CUDA
 int nvrtc_compute_target(int capability);
 void check(CUresult, const char *, ContextState * = nullptr);
@@ -114,6 +152,7 @@ CUresult stream_sync(CUstream);
 void poison_output_if_testing(ContextState &, CUdeviceptr, size_t, CUstream);
 void fill_output_if_requested(ContextState &, CUdeviceptr, size_t, CUstream);
 void execution_sync(ContextOperation &, CUevent);
+void execution_stream_sync(ContextOperation &, CUstream);
 #endif
 }
 

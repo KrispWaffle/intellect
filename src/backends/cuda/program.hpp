@@ -38,6 +38,10 @@ public:
                      bool skip_unchanged = false);
   void download(std::span<const program_detail::ProgramDownload>) const;
   void run();
+  void execute(std::span<const program_detail::ProgramUpload> forced_uploads,
+               std::span<const program_detail::ProgramUpload> cached_uploads,
+               std::span<const program_detail::ProgramDownload> outputs);
+  void sync() const;
   void commit() noexcept;
   const CudaTimings &timings() const;
   const CudaGraphInfo &graphs() const;

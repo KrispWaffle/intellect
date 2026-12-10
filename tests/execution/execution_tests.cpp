@@ -156,7 +156,7 @@ void descriptors() {
         o.native.compile_timeout == 60000ms && !o.native.keep_artifacts &&
         o.native.compile_memory_limit == default_compile_memory_limit(), "native defaults");
   check(!o.cuda.context && o.cuda.reuse_device_buffers && o.cuda.reuse_scratch && !o.cuda.graphs &&
-        !o.cuda.stage_timing, "CUDA defaults");
+        !o.cuda.timing && !o.cuda.stage_timing, "CUDA defaults");
   CompileOptions selected = Device::cuda(2);
   check(selected.device == Device::cuda(2) && !selected.backend && !selected.graph, "implicit device conversion");
   GraphCompileOptions graph;
@@ -338,7 +338,9 @@ void invalid() {
   const std::pair<const char *, Mutation> inactive_cuda[] = {
     {"reuse_device_buffers", [](auto &o) { o.cuda.reuse_device_buffers = false; }},
     {"reuse_scratch", [](auto &o) { o.cuda.reuse_scratch = false; }},
-    {"graphs", [](auto &o) { o.cuda.graphs = true; }},
+    {"graphs true", [](auto &o) { o.cuda.graphs = true; }},
+    {"graphs false", [](auto &o) { o.cuda.graphs = false; }},
+    {"timing", [](auto &o) { o.cuda.timing = true; }},
     {"stage_timing", [](auto &o) { o.cuda.stage_timing = true; }},
     {"compile_cache_directory", [](auto &o) { o.cuda.compile_cache_directory = config.root / "cuda cache"; }},
   };
@@ -418,7 +420,8 @@ void invalid() {
   auto defaults = native(Backend::C);
   defaults.cuda.reuse_device_buffers = true;
   defaults.cuda.reuse_scratch = true;
-  defaults.cuda.graphs = false;
+  defaults.cuda.graphs.reset();
+  defaults.cuda.timing = false;
   defaults.cuda.stage_timing = false;
   equal_bits(Kernel::compile(graph, defaults).run(), {3, 4, 5}, "default inactive CUDA settings");
   auto inferred = for_generated(Backend::C);

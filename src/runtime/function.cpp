@@ -7,6 +7,7 @@
 #include "support/memory.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -25,6 +26,7 @@ struct TensorAccess {
   static void release_storage(Tensor &t) {
     std::vector<float>().swap(t.storage);
     t.narrow = {};
+    t.storage_released_ = true;
   }
 };
 
@@ -66,6 +68,53 @@ Storage float_storage(const Tensor &t, std::string_view kind, std::optional<size
 
 bool overlaps(Storage a, Storage b) { return bytes_overlap(a.data(), a.size(), b.data(), b.size()); }
 
+struct DisjointIntervals {
+  struct Range {
+    std::uintptr_t start;
+    std::size_t len;
+  };
+  std::vector<Range> ranges;
+
+  void add(Storage s) {
+    if (s.empty())
+      return;
+    ranges.push_back({reinterpret_cast<std::uintptr_t>(s.data()), s.size()});
+  }
+
+  void finalize() {
+    std::sort(ranges.begin(), ranges.end(),
+              [](Range a, Range b) { return a.start < b.start; });
+    size_t out = 0;
+    for (const Range &r : ranges) {
+      if (out > 0 && r.start - ranges[out - 1].start <= ranges[out - 1].len) {
+        const std::size_t gap = r.start - ranges[out - 1].start;
+        if (r.len > ranges[out - 1].len - gap)
+          ranges[out - 1].len = gap + r.len;
+      } else {
+        ranges[out++] = r;
+      }
+    }
+    ranges.resize(out);
+  }
+
+  bool overlaps(Storage s) const {
+    if (s.empty() || ranges.empty())
+      return false;
+    const auto x = reinterpret_cast<std::uintptr_t>(s.data());
+    const std::size_t x_len = s.size();
+    auto it = std::upper_bound(ranges.begin(), ranges.end(), x,
+                               [](std::uintptr_t addr, Range r) { return addr < r.start; });
+    if (it != ranges.begin()) {
+      const Range &prev = *(it - 1);
+      if (x - prev.start < prev.len)
+        return true;
+    }
+    if (it != ranges.end() && it->start - x < x_len)
+      return true;
+    return false;
+  }
+};
+
 std::optional<size_t> overlapping_index(const std::vector<Storage> &list) {
   std::vector<size_t> order;
   for (size_t i = 0; i < list.size(); ++i)
@@ -93,6 +142,27 @@ struct Update {
   ValueId state, next;
 };
 
+struct StaticInput {
+  ValueId value;
+  const Tensor *tensor;
+  Storage span;
+  bool has_span = false;
+  bool is_state = false;
+};
+
+struct DynamicInput {
+  ValueId value;
+  size_t input_index;
+  size_t compared_slot;
+  size_t all_slot;
+};
+
+struct StaticTarget {
+  const Tensor *tensor;
+  Storage span;
+  bool has_span = false;
+};
+
 struct Program {
   program_detail::ProgramExecutor executor;
   bool cpu = false;
@@ -101,6 +171,14 @@ struct Program {
   std::vector<bool> is_state;
   bool uploaded = false;
   std::uint64_t first_id = 0, last_id = 0;
+
+  std::vector<StaticInput> static_inputs;
+  std::vector<DynamicInput> dynamic_inputs;
+  std::vector<program_detail::ProgramUpload> compared_scratch;
+  std::vector<program_detail::ProgramUpload> rewritten_scratch;
+  std::vector<program_detail::ProgramUpload> all_uploads_scratch;
+  std::vector<program_detail::ProgramDownload> downloads_scratch;
+  std::vector<program_detail::ProgramDownload> writes_scratch;
 };
 
 // A program that placed tensors move to their device. A call downloads its
@@ -108,6 +186,7 @@ struct Program {
 struct DevicePart {
   Program program;
   TensorList handoff;
+  std::vector<program_detail::ProgramDownload> handed_scratch;
 };
 
 struct Plan {
@@ -118,6 +197,13 @@ struct Plan {
   std::vector<DevicePart> parts;
   std::variant<Kernels, Program> execution;
   std::uint64_t last_used = 0;
+
+  std::vector<StaticTarget> static_targets;
+  bool all_targets_cached = false;
+  DisjointIntervals static_target_intervals;
+  DisjointIntervals static_read_intervals;
+  std::vector<size_t> read_input_indices;
+  std::vector<Storage> written_scratch;
 };
 
 void add_arrays_read(const TensorList &roots, std::unordered_set<const Tensor *> &arrays) {
@@ -193,6 +279,10 @@ struct CompiledFunction::Impl {
     }
     ++traces;
     TensorList results = fn(placeholders);
+    for (size_t i = 0; i < placeholders.size(); ++i) {
+      if (placeholders[i]->op != Op::ARRAY || placeholders[i]->shape != shapes[i])
+        reject("input " + std::to_string(i) + " placeholder was mutated during trace");
+    }
     const auto &targets = options.write_back;
     if (results.empty())
       reject("the function returned no tensors");
@@ -245,9 +335,11 @@ struct CompiledFunction::Impl {
       if (work[p].outputs.empty() && work[p].targets.empty())
         continue;
       const CompileOptions where = part_options(split.parts[p].device);
+      std::vector<program_detail::ProgramDownload> handed_scratch;
+      handed_scratch.reserve(work[p].handoff.size());
       plan.parts.push_back({trace_program(where, program_detail::generate_options(where), placeholders,
                                           work[p].outputs, work[p].targets, work[p].next),
-                            std::move(work[p].handoff)});
+                            std::move(work[p].handoff), std::move(handed_scratch)});
     }
     if (program)
       plan.execution = trace_program(options.compile, *program, placeholders, outputs, own_targets, own_next);
@@ -256,9 +348,44 @@ struct CompiledFunction::Impl {
     reject_stale_state_reads(plan);
     for (const auto &placeholder : placeholders)
       TensorAccess::release_storage(*placeholder);
+    populate_plan_cache(plan);
     if (options.resident)
       upload_state(plan);
     return plan;
+  }
+
+  void populate_plan_cache(Plan &plan) const {
+    plan.written_scratch.reserve(plan.output_shapes.size());
+    std::vector<Storage> target_spans;
+    target_spans.reserve(options.write_back.size());
+    plan.static_targets.reserve(options.write_back.size());
+    bool all_have_span = true;
+    for (const auto &target : options.write_back) {
+      const bool has_span = target->has_storage();
+      const Storage span = has_span ? target->bytes() : Storage{};
+      plan.static_targets.push_back({target.get(), span, has_span});
+      target_spans.push_back(span);
+      if (!has_span)
+        all_have_span = false;
+    }
+    if (all_have_span && !overlapping_index(target_spans)) {
+      plan.all_targets_cached = true;
+      for (Storage s : target_spans)
+        plan.static_target_intervals.add(s);
+      plan.static_target_intervals.finalize();
+    }
+    std::vector<bool> input_read(plan.input_shapes.size(), false);
+    each_program(plan, [&](const Program &p) {
+      for (const StaticInput &si : p.static_inputs)
+        if (si.has_span)
+          plan.static_read_intervals.add(si.span);
+      for (const DynamicInput &di : p.dynamic_inputs)
+        input_read[di.input_index] = true;
+    });
+    plan.static_read_intervals.finalize();
+    for (size_t k = 0; k < input_read.size(); ++k)
+      if (input_read[k])
+        plan.read_input_indices.push_back(k);
   }
 
   template <class P, class F> static void each_program(P &plan, F &&f) {
@@ -463,8 +590,38 @@ struct CompiledFunction::Impl {
     std::vector<Update> updates;
     for (size_t j = 0; j < updated.size(); ++j)
       updates.push_back({updated[j], state[j], writes[j]});
-    return {std::move(executor), cpu, std::move(inputs), std::move(updates), std::move(is_state), false,
-            before + 1, source_capture::last_id};
+    Program result{std::move(executor), cpu, std::move(inputs), std::move(updates),
+                   std::move(is_state), false, before + 1, source_capture::last_id,
+                   {}, {}, {}, {}, {}, {}, {}};
+    const auto &values = result.executor.plan().values;
+    const bool build_all = result.cpu && !options.resident;
+    for (ValueId id = 0; id < values.size(); ++id) {
+      if (!values[id].input)
+        continue;
+      if (const auto input = result.inputs[id]) {
+        const size_t compared_slot = result.compared_scratch.size();
+        result.compared_scratch.push_back({id, {}});
+        size_t all_slot = 0;
+        if (build_all) {
+          all_slot = result.all_uploads_scratch.size();
+          result.all_uploads_scratch.push_back({id, {}});
+        }
+        result.dynamic_inputs.push_back({id, *input, compared_slot, all_slot});
+      } else {
+        const Tensor *t = values[id].input.get();
+        const bool has_span = t->has_storage();
+        const Storage span = has_span ? t->bytes() : Storage{};
+        const bool is_st = result.is_state[id];
+        result.static_inputs.push_back({id, t, span, has_span, is_st});
+        (is_st ? result.rewritten_scratch : result.compared_scratch).push_back({id, span});
+        if (build_all)
+          result.all_uploads_scratch.push_back({id, span});
+      }
+    }
+    result.downloads_scratch.reserve(count + (options.resident ? 0 : result.updates.size()));
+    if (build_all)
+      result.writes_scratch.reserve(result.updates.size());
+    return result;
   }
 
   Kernels trace_kernels(const TensorList &placeholders, const TensorList &results,
@@ -509,18 +666,79 @@ struct CompiledFunction::Impl {
     return *found;
   }
 
-  Plan &plan_for(const TensorList &inputs) {
+  struct CallInputSpans {
+    std::array<Storage, 8> inline_spans{};
+    std::vector<Storage> heap_spans;
+    size_t count = 0;
+
+    std::span<const Storage> view() const noexcept {
+      return count <= inline_spans.size() ? std::span<const Storage>(inline_spans.data(), count)
+                                          : std::span<const Storage>(heap_spans.data(), count);
+    }
+    void clear() noexcept {
+      heap_spans.clear();
+      count = 0;
+    }
+    void push(Storage s) {
+      if (count < inline_spans.size() && heap_spans.empty()) {
+        inline_spans[count++] = s;
+        return;
+      }
+      if (heap_spans.empty()) {
+        heap_spans.reserve(inline_spans.size() * 2);
+        heap_spans.insert(heap_spans.end(), inline_spans.begin(), inline_spans.end());
+      }
+      heap_spans.push_back(s);
+      ++count;
+    }
+  };
+
+  Plan &plan_for(const TensorList &inputs, CallInputSpans &input_spans) {
+    for (size_t i = 0; i < inputs.size(); i++) {
+      if (!inputs[i]) [[unlikely]]
+        reject("input " + std::to_string(i) + " is null");
+      input_spans.push(storage(*inputs[i], "input", i));
+    }
+    for (auto &p : plans) {
+      if (p.input_shapes.size() != inputs.size())
+        continue;
+      bool match = true;
+      for (size_t i = 0; i < inputs.size(); ++i) {
+        if (p.input_storage[i] != inputs[i]->storage_type() ||
+            p.input_shapes[i] != inputs[i]->shape) {
+          match = false;
+          break;
+        }
+      }
+      if (match) {
+        p.last_used = ++clock;
+        return p;
+      }
+    }
     std::vector<std::vector<int>> shapes;
     std::vector<StorageType> types;
-    for (size_t i = 0; i < inputs.size(); i++) {
-      std::string what = "input " + std::to_string(i);
-      if (!inputs[i])
-        reject(what + " is null");
-      storage(*inputs[i], what);
-      shapes.push_back(inputs[i]->shape);
-      types.push_back(inputs[i]->storage_type());
+    shapes.reserve(inputs.size());
+    types.reserve(inputs.size());
+    for (const auto &input : inputs) {
+      shapes.push_back(input->shape);
+      types.push_back(input->storage_type());
     }
-    return plan_for(std::move(shapes), std::move(types), &inputs);
+    Plan &traced = plan_for(std::move(shapes), std::move(types), &inputs);
+    if (inputs.size() != traced.input_shapes.size())
+      reject("expected " + std::to_string(traced.input_shapes.size()) +
+             " inputs, got " + std::to_string(inputs.size()));
+    input_spans.clear();
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      if (!inputs[i])
+        reject("input " + std::to_string(i) + " is null");
+      if (inputs[i]->shape != traced.input_shapes[i])
+        reject("input " + std::to_string(i) + " has shape " + shape_to_str(inputs[i]->shape) +
+               ", expected " + shape_to_str(traced.input_shapes[i]));
+      if (inputs[i]->storage_type() != traced.input_storage[i])
+        reject("input " + std::to_string(i) + " changed storage type during trace");
+      input_spans.push(storage(*inputs[i], "input", i));
+    }
+    return traced;
   }
 
   static std::vector<Storage> reads(const Kernels &plan, const TensorList &inputs) {
@@ -540,21 +758,26 @@ struct CompiledFunction::Impl {
     return result;
   }
 
-  static std::vector<program_detail::ProgramUpload> uploads(const Program &program,
-                                                            const TensorList &inputs) {
+  static void validate_static_inputs(const Program &program) {
     const auto &values = program.executor.plan().values;
-    std::vector<program_detail::ProgramUpload> result;
-    for (ValueId id = 0; id < values.size(); ++id) {
-      if (!values[id].input)
-        continue;
-      const auto input = program.inputs[id];
-      const Tensor &t = input ? *inputs[*input] : *values[id].input;
-      if (t.shape != values[id].shape)
+    for (const StaticInput &si : program.static_inputs) {
+      const Tensor &t = *si.tensor;
+      if (t.shape != values[si.value].shape) [[unlikely]]
         reject("a captured tensor has shape " + shape_to_str(t.shape) + ", expected " +
-               shape_to_str(values[id].shape));
-      result.push_back({id, storage(t, "input")});
+               shape_to_str(values[si.value].shape));
+      if (!si.has_span || t.op != Op::ARRAY || tensor_detail::storage_released(t)) [[unlikely]]
+        (void)storage(t, "input");
     }
-    return result;
+  }
+
+  void fill_dynamic_inputs(Program &program, std::span<const Storage> input_spans) const {
+    const bool fill_all = program.cpu && !options.resident;
+    for (const DynamicInput &di : program.dynamic_inputs) {
+      const Storage span = input_spans[di.input_index];
+      program.compared_scratch[di.compared_slot].data = span;
+      if (fill_all)
+        program.all_uploads_scratch[di.all_slot].data = span;
+    }
   }
 
   static void unread(const std::vector<Storage> &reads, const std::vector<Storage> &written) {
@@ -581,67 +804,90 @@ struct CompiledFunction::Impl {
     return result;
   }
 
-  void run(Plan &plan, const TensorList &inputs, const TensorList &outputs) {
-    if (outputs.size() != plan.output_shapes.size())
-      reject("expected " + std::to_string(plan.output_shapes.size()) +
-             " outputs, got " + std::to_string(outputs.size()));
-    std::vector<Storage> written;
-    for (size_t i = 0; i < outputs.size(); i++) {
-      std::string what = "output " + std::to_string(i);
-      if (!outputs[i])
-        reject(what + " is null");
-      if (outputs[i]->shape != plan.output_shapes[i])
-        reject(what + " has shape " + shape_to_str(outputs[i]->shape) +
-               ", expected " + shape_to_str(plan.output_shapes[i]));
-      Storage s = float_storage(*outputs[i], what);
-      for (Storage other : written)
-        if (overlaps(s, other))
-          reject(what + " overlaps another output");
-      written.push_back(s);
+  void validate_targets(const Plan &plan, const std::vector<Storage> &written) const {
+    if (plan.all_targets_cached) {
+      for (size_t j = 0; j < plan.static_targets.size(); ++j) {
+        const Tensor &t = *plan.static_targets[j].tensor;
+        if (t.op != Op::ARRAY || t.shape != plan.write_shapes[j] ||
+            tensor_detail::storage_released(t)) [[unlikely]] {
+          (void)targets(plan);
+          break;
+        }
+      }
+      for (size_t i = 0; i < written.size(); ++i)
+        if (plan.static_target_intervals.overlaps(written[i])) [[unlikely]]
+          reject("output " + std::to_string(i) + " overlaps a write_back tensor");
+      return;
     }
-    const auto targets = this->targets(plan);
+    const auto target_spans = targets(plan);
     for (size_t i = 0; i < written.size(); i++)
-      for (Storage target : targets)
+      for (Storage target : target_spans)
         if (overlaps(written[i], target))
           reject("output " + std::to_string(i) + " overlaps a write_back tensor");
+  }
+
+  void run(Plan &plan, const TensorList &inputs, std::span<const Storage> input_spans,
+           const TensorList &outputs) {
+    if (outputs.size() != plan.output_shapes.size()) [[unlikely]]
+      reject("expected " + std::to_string(plan.output_shapes.size()) +
+             " outputs, got " + std::to_string(outputs.size()));
+    auto &written = plan.written_scratch;
+    written.clear();
+    for (size_t i = 0; i < outputs.size(); i++) {
+      if (!outputs[i]) [[unlikely]]
+        reject("output " + std::to_string(i) + " is null");
+      if (outputs[i]->shape != plan.output_shapes[i]) [[unlikely]]
+        reject("output " + std::to_string(i) + " has shape " + shape_to_str(outputs[i]->shape) +
+               ", expected " + shape_to_str(plan.output_shapes[i]));
+      const Storage s = float_storage(*outputs[i], "output", i);
+      for (Storage other : written)
+        if (overlaps(s, other)) [[unlikely]]
+          reject("output " + std::to_string(i) + " overlaps another output");
+      written.push_back(s);
+    }
+    validate_targets(plan, written);
     const auto &write_back = options.write_back;
     each_program(plan, [&](const Program &program) {
       if (options.resident && !program.uploaded)
         throw std::logic_error("function jit: retry upload_state() before calling");
     });
-    auto read = [&](const Program &program) {
-      auto uploaded = uploads(program, inputs);
-      std::vector<Storage> spans;
-      for (const auto &u : uploaded)
-        spans.push_back(u.data);
-      unread(spans, written);
-      return uploaded;
-    };
-    std::vector<std::vector<program_detail::ProgramUpload>> part_reads;
     for (const auto &part : plan.parts)
-      part_reads.push_back(read(part.program));
+      validate_static_inputs(part.program);
     auto *program = std::get_if<Program>(&plan.execution);
-    std::vector<program_detail::ProgramUpload> uploaded;
     if (program)
-      uploaded = read(*program);
-    else
+      validate_static_inputs(*program);
+    for (size_t i = 0; i < written.size(); ++i)
+      if (plan.static_read_intervals.overlaps(written[i])) [[unlikely]]
+        reject("output " + std::to_string(i) + " overlaps a tensor the function reads");
+    for (size_t k : plan.read_input_indices)
+      for (size_t i = 0; i < written.size(); ++i)
+        if (overlaps(input_spans[k], written[i])) [[unlikely]]
+          reject("output " + std::to_string(i) + " overlaps a tensor the function reads");
+    if (!program)
       unread(reads(std::get<Kernels>(plan.execution), inputs), written);
     for (size_t p = 0; p < plan.parts.size(); ++p) {
-      auto &[part, handoff] = plan.parts[p];
-      std::vector<program_detail::ProgramDownload> handed;
+      auto &[part, handoff, handed] = plan.parts[p];
+      fill_dynamic_inputs(part, input_spans);
+      handed.clear();
       for (size_t i = 0; i < handoff.size(); ++i)
         handed.push_back({part.executor.plan().results[i], handoff[i]->values()});
-      run_uncommitted(part, part_reads[p], std::move(handed), {});
+      run_uncommitted(part, handed, {});
     }
     if (program) {
-      std::vector<program_detail::ProgramDownload> downloads, writes;
+      fill_dynamic_inputs(*program, input_spans);
+      program->downloads_scratch.clear();
       for (size_t i = 0; i < outputs.size(); i++)
-        downloads.push_back({program->executor.plan().results[i], outputs[i]->values()});
-      if (!options.resident)
+        program->downloads_scratch.push_back(
+            {program->executor.plan().results[i], outputs[i]->values()});
+      program->writes_scratch.clear();
+      if (!options.resident) {
+        auto &target_downloads =
+            program->cpu ? program->writes_scratch : program->downloads_scratch;
         for (const Update &update : program->updates)
           if (update.next != no_value)
-            writes.push_back({update.next, write_back[update.target]->values()});
-      run_uncommitted(*program, uploaded, std::move(downloads), writes);
+            target_downloads.push_back({update.next, write_back[update.target]->values()});
+      }
+      run_uncommitted(*program, program->downloads_scratch, program->writes_scratch);
       each_program(plan, [](Program &ran) { ran.executor.commit(); });
       return;
     }
@@ -665,25 +911,20 @@ struct CompiledFunction::Impl {
 
   // A call commits its programs together once all of them have run, so a
   // failure in one leaves every program's state as it was.
-  void run_uncommitted(Program &program, const std::vector<program_detail::ProgramUpload> &uploaded,
-                       std::vector<program_detail::ProgramDownload> downloads,
-                       const std::vector<program_detail::ProgramDownload> &writes) {
+  void run_uncommitted(Program &program,
+                       std::span<const program_detail::ProgramDownload> downloads,
+                       std::span<const program_detail::ProgramDownload> writes) {
     source_capture::Profile profile(source_capture::Kind::Function, program.first_id, program.last_id);
-    std::vector<program_detail::ProgramUpload> compared, rewritten;
-    for (const auto &upload : uploaded)
-      (program.is_state[upload.value] ? rewritten : compared).push_back(upload);
     auto &executor = program.executor;
     if (program.cpu) {
-      executor.run(options.resident ? compared : uploaded, downloads);
+      executor.run(options.resident ? program.compared_scratch : program.all_uploads_scratch, downloads);
       executor.download(writes);
       return;
     }
-    if (!options.resident)
-      executor.upload_inputs(rewritten);
-    executor.upload_inputs(compared, true);
-    executor.run();
-    downloads.insert(downloads.end(), writes.begin(), writes.end());
-    executor.download(downloads);
+    const std::span<const program_detail::ProgramUpload> forced =
+        options.resident ? std::span<const program_detail::ProgramUpload>{}
+                         : std::span<const program_detail::ProgramUpload>(program.rewritten_scratch);
+    executor.execute(forced, program.compared_scratch, downloads);
   }
 
   void upload_state(Plan &plan) {
@@ -802,11 +1043,12 @@ TensorList CompiledFunction::operator()(const TensorList &inputs,
   source_capture::Site site(where);
   Impl &self = checked();
   viz::Scope scope("jit call");
-  Plan &plan = self.plan_for(inputs);
+  Impl::CallInputSpans input_spans;
+  Plan &plan = self.plan_for(inputs, input_spans);
   TensorList outputs;
   for (const auto &shape : plan.output_shapes)
     outputs.push_back(zeros(shape));
-  self.run(plan, inputs, outputs);
+  self.run(plan, inputs, input_spans.view(), outputs);
   return outputs;
 }
 
@@ -815,7 +1057,9 @@ void CompiledFunction::call_into(const TensorList &inputs,
   source_capture::Site site(where);
   Impl &self = checked();
   viz::Scope scope("jit call");
-  self.run(self.plan_for(inputs), inputs, outputs);
+  Impl::CallInputSpans input_spans;
+  Plan &plan = self.plan_for(inputs, input_spans);
+  self.run(plan, inputs, input_spans.view(), outputs);
 }
 
 void CompiledFunction::compile(const std::vector<std::vector<int>> &input_shapes,

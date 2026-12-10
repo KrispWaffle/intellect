@@ -43,6 +43,10 @@ public:
   void upload_inputs(std::span<const ProgramUpload>, bool skip_unchanged = false);
   void download(std::span<const ProgramDownload>) const;
   void run();
+  void execute(std::span<const ProgramUpload> forced_uploads,
+               std::span<const ProgramUpload> cached_uploads,
+               std::span<const ProgramDownload> outputs);
+  void sync() const;
   void run(std::span<const ProgramUpload> inputs, std::span<const ProgramDownload> results);
   void commit() noexcept;
   const CudaTimings &cuda_timings() const;

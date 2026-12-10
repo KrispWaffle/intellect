@@ -133,8 +133,9 @@ CUDA driver library; see [Nerve](nerve.md) for where it runs.
 | `cuda.context` | CUDA only. An optional shared `CudaContext`; its ordinal must equal the selected device. It does not select that device. |
 | `cuda.reuse_device_buffers` | True; CUDA host execution retains allocations and skips [unchanged inputs](cuda.md#unchanged-inputs): a kernel skips a tensor input, and a `jit()` function a captured tensor, whose `version` has not moved since its last upload. |
 | `cuda.reuse_scratch` | True; a kernel's scratch bindings share memory when their lifetimes allow ([scratch sharing](cuda.md#scratch-sharing-versus-allocation-retention)). A program's stages have no scratch, so `jit()` functions and training steps ignore it. |
-| `cuda.graphs` | False; replaying each kernel's launches as a [CUDA graph](cuda.md#cuda-graph-replay) is opt-in. |
-| `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Cannot be combined with `cuda.graphs`. |
+| `cuda.graphs` | Unset by default; multi-launch kernels and programs replay as a [CUDA graph](cuda.md#cuda-graph-replay) when `reuse_device_buffers` is true and `stage_timing` is false. Set `true` to force graphs (even for one launch) or `false` for direct launches. |
+| `cuda.timing` | False; GPU event timing in `timings().execution_ms` is opt-in ([GPU timing](cuda.md#gpu-timing)). Also enabled automatically by `stage_timing`, viz tracing, and `intellect profile`. |
+| `cuda.stage_timing` | False; per-launch GPU times in `timings().stage_ms` are opt-in ([stage timing](cuda.md#per-stage-timing)). Falls back to direct launches when `cuda.graphs` is unset; rejected with explicit `cuda.graphs = true`. |
 | `cuda.compile_cache_directory` | Empty, which disables the PTX cache. A directory keeps NVRTC's PTX for later compiles of the same source, by any process ([caches](benchmarks.md#ptx-cache)). |
 | `nerve.context` | Nerve only. An optional shared [`NerveContext`](nerve.md#keep-buffers-on-the-device); its ordinal must equal the selected device. |
 | `nerve.compile_cache_directory` | Nerve only. Empty, which disables the cubin cache. A directory keeps NVRTC's device code for later compiles of the same source, by any process ([cache](nerve.md#cache-compiled-code)). |
@@ -281,15 +282,20 @@ specialization holds the values live at once rather than every value.
 - On CUDA, each call uploads its inputs, and each captured ARRAY tensor only
   when its `version` moved since its last upload
   ([unchanged inputs](cuda.md#unchanged-inputs)), so unchanged parameters stay
-  on the device without a host copy or a comparison. It then runs the program's stages on one
-  stream and downloads each output. The function's specializations run in one
+  on the device without a host copy or a comparison. Small uploads (up to
+  16 KiB) and medium downloads (32 KiB to 2 MiB) stage through reusable pinned
+  host memory. A `call_into` runs upload, launch,
+  and download in one context operation on one stream, caching static binding
+  and overlap checks across calls. Multi-launch programs replay as a CUDA graph
+  by default when `compile.cuda.graphs` is unset and `stage_timing` is false;
+  set `compile.cuda.graphs = false` for direct launches or `true` to force
+  graphs. The function's specializations run in one
   context, `compile.cuda.context` or one its first trace creates, and share one
   device copy of each captured ARRAY tensor, so another input shape adds only
-  its own values ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-jit-captured-copies.md)). Set `compile.cuda.graphs` to replay a
-  call's launches as one CUDA graph. The program needs persistent device
+  its own values ([measurements](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-jit-captured-copies.md)). The program needs persistent device
   buffers, so the constructor rejects
-  `compile.cuda.reuse_device_buffers = false`, and graphs combined with
-  `stage_timing`. A CUDA function whose outputs are all its inputs or captured
+  `compile.cuda.reuse_device_buffers = false`, and explicit `graphs = true`
+  combined with `stage_timing`. A CUDA function whose outputs are all its inputs or captured
   tensors compiles no kernels; each call uploads those values that changed and
   downloads them back.
 
@@ -334,7 +340,9 @@ kernels, so `kernels()` throws `std::logic_error` for C, LLVM and CUDA functions
 `intellect inspect` lists a program's stages. For a CUDA function,
 `f.cuda_graphs(input_shapes)` and `f.cuda_timings(input_shapes)` return the
 program's graph counters and timings, or null when those shapes have no plan;
-they throw `std::logic_error` for other functions. For a Nerve function,
+they throw `std::logic_error` for other functions. `execution_ms` stays `0`
+unless `compile.cuda.timing`, `compile.cuda.stage_timing`, viz tracing, or
+`intellect profile` is active. For a Nerve function,
 `f.nerve_timings(input_shapes)` returns the program's
 [stage times](nerve.md#time-each-stage) the same way. Inspection does not count as a
 call for eviction. A returned pointer stays valid while its plan is cached:
@@ -1907,9 +1915,13 @@ entry name, input and output shapes and launch size
 `NerveKernel::compile_source` runs it on [Nerve](nerve.md#run-a-hand-written-kernel).
 `cuda_op(op, inputs, output_shape)` puts such a function in a graph as an
 operation ([hand-written operations](cuda.md#hand-written-operations)).
-`CudaJitOptions` selects `device` (default 0) and `reuse_device_buffers`
-(default true). The first nonempty run allocates input, scratch and output device
-buffers; the instance retains them until destruction. This saves repeated
+`CudaJitOptions` selects `device` (default 0), `reuse_device_buffers`
+(default true), `graphs` (unset by default, which replays multi-launch kernels
+as CUDA graphs when `reuse_device_buffers` is true and `stage_timing` is
+false), `timing` (default false, opt-in GPU event timing for `execution_ms`),
+and `stage_timing` (default false). The first nonempty run allocates input,
+scratch and output device buffers; the instance retains them until destruction.
+Small uploads (up to 16 KiB) and medium downloads (32 KiB to 2 MiB) stage through reusable pinned host memory. This saves repeated
 allocation and lets a run skip
 [tensor inputs whose `version` did not move](cuda.md#unchanged-inputs), but holds
 device memory while the kernel is idle. Set the option to false before

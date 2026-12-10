@@ -568,6 +568,8 @@ struct Bench::Impl {
     output.resize(requested.bindings.back().numel);
     GeneratedKernel copy = requested;
     copy.viz_id = 0;
+    if (cuda)
+      options.cuda.timing = true;
     Kernel kernel = Kernel::compile(std::move(copy), options);
     if (cuda) {
       const auto context = kernel.cuda().context();

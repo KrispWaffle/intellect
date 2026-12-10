@@ -385,6 +385,7 @@ void measure(const Workload &work, const std::string &policy, const std::vector<
       options.context = context;
       options.reuse_device_buffers = retain;
       options.reuse_scratch = share;
+      options.timing = true;
       std::vector<CudaJitKernel> kernels;
       std::vector<std::vector<float>> host;
       for (const auto &p : pipeline) host.emplace_back(p.expected.values.size());

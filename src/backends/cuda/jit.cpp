@@ -1,5 +1,6 @@
 #include "backends/cuda/jit.hpp"
 #include "runtime/capture_hooks.hpp"
+#include "viz/viz.hpp"
 #include "backends/cuda/access.hpp"
 #include "backends/cuda/driver_version.hpp"
 #include "backends/cuda/runtime_internal.hpp"
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <map>
 #include <optional>
@@ -97,13 +99,20 @@ struct RunCleanup {
   ContextOperation &operation;
   CUstream stream;
   Allocations &host, &scratch;
+  cuda_detail::PinnedBuffer *upload_staging = nullptr;
+  cuda_detail::PinnedBuffer *download_staging = nullptr;
   bool finished = false;
   ~RunCleanup() noexcept {
     if (finished) return;
     auto drained = cuda_detail::stream_sync(stream);
     cuda_detail::cleanup_result(drained, operation.state());
     if (drained == CUDA_SUCCESS) release();
-    else { host.abandon(); scratch.abandon(); }
+    else {
+      host.abandon();
+      scratch.abandon();
+      if (upload_staging) upload_staging->abandon();
+      if (download_staging) download_staging->abandon();
+    }
   }
   CUresult release() noexcept {
     auto released = host.clear(operation);
@@ -129,6 +138,20 @@ void copy_dtoh(ContextOperation &op, void *dst, CUdeviceptr src, size_t bytes) {
   auto r = cuMemcpyDtoH(dst, src, bytes);
   if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoH, bytes);
   check(r, "cuMemcpyDtoH", &op.state());
+}
+void copy_htod_async(ContextOperation &op, CUdeviceptr dst, const void *src, size_t bytes, CUstream stream) {
+  if (!bytes) return;
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::HtoD);
+  auto r = cuMemcpyHtoDAsync(dst, src, bytes, stream);
+  if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::HtoD, bytes);
+  check(r, "cuMemcpyHtoDAsync", &op.state());
+}
+void copy_dtoh_async(ContextOperation &op, void *dst, CUdeviceptr src, size_t bytes, CUstream stream) {
+  if (!bytes) return;
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoH);
+  auto r = cuMemcpyDtoHAsync(dst, src, bytes, stream);
+  if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoH, bytes);
+  check(r, "cuMemcpyDtoHAsync", &op.state());
 }
 struct Executable {
   GeneratedKernel kernel;
@@ -213,7 +236,7 @@ struct CudaJitKernel::Impl {
 #if INTELLECT_ENABLE_CUDA
   mutable std::unique_ptr<Executable> executable;
   CUstream stream = nullptr;
-  CUevent start = nullptr, stop = nullptr;
+  mutable CUevent start = nullptr, stop = nullptr;
   mutable std::vector<CUevent> stage_events;
   struct Limits {
     int grid_x, block_x, shared_bytes_per_block;
@@ -221,24 +244,33 @@ struct CudaJitKernel::Impl {
   std::vector<std::string> compiler_options;
   std::vector<size_t> host_sizes;
   mutable Allocations retained_host;
+  mutable std::optional<cuda_detail::PinnedBuffer> upload_staging;
+  mutable std::optional<cuda_detail::PinnedBuffer> download_staging;
   void check_limits(const Executable &) const;
   std::vector<char> ptx(const std::string &source, CudaTimings &) const;
   CUmodule load(ContextOperation &, const std::vector<char> &ptx) const;
   void resolve(ContextOperation &, Executable &, CUmodule) const;
   void compile_executable(ContextOperation &, Executable &) const;
   void prepare_graph(ContextOperation &, Executable &, std::vector<void *> &) const;
-  double execute(ContextOperation &, Executable &, std::vector<void *> &, size_t repetitions = 1) const;
+  double execute(ContextOperation &, Executable &, std::vector<void *> &, size_t repetitions = 1,
+                 bool batched = false, bool sync_if_untimed = true, bool *synchronized = nullptr) const;
   ~Impl() noexcept {
     if (!owner || (!stream && !start && !stop && stage_events.empty() && retained_host.slots.empty() &&
+        !upload_staging && !download_staging &&
         (!executable || (!executable->module && executable->retained_scratch.slots.empty())))) return;
     try {
       ContextOperation operation(owner->state, true);
       auto drained = stream ? cuda_detail::stream_sync(stream) : CUDA_SUCCESS;
       cuda_detail::cleanup_result(drained, operation.state());
-      if (drained == CUDA_SUCCESS) retained_host.clear(operation);
-      else {
+      if (drained == CUDA_SUCCESS) {
+        retained_host.clear(operation);
+        if (upload_staging) upload_staging->clear(operation);
+        if (download_staging) download_staging->clear(operation);
+      } else {
         retained_host.abandon();
         if (executable) executable->retained_scratch.abandon();
+        if (upload_staging) upload_staging->abandon();
+        if (download_staging) download_staging->abandon();
       }
       if (executable) executable->retire(operation);
       if (start) cuda_detail::cleanup_result(cuEventDestroy(start), operation.state());
@@ -248,6 +280,8 @@ struct CudaJitKernel::Impl {
     } catch (...) {
       retained_host.abandon();
       if (executable) executable->retained_scratch.abandon();
+      if (upload_staging) upload_staging->abandon();
+      if (download_staging) download_staging->abandon();
     }
   }
 #endif
@@ -400,16 +434,23 @@ void CudaJitKernel::Impl::prepare_graph(ContextOperation &op, Executable &e,
   if (updated) ++graph_info.updates;
 }
 double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
-                                   std::vector<void *> &args, size_t repetitions) const {
-  const bool graph = options.graphs;
+                                   std::vector<void *> &args, size_t repetitions,
+                                   bool batched, bool sync_if_untimed, bool *synchronized) const {
+  const bool graph = !batched && cuda_detail::use_cuda_graphs(options, e.functions.size());
   const bool stages = options.stage_timing;
+  const bool measure_timing =
+      batched || options.timing || stages || viz::enabled() || source_capture::on_profile != nullptr;
   if (graph) prepare_graph(op, e, args);
-  while (stages && stage_events.size() + 1 < e.functions.size()) {
-    CUevent event = nullptr;
-    check(cuEventCreate(&event, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
-    stage_events.push_back(event);
+  if (measure_timing) {
+    if (!start) check(cuEventCreate(&start, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+    if (!stop) check(cuEventCreate(&stop, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+    while (stages && stage_events.size() + 1 < e.functions.size()) {
+      CUevent event = nullptr;
+      check(cuEventCreate(&event, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+      stage_events.push_back(event);
+    }
+    check(cuEventRecord(start, stream), "cuEventRecord", &op.state());
   }
-  check(cuEventRecord(start, stream), "cuEventRecord", &op.state());
   if (graph) {
     if (cuda_detail::test::fault(cuda_detail::test::FaultPoint::Launch))
       check(CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES, "cuGraphLaunch injected", &op.state());
@@ -428,8 +469,18 @@ double CudaJitKernel::Impl::execute(ContextOperation &op, Executable &e,
     if (stages && i + 1 < e.functions.size())
       check(cuEventRecord(stage_events[i], stream), "cuEventRecord", &op.state());
   }
+  if (!measure_timing) {
+    if (sync_if_untimed) {
+      cuda_detail::execution_stream_sync(op, stream);
+      if (synchronized) *synchronized = true;
+    } else if (synchronized) {
+      *synchronized = false;
+    }
+    return 0.0;
+  }
   check(cuEventRecord(stop, stream), "cuEventRecord", &op.state());
   cuda_detail::execution_sync(op, stop);
+  if (synchronized) *synchronized = true;
   float ms;
   check(cuEventElapsedTime(&ms, start, stop), "cuEventElapsedTime", &op.state());
   if (stages) {
@@ -585,7 +636,7 @@ CudaJitKernel CudaJitKernel::compile(GeneratedKernel kernel, const CudaJitOption
 }
 CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitOptions &options,
                                         bool standalone_resources, bool load) {
-  if (options.graphs && options.stage_timing)
+  if (options.graphs == true && options.stage_timing)
     reject("stage timing requires direct launches; disable graphs");
   if (options.compile_timeout && options.compile_timeout->count() <= 0)
     reject("compile_timeout must be positive");
@@ -625,8 +676,12 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
   else p->check_limits(*p->executable);
   if (standalone_resources) {
     check(cuStreamCreate(&p->stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate", &op.state());
-    check(cuEventCreate(&p->start, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
-    check(cuEventCreate(&p->stop, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+    p->upload_staging.emplace(p->owner->state);
+    p->download_staging.emplace(p->owner->state);
+    if (options.timing || options.stage_timing) {
+      check(cuEventCreate(&p->start, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+      check(cuEventCreate(&p->stop, CU_EVENT_DEFAULT), "cuEventCreate", &op.state());
+    }
   }
   op.finish(); return CudaJitKernel(std::move(p));
 #else
@@ -637,7 +692,7 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
 namespace cuda_detail {
 ProgramModule ProgramAccess::compile_program(std::vector<GeneratedKernel> kernels,
                                              const CudaJitOptions &options) {
-  if (options.graphs || options.stage_timing)
+  if (options.graphs == true || options.stage_timing)
     reject("program modules require fixed direct-launch compilation");
   ProgramModule program;
   program.stages.reserve(kernels.size());
@@ -780,11 +835,11 @@ void CudaJitKernel::run_batched_into(std::span<float> output, size_t repetitions
   source_capture::Profile profile(source_capture::Kind::Kernel, p.capture.id, p.capture.id);
   if (repetitions < 1 || repetitions > 1000000)
     reject("batch repetitions must be between 1 and 1000000");
-  if (p.options.graphs || p.options.stage_timing)
+  if (p.options.graphs == true || p.options.stage_timing)
     reject("batched diagnostics require direct launches without stage timing");
-  run_into_impl(output, repetitions);
+  run_into_impl(output, repetitions, true);
 }
-void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) const {
+void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions, bool batched) const {
   const auto &p = checked();
   const auto &out = p.bindings.back();
   if (output.size() != out.numel || (!output.data() && out.numel)) reject("output size or storage is invalid");
@@ -801,7 +856,9 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
   ContextOperation op(p.owner->state);
   {
     Allocations temporary_host, temporary_scratch;
-    RunCleanup cleanup{op, p.stream, temporary_host, temporary_scratch};
+    RunCleanup cleanup{op, p.stream, temporary_host, temporary_scratch,
+                       p.upload_staging ? &*p.upload_staging : nullptr,
+                       p.download_staging ? &*p.download_staging : nullptr};
     auto &host = p.options.reuse_device_buffers ? p.retained_host : temporary_host;
     auto t = Clock::now();
     host.allocate(op, p.owner->state, p.host_sizes);
@@ -811,21 +868,66 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
     p.times.allocation_ms = elapsed(t);
     t = Clock::now();
     std::vector<size_t> changed;
-    try {
-      for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
-        const Tensor *tensor = p.input_tensor(i);
-        auto &uploaded = p.bound[i].uploaded_version;
-        if (!p.bindings[i].byte_size ||
-            (p.options.reuse_device_buffers && tensor && uploaded == tensor->version)) continue;
-        uploaded.reset();
-        copy_htod(op, admitted[i], inputs[i], p.bindings[i].byte_size);
-        if (p.options.reuse_device_buffers && tensor) tensor_detail::drop_host_pages(*tensor);
-        changed.push_back(i);
+    size_t pinned_needed = 0;
+    for (size_t i = 0; i < inputs.size(); ++i) if (p.bindings[i].role == BufferRole::Input) {
+      const Tensor *tensor = p.input_tensor(i);
+      const auto &uploaded = p.bound[i].uploaded_version;
+      const size_t bytes = p.bindings[i].byte_size;
+      if (!bytes || (p.options.reuse_device_buffers && tensor && uploaded == tensor->version)) continue;
+      changed.push_back(i);
+      if (bytes <= cuda_detail::max_pinned_upload) {
+        const size_t aligned = (bytes + 63u) & ~size_t(63);
+        pinned_needed = aligned <= cuda_detail::max_pinned_upload_buffer - pinned_needed
+                            ? pinned_needed + aligned
+                            : cuda_detail::max_pinned_upload_buffer;
       }
-      // Pageable HtoD can return before default-stream DMA completes.
-      if (!changed.empty())
-        check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
-    } catch (...) { cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state()); throw; }
+    }
+    if (!changed.empty()) {
+      for (size_t i : changed) p.bound[i].uploaded_version.reset();
+      size_t used = 0;
+      bool used_default_stream = false;
+      std::vector<const Tensor *> dropped;
+      const auto sync_pinned = [&] {
+        check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize upload", &op.state());
+        used = 0;
+      };
+      try {
+        for (size_t i : changed) {
+          const size_t bytes = p.bindings[i].byte_size;
+          const Tensor *tensor = p.input_tensor(i);
+          if (bytes <= cuda_detail::max_pinned_upload) {
+            const size_t aligned = (bytes + 63u) & ~size_t(63);
+            if (used + aligned > p.upload_staging->capacity()) {
+              const size_t desired = std::min(
+                  cuda_detail::max_pinned_upload_buffer,
+                  std::max(aligned, used + pinned_needed));
+              if (used) sync_pinned();
+              if (desired > p.upload_staging->capacity())
+                p.upload_staging->ensure(op, desired, cuda_detail::max_pinned_upload_buffer);
+            }
+            char *staged = p.upload_staging->data() + used;
+            std::memcpy(staged, inputs[i], bytes);
+            copy_htod_async(op, admitted[i], staged, bytes, p.stream);
+            used += aligned;
+            if (p.options.reuse_device_buffers && tensor) tensor_detail::drop_host_pages(*tensor);
+          } else {
+            // Large uploads bypass single-shot staging so the driver pipelines
+            // pageable copies with PCIe DMA; stream 0 syncs before p.stream runs.
+            copy_htod(op, admitted[i], inputs[i], bytes);
+            used_default_stream = true;
+            if (p.options.reuse_device_buffers && tensor) dropped.push_back(tensor);
+          }
+        }
+        if (used_default_stream) {
+          check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
+          for (const Tensor *tensor : dropped) tensor_detail::drop_host_pages(*tensor);
+        }
+      } catch (...) {
+        if (used_default_stream)
+          cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state());
+        throw;
+      }
+    }
     if (p.options.reuse_device_buffers)
       for (size_t i : changed)
         if (const Tensor *tensor = p.input_tensor(i)) p.bound[i].uploaded_version = tensor->version;
@@ -840,14 +942,27 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions) c
     p.times.allocation_ms += elapsed(t);
     cuda_detail::poison_output_if_testing(op.state(), ptrs.back(), out.byte_size, p.stream);
     cuda_detail::fill_output_if_requested(op.state(), ptrs.back(), out.byte_size, p.stream);
-    p.times.execution_ms = p.execute(op, selected, args, repetitions);
-    t = Clock::now(); copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
+    bool synced = false;
+    p.times.execution_ms = p.execute(op, selected, args, repetitions, batched, false, &synced);
+    t = Clock::now();
+    if (out.byte_size > cuda_detail::min_pinned_download &&
+        out.byte_size <= cuda_detail::max_pinned_download) {
+      p.download_staging->ensure(op, out.byte_size, cuda_detail::max_pinned_download);
+      copy_dtoh_async(op, p.download_staging->data(), ptrs.back(), out.byte_size, p.stream);
+      if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
+      else check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize download", &op.state());
+      std::memcpy(output.data(), p.download_staging->data(), out.byte_size);
+    } else {
+      if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
+      if (out.byte_size) copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
+    }
     p.times.download_ms = elapsed(t);
     cleanup.finish();
   }
   op.finish();
 #else
   (void)repetitions;
+  (void)batched;
   fail("CUDA runtime disabled (INTELLECT_ENABLE_CUDA=0)");
 #endif
 }
