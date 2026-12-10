@@ -1,0 +1,46 @@
+# Delete Actions cache entries that no future run can use: entries of closed or
+# merged pull requests, and older entries of an open pull request superseded by
+# a newer commit's cache. Only that pull request can use them, yet they stay for
+# 7 days and count toward the 10 GB repository limit, which would otherwise
+# evict main's caches. A pull request that changes this workflow or its script
+# runs a dry run that only prints what it would delete.
+name: Clean Actions caches
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/tools/clean_actions_caches.py'
+      - '.github/workflows/clean-caches.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+  pull-requests: read
+
+concurrency:
+  group: clean-caches
+
+jobs:
+  clean:
+    name: Delete unused cache entries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Delete unused cache entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            python3 tests/tools/clean_actions_caches.py
+          else
+            python3 tests/tools/clean_actions_caches.py --delete
+          fi

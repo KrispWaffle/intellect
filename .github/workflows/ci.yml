@@ -1,9 +1,19 @@
 # CPU build and full test suite on Linux, plus an ASan/UBSan build of the host
-# code. No CUDA toolkit or GPU: CUDA source tests run, hardware tests are not
-# registered. See docs/testing.md#continuous-integration.
+# code and documentation validation. No CUDA toolkit or GPU: CUDA source tests
+# run, hardware tests are not registered. See docs/testing.md#continuous-integration.
+#
+# A pull request merges only after these checks pass, so main does not run them
+# again after each merge. A pull request can restore main's caches but not
+# another pull request's, so a weekly run on main keeps the ccache entries
+# current.
 name: CI
 
 on:
+  pull_request:
+    branches: [main]
+  schedule:
+    # Monday 06:00 UTC.
+    - cron: '0 6 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -11,11 +21,71 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # A pull request that changes only documentation or study writeups skips the
+  # C++ build and test matrix. tests/tools/classify_ci_changes.py defines the
+  # `docs` and `full` modes. Every other event runs in full.
+  changes:
+    name: Classify changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.mode.outputs.mode }}
+    steps:
+      # The merge commit of a pull request and its two parents: main and the pull request.
+      - name: Check out pull request merge commit
+        if: ${{ github.event_name == 'pull_request' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Classify changed files
+        id: mode
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            python3 tests/tools/classify_ci_changes.py --github-output "$GITHUB_OUTPUT"
+          else
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Documentation checks that need only Python and the checkout. They run on
+  # every pull request so docs-only pull requests are checked without running
+  # the C++ build and test matrix.
+  docs:
+    name: Check documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+
+      - name: Install documentation dependencies
+        run: python -m pip install -r requirements-docs.txt
+
+      - name: Build documentation and check links
+        run: python -m zensical build --clean --strict
+
+      - name: Check optimizer converter snippets in docs/api.md
+        run: |
+          python3 -c '
+          import sys
+          sys.path.insert(0, "tests/nn")
+          import test_pytorch_state
+          raise SystemExit(test_pytorch_state.check_docs())
+          '
+
   test:
     name: ${{ matrix.name }} (shard ${{ matrix.shard }})
+    needs: changes
+    if: ${{ needs.changes.outputs.mode == 'full' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -54,6 +124,10 @@ jobs:
 
       - name: Install toolchain
         run: |
+          # The runner image lists Microsoft's apt repository, which no step here uses.
+          # A failure of that server makes apt-get update fail, so remove it first.
+          grep -rlZ packages.microsoft.com /etc/apt/sources.list.d/ 2>/dev/null \
+            | xargs -0 -r sudo rm -f --
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             ninja-build ccache python3 python3-venv nodejs clang-18 ${{ matrix.packages }}
@@ -69,7 +143,7 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/torch"
           "$RUNNER_TEMP/torch/bin/pip" install --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
-          "$RUNNER_TEMP/torch/bin/pip" install safetensors==0.8.0
+          "$RUNNER_TEMP/torch/bin/pip" install safetensors==0.8.0 numpy==2.5.4
           echo "TORCH_ARGS=-DINTELLECT_TORCH_PYTHON=$RUNNER_TEMP/torch/bin/python -DINTELLECT_REQUIRE_TORCH=ON" >> "$GITHUB_ENV"
 
       # Library and test objects only. Generated kernels are compiled by the

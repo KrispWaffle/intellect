@@ -24,7 +24,11 @@
       "displayName": "Debug with ASan and UBSan (GCC/Clang on Linux or macOS)",
       "inherits": "debug",
       "binaryDir": "${sourceDir}/build/sanitize",
-      "cacheVariables": { "INTELLECT_ENABLE_SANITIZERS": true }
+      "cacheVariables": {
+        "INTELLECT_ENABLE_SANITIZERS": true,
+        "CMAKE_C_FLAGS_DEBUG": "-g -O1",
+        "CMAKE_CXX_FLAGS_DEBUG": "-g -O1"
+      }
     },
     {
       "name": "ci",

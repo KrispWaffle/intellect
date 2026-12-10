@@ -32,6 +32,12 @@ intellect_add_test(tools.suite_policy_rules TIMEOUT 60 LABELS tools
 intellect_add_test(tools.ci_groups TIMEOUT 60 LABELS tools
     COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_ci_groups.py")
 
+intellect_add_test(tools.classify_ci_changes TIMEOUT 60 LABELS tools
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_classify_ci_changes.py")
+
+intellect_add_test(tools.clean_actions_caches TIMEOUT 60 LABELS tools
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test_clean_actions_caches.py")
+
 intellect_add_test(tools.benchmark_validator TIMEOUT 120 LABELS tools unit
     COMMAND Python3::Interpreter "${PROJECT_SOURCE_DIR}/tests/examples/test_cuda_bench.py"
         --unit-tests --work-dir "${scratch}/benchmark_validator")
