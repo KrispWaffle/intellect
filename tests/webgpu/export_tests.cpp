@@ -1,6 +1,7 @@
 #include "intellect.hpp"
 #include "backends/webgpu/render.hpp"
 #include "support/check.hpp"
+#include "support/grouping_locale.hpp"
 #include "support/json.hpp"
 #include <algorithm>
 #include <bit>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <map>
@@ -72,6 +74,32 @@ static Safetensors parse_safetensors(const std::string &file) {
   for (int byte = 7; byte >= 0; --byte) length = length << 8 | static_cast<unsigned char>(file[byte]);
   check((8 + length) % 8 == 0, "safetensors data starts 8-byte aligned");
   return {json::parse(file.substr(8, length)), file.substr(8 + length)};
+}
+
+static void grouping_locale(const fs::path &dir) {
+  auto weights = full({3, 5000}, 0.75f), x = zeros({3, 5000});
+  const auto kernel = generate(weights * x + tensor(1.0f), {genType::WGSL, "grouped"});
+  auto s = full({300}, 1.0f);
+  const std::pair<const char *, std::function<void()>> exports[] = {
+      {"grouped", [&] { export_webgpu(kernel, dir, {{"x", x}}); }},
+      {"grouped_program", [&] { export_webgpu("grouped_program", sum(s * s), {{s, s + tensor(1.0f)}}, dir); }},
+  };
+  for (const auto &[name, write] : exports) {
+    const std::string base = name;
+    const auto [classic, grouped] = classic_and_grouped([&] {
+      fs::remove_all(dir);
+      write();
+      std::map<std::string, std::string> files;
+      for (const auto &file : {base + ".json", base + ".safetensors", std::string("intellect-webgpu.js")})
+        files[file] = read(dir / file);
+      return files;
+    });
+    for (const auto &[file, text] : classic)
+      check(grouped.at(file) == text, file + " ignores the global locale:\n" + grouped.at(file).substr(0, 2000));
+    const auto meta = json::parse(grouped.at(base + ".json"));
+    check(member(member(meta, "limits"), "maxBufferSize").number >= 1000, base + " has a buffer of 1000 bytes or more");
+  }
+  fs::remove_all(dir);
 }
 
 int main(int argc, char **argv) {
@@ -334,6 +362,7 @@ int main(int argc, char **argv) {
     check(!output_buffer.find("storage") && member(output_buffer, "bytes").number == 12,
           "a program that returns an f16 input reads back its float32 copy");
     fs::remove_all(dir);
+    grouping_locale(dir);
     std::cout << "webgpu export tests passed: " << checks << " checks\n";
     return 0;
   } catch (const std::exception &e) {

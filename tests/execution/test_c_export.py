@@ -21,6 +21,8 @@ PROGRAM = r"""
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <locale>
+#include <sstream>
 
 namespace fs = std::filesystem;
 static fs::path refs;
@@ -229,6 +231,44 @@ static bool step_names() {
   return ok;
 }
 
+struct ScopedLocale {
+  std::locale previous;
+  explicit ScopedLocale(const std::locale &locale) : previous(std::locale::global(locale)) {}
+  ~ScopedLocale() { std::locale::global(previous); }
+};
+
+static void locale_export(const fs::path &dir) {
+  struct Grouping : std::numpunct<char> {
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return ','; }
+    std::string do_grouping() const override { return "\1"; }
+  };
+  auto x = zeros({4, 64}), w = zeros({64, 64}), s = zeros({300});
+  fill(x, 3.1f);
+  fill(w, 3.2f);
+  fill(s, 3.3f);
+  auto h = relu(matmul(x, w));
+  auto y = h / (sum(h, {1}, true) + tensor(1.0f));
+  auto next = s + sum(y);
+  const CProgram program{.inputs = {{"x", x}}, .results = {{"y", y}}, .state = {{"s", s, next}}};
+  {
+    ScopedLocale classic(std::locale::classic());
+    export_c("locale_prog", program, dir / "locale_classic");
+  }
+  {
+    ScopedLocale grouping(std::locale(std::locale::classic(), new Grouping));
+    std::ostringstream probe;
+    probe << 1234;
+    std::cout << "locale probe " << probe.str() << '\n';
+    export_c("locale_prog", program, dir / "locale_grouped");
+  }
+  auto f = jit([=](const TensorList &) { return TensorList{y, next}; });
+  const auto got = f({});
+  save("locale_prog.0.x", x->bytes());
+  save("locale_prog.0.y", got[0]->bytes());
+  save("locale_prog.0.s", got[1]->bytes());
+}
+
 int main(int argc, char **argv) {
   const auto out = export_directory();
   if (out.empty() || argc != 2) {
@@ -242,6 +282,7 @@ int main(int argc, char **argv) {
   inference(out);
   power(out);
   training(out);
+  locale_export(refs);
   inventory.close();
   return inventory ? 0 : 1;
 }
@@ -436,6 +477,36 @@ int main(int argc, char **argv) {
 }
 """
 
+LOCALE = r"""
+#define CASE "locale_prog"
+#include "locale_prog.h"
+
+int main(int argc, char **argv) {
+  unsigned char *file;
+  void *state, *workspace;
+  float *y;
+  char id[256];
+  int call = 0;
+  if (argc != 3) return 2;
+  refs = argv[1];
+  if ((LOCALE_PROG_WEIGHTS_BYTES) + (LOCALE_PROG_STATE_BYTES) != (LOCALE_PROG_FILE_BYTES)) {
+    printf("weights and state are not the file\n");
+    return 1;
+  }
+  file = read_file(argv[2], LOCALE_PROG_FILE_BYTES, FLOAT_ALIGNED_ONLY);
+  state = poisoned(LOCALE_PROG_STATE_BYTES, FLOAT_ALIGNED_ONLY);
+  memcpy(state, file + LOCALE_PROG_STATE_OFFSET, LOCALE_PROG_STATE_BYTES);
+  workspace = malloc(LOCALE_PROG_WORKSPACE_BYTES);
+  if (!workspace) return 1;
+  y = poisoned(LOCALE_PROG_Y_ELEMENTS * 4, 0);
+  memset(workspace, 0xa5, LOCALE_PROG_WORKSPACE_BYTES);
+  locale_prog(reference(ID("x"), LOCALE_PROG_X_ELEMENTS * 4), y, file, state, workspace);
+  check(ID("y"), y, LOCALE_PROG_Y_ELEMENTS * 4);
+  check(ID("s"), (unsigned char *)state + LOCALE_PROG_S_OFFSET, LOCALE_PROG_S_ELEMENTS * 4);
+  return failures ? 1 : 0;
+}
+"""
+
 # A powf no libm has: what NAME.c gets from libm shows as a changed result.
 OTHER_POWF = "float powf(float x, float y) { return x + y; }\n"
 
@@ -496,11 +567,19 @@ def main():
                         root / "cache", "export", root / "program.cpp", refs, "-o", out], cwd=root,
                        env=dict(os.environ, VIZ="0"))
         assert "rejected 15 programs" in exported.stdout, (exported.stdout, exported.stderr[-4000:])
+        assert "locale probe 1,2,3,4" in exported.stdout, exported.stdout
+        classic, grouped = refs / "locale_classic", refs / "locale_grouped"
+        for name in ("locale_prog.h", "locale_prog.c", "locale_prog.bin"):
+            assert (grouped / name).read_bytes() == (classic / name).read_bytes(), (
+                name, "differs under a grouping locale", (grouped / name).read_bytes()[-3000:])
+        sizes = dict(re.findall(r"^#define LOCALE_PROG_(\w+_BYTES) (\d+)$", (classic / "locale_prog.h").read_text(), re.M))
+        assert all(int(sizes[key]) >= 1000 for key in ("WEIGHTS_BYTES", "STATE_BYTES", "WORKSPACE_BYTES")), sizes
         assert sorted(p.name for p in out.iterdir()) == [
             "infer.bin", "infer.c", "infer.h", "power.bin", "power.c", "power.h", "train.bin", "train.c", "train.h"], list(out.iterdir())
         inventory = (refs / "inventory.txt").read_text(encoding="utf-8").split()
         assert len(inventory) == 2 * 13 + 3 + 3 * 12, inventory
-        for name, text in [("driver.h", DRIVER), ("infer_main.c", INFER), ("train_main.c", TRAIN), ("power_main.c", POWER), ("other_powf.c", OTHER_POWF),
+        for name, text in [("driver.h", DRIVER), ("infer_main.c", INFER), ("train_main.c", TRAIN), ("power_main.c", POWER), ("locale_main.c", LOCALE),
+                           ("other_powf.c", OTHER_POWF),
                            ("headers.cpp", HEADERS_IN_CPP)]:
             (root / name).write_text(text, encoding="utf-8")
         if args.cxx:
@@ -527,6 +606,14 @@ def main():
                     assert result.returncode == 0 and sorted(matched) == sorted(expected), (
                         cc, flags, case, result.returncode, result.stdout[-4000:], set(expected) - set(matched))
             print(f"{cc}: {len(flag_sets)} builds of each program matched all {len(inventory)} references")
+
+            locale_build = root / "build" / f"{c}-locale"
+            locale_build.mkdir()
+            run([cc, "-O2", "-I", grouped, "-include", root / "driver.h", root / "locale_main.c",
+                 grouped / "locale_prog.c", "-lm", "-o", locale_build / "locale_prog"], capped=True)
+            result = run([locale_build / "locale_prog", refs, grouped / "locale_prog.bin"], code=None)
+            assert result.returncode == 0 and sorted(re.findall(r"^match (\S+)$", result.stdout, re.M)) == [
+                "locale_prog.0.s", "locale_prog.0.y"], (cc, result.returncode, result.stdout[-4000:])
 
             skipped = root / "build" / f"{c}-skip"
             skipped.mkdir()

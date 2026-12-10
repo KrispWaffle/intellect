@@ -3,10 +3,12 @@
 #include "backends/webgpu/dispatch.hpp"
 #include "backends/webgpu/render.hpp"
 #include "support/check.hpp"
+#include "support/grouping_locale.hpp"
 #include "support/numeric_cases.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -514,6 +516,47 @@ static void narrow_loads() {
         "a mat-vec widens its f16 weights as it loads them:\n" + matvec.source);
 }
 
+static void grouping_locale() {
+  std::vector<float> ids(64);
+  for (size_t i = 0; i < ids.size(); ++i) ids[i] = static_cast<float>(i * 31 % 2000);
+  auto q = filled({2, 64, 64}), k = filled({2, 64, 64}), v = filled({2, 64, 64});
+  const auto attention = matmul(nn::softmax(matmul(q, transpose(k)) * tensor(0.125f)), v);
+  std::vector<std::shared_ptr<Tensor>> scales;
+  for (int i = 0; i < 3; ++i)
+    scales.push_back(tensor({4096, 1}, StorageType::F16, std::vector<std::uint16_t>(4096, 0x3C00)));
+  const auto small_tiled = sum(zeros({4096, 64}) * scales[0] * scales[1] * scales[2], {0});
+  const std::tuple<std::string, TensorPtr, std::function<bool(const GeneratedKernel &)>> cases[] = {
+      {"5000-row scalar stage", ones({3, 5000}) * full({3, 5000}, 2.0f),
+       [](const GeneratedKernel &g) { return g.launches.at(0).grid_x * wgsl_workgroup_size >= 15000; }},
+      {"tree reduction", sum(ones({3, 5000}), {1}),
+       [](const GeneratedKernel &g) { return groups_steps(g.launches.at(0).schedule); }},
+      {"small tiled f16 stage", small_tiled,
+       [](const GeneratedKernel &g) {
+         return g.launches.back().block_x == wgsl_workgroup_size / 2 &&
+                g.launches.back().source.find("var<workgroup> ") != std::string::npos;
+       }},
+      {"fused attention", attention,
+       [](const GeneratedKernel &g) {
+         return g.launches.size() == 1 && g.launches[0].schedule.kind == ScheduleKind::WgslAttention &&
+                g.launches[0].source.find("array<vec4<f32>, 512>") != std::string::npos;
+       }},
+      {"2000-row gather", gather(full({2000, 4}, 1.5f), tensor({64}, ids), 0),
+       [](const GeneratedKernel &g) { return g.source.find("< f32_bits(0x44fa0000u)") != std::string::npos; }},
+      {"2000-column pad", pad(ones({3, 2000}), {{0, 0}, {5, 5}}),
+       [](const GeneratedKernel &g) { return g.source.find(") < 2000u);") != std::string::npos; }},
+  };
+  for (const auto &[name, out, reaches] : cases) {
+    const auto [classic, grouped] = classic_and_grouped([&] { return generate(out, {genType::WGSL}); });
+    check(reaches(classic), name + " reaches its stage kind:\n" + classic.source);
+    check(classic.source == grouped.source, name + " source ignores the global locale:\n" + grouped.source);
+    check(classic.launches.size() == grouped.launches.size(), name + " launch count ignores the global locale");
+    for (size_t i = 0; i < classic.launches.size(); ++i)
+      check(classic.launches[i].source == grouped.launches[i].source,
+            name + " launch " + std::to_string(i) + " ignores the global locale");
+    compiled_by_dawn.emplace_back(name + " under a grouping locale", grouped);
+  }
+}
+
 static void devices() {
   CompileOptions c_on_webgpu{Device::webgpu()};
   c_on_webgpu.backend = Backend::C;
@@ -643,6 +686,7 @@ int main(int argc, char **argv) {
     constants();
     helpers();
     narrow_loads();
+    grouping_locale();
     devices();
     if (dawn) {
       const auto library = webgpu_library();
