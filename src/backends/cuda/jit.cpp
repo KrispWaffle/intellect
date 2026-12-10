@@ -875,11 +875,11 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions, b
       const size_t bytes = p.bindings[i].byte_size;
       if (!bytes || (p.options.reuse_device_buffers && tensor && uploaded == tensor->version)) continue;
       changed.push_back(i);
-      if (bytes <= cuda_detail::max_pinned_staging) {
+      if (bytes <= cuda_detail::max_pinned_upload) {
         const size_t aligned = (bytes + 63u) & ~size_t(63);
-        pinned_needed = aligned <= cuda_detail::max_pinned_staging - pinned_needed
+        pinned_needed = aligned <= cuda_detail::max_pinned_upload_buffer - pinned_needed
                             ? pinned_needed + aligned
-                            : cuda_detail::max_pinned_staging;
+                            : cuda_detail::max_pinned_upload_buffer;
       }
     }
     if (!changed.empty()) {
@@ -895,13 +895,15 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions, b
         for (size_t i : changed) {
           const size_t bytes = p.bindings[i].byte_size;
           const Tensor *tensor = p.input_tensor(i);
-          if (bytes <= cuda_detail::max_pinned_staging) {
+          if (bytes <= cuda_detail::max_pinned_upload) {
             const size_t aligned = (bytes + 63u) & ~size_t(63);
             if (used + aligned > p.upload_staging->capacity()) {
+              const size_t desired = std::min(
+                  cuda_detail::max_pinned_upload_buffer,
+                  std::max(aligned, used + pinned_needed));
               if (used) sync_pinned();
-              if (aligned > p.upload_staging->capacity())
-                p.upload_staging->ensure(op, std::min(cuda_detail::max_pinned_staging,
-                                                      std::max(aligned, pinned_needed)));
+              if (desired > p.upload_staging->capacity())
+                p.upload_staging->ensure(op, desired, cuda_detail::max_pinned_upload_buffer);
             }
             char *staged = p.upload_staging->data() + used;
             std::memcpy(staged, inputs[i], bytes);
@@ -944,8 +946,8 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions, b
     p.times.execution_ms = p.execute(op, selected, args, repetitions, batched, false, &synced);
     t = Clock::now();
     if (out.byte_size) {
-      if (out.byte_size <= cuda_detail::max_pinned_staging) {
-        p.download_staging->ensure(op, out.byte_size);
+      if (out.byte_size <= cuda_detail::max_pinned_download) {
+        p.download_staging->ensure(op, out.byte_size, cuda_detail::max_pinned_download);
         copy_dtoh_async(op, p.download_staging->data(), ptrs.back(), out.byte_size, p.stream);
         if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
         else check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize download", &op.state());

@@ -313,7 +313,7 @@ void PinnedBuffer::release() noexcept {
 #if INTELLECT_ENABLE_CUDA
 char *PinnedBuffer::data() const noexcept { return static_cast<char *>(value); }
 size_t PinnedBuffer::capacity() const noexcept { return bytes_capacity; }
-void PinnedBuffer::ensure(ContextOperation &operation, size_t bytes) {
+void PinnedBuffer::ensure(ContextOperation &operation, size_t bytes, size_t cap) {
   if (&operation.state() != owner.get())
     throw std::logic_error("cuda device: invalid pinned buffer owner");
   if (bytes <= bytes_capacity) return;
@@ -323,8 +323,8 @@ void PinnedBuffer::ensure(ContextOperation &operation, size_t bytes) {
     check(freed, "cuMemFreeHost", owner.get());
   }
   size_t target = std::max(bytes, size_t(4096));
-  if (bytes <= max_pinned_staging && previous)
-    target = std::min(max_pinned_staging, std::max(target, previous * 2));
+  if (bytes <= cap && previous)
+    target = std::min(cap, std::max(target, previous * 2));
   void *fresh = nullptr;
   check(cuMemAllocHost(&fresh, target), "cuMemAllocHost", owner.get());
   value = fresh;

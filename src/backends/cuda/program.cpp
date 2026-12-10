@@ -302,6 +302,7 @@ struct ProgramExecutor::Impl {
       bool captured = false;
       if (const std::byte *cached = cached_captured_ptr[id];
           cached && cached == entry.data.data() && tensor.op == Op::ARRAY &&
+          !tensor_detail::storage_released(tensor) &&
           tensor.shape == plan.values[id].shape) {
         captured = true;
       } else if (tensor.has_storage() && tensor.bytes().data() == entry.data.data()) {
@@ -326,17 +327,17 @@ struct ProgramExecutor::Impl {
         ready[slot(id)] = false;
       }
       try {
-        // Stage transfers up to max_pinned_staging through reusable pinned host
-        // memory so small/medium uploads stay asynchronous without caller-lifetime
-        // waits. Larger tensors stream directly with a 64 MiB page-drop window.
+        // Stage small uploads up to max_pinned_upload through reusable pinned host
+        // memory so scalars and small batches stay async without caller-lifetime waits.
+        // Larger tensors stream directly so the driver pipelines host copies with DMA.
         size_t pinned_needed = 0;
         for (const auto &[id, input] : changed_scratch) {
           const size_t size = bytes[id];
-          if (!size || size > max_pinned_staging) continue;
+          if (!size || size > max_pinned_upload) continue;
           const size_t aligned = (size + 63u) & ~size_t(63);
-          pinned_needed = aligned <= max_pinned_staging - pinned_needed
+          pinned_needed = aligned <= max_pinned_upload_buffer - pinned_needed
                               ? pinned_needed + aligned
-                              : max_pinned_staging;
+                              : max_pinned_upload_buffer;
         }
         bool enqueued_pageable = false;
         dropped_scratch.clear();
@@ -355,12 +356,15 @@ struct ProgramExecutor::Impl {
         for (const auto &[id, input] : changed_scratch) {
           const size_t size = bytes[id];
           if (!size) continue;
-          if (size <= max_pinned_staging) {
+          if (size <= max_pinned_upload) {
             const size_t aligned = (size + 63u) & ~size_t(63);
             if (upload_staging_used + aligned > upload_staging->capacity()) {
+              const size_t desired = std::min(
+                  max_pinned_upload_buffer,
+                  std::max(aligned, upload_staging_used + pinned_needed));
               if (upload_staging_used) sync();
-              if (aligned > upload_staging->capacity())
-                upload_staging->ensure(op, std::min(max_pinned_staging, std::max(aligned, pinned_needed)));
+              if (desired > upload_staging->capacity())
+                upload_staging->ensure(op, desired, max_pinned_upload_buffer);
             }
             char *staged = upload_staging->data() + upload_staging_used;
             std::memcpy(staged, input.data(), size);
@@ -474,8 +478,8 @@ struct ProgramExecutor::Impl {
     StagedDownload result;
     result.started = Clock::now();
     if (total) {
-      if (total <= max_pinned_staging) {
-        download_staging->ensure(op, total);
+      if (total <= max_pinned_download) {
+        download_staging->ensure(op, total, max_pinned_download);
         result.staging = download_staging->data();
       } else {
         if (total > fallback_download_capacity) {

@@ -987,6 +987,66 @@ static void default_graphs_timing_and_call_into() {
     rejects<std::invalid_argument>([&] { reentrant->call_into({outer_in}, {outer_in}); },
                                    "reentrant trace still rejects output aliasing outer input");
   }
+
+  {
+    auto st = tensor({1024}, std::vector<float>(1024, 1.0f));
+    auto inp = tensor({1024}, std::vector<float>(1024, 2.0f));
+    auto out_buf = zeros({1024});
+    FunctionOptions wb_opts{Device::cuda(0)};
+    wb_opts.write_back = {st};
+    auto wb = jit([&](const TensorList &in) -> TensorList {
+      return {st + in[0], st + tensor(1.0f)};
+    }, wb_opts);
+    wb.call_into({inp}, {out_buf});
+    wb.call_into({inp}, {out_buf});
+    {
+      ScopedDriverProbe probe;
+      wb.call_into({inp}, {out_buf});
+      check(calls(probe.counters(), DriverCall::StreamSync) == 1,
+            "nonresident write_back upload staging grows to avoid mid-call sync");
+    }
+  }
+
+  {
+    std::unique_ptr<CompiledFunction> inner_read, inner_wb;
+    auto outer = jit([&](const TensorList &in) -> TensorList {
+      inner_read = std::make_unique<CompiledFunction>(
+          [p = in[0]](const TensorList &) -> TensorList { return {p + tensor(1.0f)}; },
+          FunctionOptions{Device::cuda(0)});
+      inner_read->compile({});
+      FunctionOptions wb_opts{Device::cuda(0)};
+      wb_opts.write_back = {in[0]};
+      wb_opts.resident = true;
+      inner_wb = std::make_unique<CompiledFunction>(
+          [p = in[0]](const TensorList &) -> TensorList { return {p + tensor(1.0f), p + tensor(2.0f)}; },
+          wb_opts);
+      inner_wb->compile({});
+      return {in[0] * tensor(2.0f)};
+    }, Device::cuda(0));
+    outer.compile({{16}});
+    rejects<std::invalid_argument>([&] { (*inner_read)({}); },
+                                   "released placeholder captured input is rejected");
+    rejects<std::invalid_argument>([&] { (*inner_wb)({}); },
+                                   "released placeholder write_back tensor is rejected");
+  }
+
+  {
+    auto x_mut = tensor({4}, {1, 2, 3, 4});
+    auto mut_shape = jit([&](const TensorList &in) -> TensorList {
+      x_mut->shape = {2, 2};
+      return {in[0] + tensor(1.0f)};
+    }, Device::cuda(0));
+    rejects<std::invalid_argument>([&] { mut_shape({x_mut}); },
+                                   "input shape mutated during trace is rejected");
+    x_mut->shape = {4};
+    auto mut_op = jit([&](const TensorList &in) -> TensorList {
+      x_mut->op = Op::ADD;
+      return {in[0] + tensor(1.0f)};
+    }, Device::cuda(0));
+    rejects<std::invalid_argument>([&] { mut_op({x_mut}); },
+                                   "input op mutated during trace is rejected");
+    x_mut->op = Op::ARRAY;
+  }
   caller.preserved("default graphs, timing, and call_into");
 }
 

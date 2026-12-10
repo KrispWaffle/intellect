@@ -881,10 +881,10 @@ void async_run_and_pinned_staging() {
 
   {
     auto s = tensor({1}, {3.5f});
-    auto m1 = tensor({64 * 1024}, std::vector<float>(64 * 1024, 1.25f));
-    auto m2 = tensor({64 * 1024}, std::vector<float>(64 * 1024, -0.5f));
-    auto m3 = tensor({64 * 1024}, std::vector<float>(64 * 1024, 2.0f));
-    auto m4 = tensor({64 * 1024}, std::vector<float>(64 * 1024, 0.25f));
+    auto m1 = tensor({1024}, std::vector<float>(1024, 1.25f));
+    auto m2 = tensor({1024}, std::vector<float>(1024, -0.5f));
+    auto m3 = tensor({1024}, std::vector<float>(1024, 2.0f));
+    auto m4 = tensor({1024}, std::vector<float>(1024, 0.25f));
     auto plan = plan_program({s * tensor(2.0f), (m1 + m2) * (m3 + m4)}, code());
     ProgramExecutor e(plan, {});
     const std::array<ProgramUpload, 5> batch{{
@@ -898,28 +898,31 @@ void async_run_and_pinned_staging() {
       ScopedDriverProbe probe;
       e.upload_inputs(batch);
       check(calls(probe.counters(), DriverCall::StreamSync) == 0,
-            "multi-buffer <= 2 MiB batch uploads with zero stream syncs");
+            "multi-buffer <= 16 KiB batch uploads with zero stream syncs");
     }
     e.run();
     equal_bits(read(e, plan.results[0], 1), std::vector<float>{7.0f}, "small pinned staging result");
-    const auto med = read(e, plan.results[1], 64 * 1024);
-    check(med.front() == 1.6875f && med.back() == 1.6875f, "medium multi-buffer pinned staging result");
+    const auto med = read(e, plan.results[1], 1024);
+    check(med.front() == 1.6875f && med.back() == 1.6875f, "multi-buffer pinned staging result");
   }
   {
-    constexpr size_t n15 = 384u << 10;
-    auto a = tensor({static_cast<int>(n15)}, std::vector<float>(n15, 1.5f));
-    auto b = tensor({static_cast<int>(n15)}, std::vector<float>(n15, 2.5f));
-    auto plan = plan_program({a + b}, code());
+    constexpr size_t n16k = 4096;
+    std::vector<std::shared_ptr<Tensor>> bufs;
+    bufs.reserve(20);
+    for (int i = 0; i < 20; ++i)
+      bufs.push_back(tensor({static_cast<int>(n16k)}, std::vector<float>(n16k, 0.5f)));
+    auto acc = bufs[0];
+    for (size_t i = 1; i < bufs.size(); ++i) acc = acc + bufs[i];
+    auto plan = plan_program({acc}, code());
     ProgramExecutor e(plan, {});
-    const std::array<ProgramUpload, 2> batch{{
-        {input_id(plan, a), a->bytes()},
-        {input_id(plan, b), b->bytes()},
-    }};
+    std::vector<ProgramUpload> batch;
+    batch.reserve(bufs.size());
+    for (const auto &b : bufs) batch.push_back({input_id(plan, b), b->bytes()});
     e.upload_inputs(batch);
     e.run();
-    const auto out = read(e, plan.results[0], n15);
-    check(out.front() == 4.0f && out[n15 / 2] == 4.0f && out.back() == 4.0f,
-          "multi-buffer upload wrapping > 2 MiB pinned staging matches");
+    const auto out = read(e, plan.results[0], n16k);
+    check(out.front() == 10.0f && out[n16k / 2] == 10.0f && out.back() == 10.0f,
+          "multi-buffer upload wrapping > 256 KiB pinned upload buffer matches");
   }
   {
     constexpr size_t n4 = 1u << 20;

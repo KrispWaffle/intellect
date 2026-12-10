@@ -153,6 +153,7 @@ std::shared_ptr<Tensor> mapped(std::vector<int> shape, StorageType type, std::sp
 void drop_host_pages(const Tensor &array);
 // Whether drop_host_pages(array) asks for anything.
 bool drops_host_pages(const Tensor &array);
+bool storage_released(const Tensor &array) noexcept;
 // The id the next tensor gets. Ids rise in the order tensors are made.
 int next_id();
 }
@@ -256,8 +257,10 @@ private:
                                                        std::shared_ptr<const MappedFile>);
   friend void tensor_detail::drop_host_pages(const Tensor &);
   friend bool tensor_detail::drops_host_pages(const Tensor &);
+  friend bool tensor_detail::storage_released(const Tensor &) noexcept;
   Tensor(const Tensor &) = default;
   StorageType stored = StorageType::F32;
+  bool storage_released_ = false;
   std::vector<float> storage;
   // 16-bit patterns stay in the vector they were moved in with.
   std::variant<std::vector<std::uint8_t>, std::vector<std::uint16_t>> narrow;
@@ -269,6 +272,10 @@ private:
   };
   std::optional<InFile> in_file;
 };
+
+namespace tensor_detail {
+inline bool storage_released(const Tensor &array) noexcept { return array.storage_released_; }
+}
 
 // Element count of a row-major shape; throws on negative dimensions or when
 // the count does not fit in int64. A shape nobody stores may be this large.

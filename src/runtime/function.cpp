@@ -26,6 +26,7 @@ struct TensorAccess {
   static void release_storage(Tensor &t) {
     std::vector<float>().swap(t.storage);
     t.narrow = {};
+    t.storage_released_ = true;
   }
 };
 
@@ -670,6 +671,10 @@ struct CompiledFunction::Impl {
       return count <= inline_spans.size() ? std::span<const Storage>(inline_spans.data(), count)
                                           : std::span<const Storage>(heap_spans.data(), count);
     }
+    void clear() noexcept {
+      heap_spans.clear();
+      count = 0;
+    }
     void push(Storage s) {
       if (count < inline_spans.size() && heap_spans.empty()) {
         inline_spans[count++] = s;
@@ -714,7 +719,15 @@ struct CompiledFunction::Impl {
       shapes.push_back(input->shape);
       types.push_back(input->storage_type());
     }
-    return plan_for(std::move(shapes), std::move(types), &inputs);
+    Plan &traced = plan_for(std::move(shapes), std::move(types), &inputs);
+    input_spans.clear();
+    for (size_t i = 0; i < inputs.size(); ++i) {
+      if (inputs[i]->shape != traced.input_shapes[i])
+        reject("input " + std::to_string(i) + " has shape " + shape_to_str(inputs[i]->shape) +
+               ", expected " + shape_to_str(traced.input_shapes[i]));
+      input_spans.push(storage(*inputs[i], "input", i));
+    }
+    return traced;
   }
 
   static std::vector<Storage> reads(const Kernels &plan, const TensorList &inputs) {
@@ -741,7 +754,7 @@ struct CompiledFunction::Impl {
       if (t.shape != values[si.value].shape) [[unlikely]]
         reject("a captured tensor has shape " + shape_to_str(t.shape) + ", expected " +
                shape_to_str(values[si.value].shape));
-      if (!si.has_span || t.op != Op::ARRAY) [[unlikely]]
+      if (!si.has_span || t.op != Op::ARRAY || tensor_detail::storage_released(t)) [[unlikely]]
         (void)storage(t, "input");
     }
   }
@@ -784,7 +797,8 @@ struct CompiledFunction::Impl {
     if (plan.all_targets_cached) {
       for (size_t j = 0; j < plan.static_targets.size(); ++j) {
         const Tensor &t = *plan.static_targets[j].tensor;
-        if (t.op != Op::ARRAY || t.shape != plan.write_shapes[j]) [[unlikely]] {
+        if (t.op != Op::ARRAY || t.shape != plan.write_shapes[j] ||
+            tensor_detail::storage_released(t)) [[unlikely]] {
           (void)targets(plan);
           break;
         }

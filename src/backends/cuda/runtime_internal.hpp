@@ -82,7 +82,9 @@ private:
   void release() noexcept;
 };
 
-constexpr size_t max_pinned_staging = size_t(2) << 20;
+constexpr size_t max_pinned_upload = size_t(16) << 10;
+constexpr size_t max_pinned_upload_buffer = size_t(256) << 10;
+constexpr size_t max_pinned_download = size_t(2) << 20;
 
 class PinnedBuffer {
 public:
@@ -95,7 +97,7 @@ public:
 #if INTELLECT_ENABLE_CUDA
   char *data() const noexcept;
   size_t capacity() const noexcept;
-  void ensure(ContextOperation &, size_t bytes);
+  void ensure(ContextOperation &, size_t bytes, size_t cap = max_pinned_download);
   CUresult clear(ContextOperation &) noexcept;
   void abandon() noexcept;
 #endif
