@@ -53,7 +53,84 @@ std::string keeps_left(Op op, const std::string &a, const std::string &b) {
   return "(" + a + (op == Op::MINIMUM ? " < " : " > ") + b + " || " + a + " != " + a + ")";
 }
 
-std::string elementwise_expression(const IOp &node, const std::vector<std::string> &args) {
+// ptxas folds add.rn.f32 and sub.rn.f32 of two constants and rounds an exact
+// tie of an effective subtraction toward zero. NVRTC makes constants of more
+// than CONST nodes (maximum(a, a), x < x, a hash of a constant seed), so an add
+// or subtract whose operands may both fold flips the left operand's bits by
+// blockIdx.y >= gridDim.y (never constrained by any kernel's tid check, and 0
+// in every launched block), forcing hardware FADD to round to nearest even.
+std::string safe_add_sub(Op op, const std::string &lhs, const std::string &rhs) {
+  const std::string shielded =
+      "__uint_as_float(__float_as_uint(" + lhs + ") ^ (unsigned)(blockIdx.y >= gridDim.y))";
+  return std::string(op == Op::ADD ? "__fadd_rn(" : "__fsub_rn(") + shielded + ", " + rhs + ")";
+}
+
+template <class IsConst>
+bool result_may_be_constant(const IOp &node, IsConst &&arg_const) {
+  switch (node.op) {
+  case Op::CONST:
+  case Op::CMPLT:
+  case Op::CMPEQ:
+  case Op::ITOF:
+    return true;
+  case Op::WHERE:
+    return arg_const(1) || arg_const(2);
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+  case Op::POW:
+    return arg_const(0) || arg_const(1);
+  case Op::DEFINE_ACC:
+  case Op::READ_ACC:
+  case Op::RAND:
+  case Op::EXP:
+  case Op::LOG:
+  case Op::SQRT:
+  case Op::ABS:
+  case Op::TANH:
+  case Op::ERF:
+  case Op::SIN:
+  case Op::COS:
+    return arg_const(0);
+  case Op::ADD:
+  case Op::SUB:
+  case Op::MUL:
+  case Op::DIV:
+    return arg_const(0) && arg_const(1);
+  default:
+    return false;
+  }
+}
+
+bool propagates_where_arm(Op op) {
+  switch (op) {
+  case Op::ADD:
+  case Op::SUB:
+  case Op::MUL:
+  case Op::DIV:
+  case Op::MINIMUM:
+  case Op::MAXIMUM:
+  case Op::CMPLT:
+  case Op::CMPEQ:
+  case Op::WHERE:
+  case Op::EXP:
+  case Op::LOG:
+  case Op::SQRT:
+  case Op::ABS:
+  case Op::TANH:
+  case Op::ERF:
+  case Op::POW:
+  case Op::SIN:
+  case Op::COS:
+  case Op::RAND:
+  case Op::ITOF:
+    return true;
+  default:
+    return false;
+  }
+}
+
+std::string elementwise_expression(const IOp &node, const std::vector<std::string> &args,
+                                   bool shield_add_sub = false) {
   auto call = [&](const char *function) {
     std::string text = std::string(function) + "(" + args[0];
     for (size_t i = 1; i < args.size(); i++)
@@ -62,9 +139,10 @@ std::string elementwise_expression(const IOp &node, const std::vector<std::strin
   };
   switch (node.op) {
   case Op::ADD:
-    return call("__fadd_rn");
   case Op::SUB:
-    return call("__fsub_rn");
+    if (shield_add_sub)
+      return safe_add_sub(node.op, args[0], args[1]);
+    return call(node.op == Op::ADD ? "__fadd_rn" : "__fsub_rn");
   case Op::MUL:
     return call("__fmul_rn");
   case Op::DIV:
@@ -126,9 +204,20 @@ Names bind_externals(const Linearizer &lin, const KernelInfo &info,
   return names;
 }
 
+using MaybeConst = std::unordered_set<int>;
+
+bool maybe_const(const MaybeConst &known, const IOpPtr &node) {
+  return node->op == Op::CONST || known.count(node->id);
+}
+
 template <class Emit>
-void emit_instruction(const IOp &u, Names &names, Emit &emit) {
+void emit_instruction(const IOp &u, Names &names, MaybeConst &known, Emit &emit,
+                      bool force_shield = false) {
   auto val = [&](const IOpPtr &s) -> const std::string & { return names.at(s->id); };
+  auto arg_const = [&](size_t i) { return maybe_const(known, u.src[i]); };
+  const bool constant = result_may_be_constant(u, arg_const);
+  if (constant)
+    known.insert(u.id);
   const std::string name = "v" + std::to_string(u.id);
   switch (u.op) {
   case Op::CONST:
@@ -169,6 +258,10 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
     emit("float ", name, " = ", val(u.src[0]), ";");
     break;
   case Op::WRITE_ACC:
+    if (arg_const(1))
+      known.insert(u.src[0]->id);
+    else
+      known.erase(u.src[0]->id);
     emit(val(u.src[0]), " = ", val(u.src[1]), ";");
     return;
   case Op::RAND:
@@ -180,7 +273,7 @@ void emit_instruction(const IOp &u, Names &names, Emit &emit) {
     std::vector<std::string> args;
     for (const auto &operand : u.src)
       args.push_back(val(operand));
-    emit("float ", name, " = ", elementwise_expression(u, args), ";");
+    emit("float ", name, " = ", elementwise_expression(u, args, constant || force_shield), ";");
   }
   }
   names[u.id] = name;
@@ -243,13 +336,14 @@ std::string global_read(const KernelInfo &info, size_t buffer, const std::string
 
 template <class Emit>
 void tree_combine(const std::string &acc, const std::string &at, Op op, int lanes,
-                  int split, const std::string &entry, Emit &emit) {
+                  int split, const std::string &entry, Emit &emit, bool shield = false) {
   const bool select = op != Op::ADD;
   auto shuffle = [&](const std::string &pad, int first) {
     emit(pad, "for (unsigned offset = ", first, "u; offset > 0u; offset >>= 1) {");
     emit(pad, "  const float other = __shfl_down_sync(0xffffffffu, ", acc, ", offset);");
     if (!select) {
-      emit(pad, "  ", acc, " = __fadd_rn(", acc, ", other);");
+      emit(pad, "  ", acc, " = ",
+           shield ? safe_add_sub(Op::ADD, acc, "other") : "__fadd_rn(" + acc + ", other)", ";");
     } else {
       emit(pad, "  const int other_at = __shfl_down_sync(0xffffffffu, ", at, ", offset);");
       emit(pad, "  if (other != other ? (", acc, " == ", acc, " || other_at < ", at,
@@ -365,11 +459,27 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   Names val_map = bind_externals(lin, info, stage);
   auto val = [&](const IOpPtr &u) -> const std::string & { return val_map.at(u->id); };
   const auto arms = arms_inside_selects(lin, stage);
+  MaybeConst known, const_buffers, in_where_arm;
+  for (size_t pos = stage.instruction_end; pos-- > stage.instruction_begin;) {
+    const IOp &u = *lin.iops[pos];
+    if (u.op == Op::WHERE) {
+      in_where_arm.insert(u.src[1]->id);
+      in_where_arm.insert(u.src[2]->id);
+    }
+    if (in_where_arm.count(u.id) && propagates_where_arm(u.op))
+      for (const auto &s : u.src)
+        in_where_arm.insert(s->id);
+  }
 
   for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
     const auto &u = lin.iops[pos];
     if (arms.count(u.get())) {
-      val_map[u->id] = elementwise_expression(*u, {val(u->src[0]), val(u->src[1])});
+      const bool constant =
+          result_may_be_constant(*u, [&](size_t i) { return maybe_const(known, u->src[i]); });
+      if (constant)
+        known.insert(u->id);
+      val_map[u->id] = elementwise_expression(*u, {val(u->src[0]), val(u->src[1])},
+                                              constant || in_where_arm.count(u->id) != 0);
       continue;
     }
     std::string id = std::to_string(u->id);
@@ -426,7 +536,8 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
         emit("}");
       }
       if (tree && u->src[0] == r.loop) {
-        tree_combine(val(r.acc), at, tree_op, lanes, split, entry_name, emit);
+        tree_combine(val(r.acc), at, tree_op, lanes, split, entry_name, emit,
+                     maybe_const(known, r.acc));
         emit("if (lane != 0u) return;");
       }
       break;
@@ -437,6 +548,8 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                 std::to_string(std::get<int>(u->src[k]->arg));
       emit(when.empty() ? "" : "if (" + when + ") ", val(u->src[0]), "[", val(u->src[1]),
            "] = ", val(u->src[2]), ";");
+      if (maybe_const(known, u->src[2]))
+        const_buffers.insert(u->src[0]->id);
       break;
     }
     case Op::LOAD:
@@ -445,8 +558,10 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
              global_read(info, static_cast<size_t>(std::get<int>(u->src[0]->arg)), val(u->src[1])), ";");
         val_map[u->id] = name;
       } else {
-        emit_instruction(*u, val_map, emit);
+        emit_instruction(*u, val_map, known, emit);
       }
+      if (const_buffers.count(u->src[0]->id))
+        known.insert(u->id);
       break;
     case Op::DEFINE_SHARED:
       val_map[u->id] = "(shared + " + std::to_string(shared_offset) + ")";
@@ -454,10 +569,11 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       break;
     case Op::BARRIER:
       emit("__syncthreads();");
+      const_buffers.clear();
       break;
     case Op::DEFINE_ACC:
     case Op::READ_ACC:
-      emit_instruction(*u, val_map, emit);
+      emit_instruction(*u, val_map, known, emit);
       if (tree && u == r.acc && tree_op != Op::ADD) {
         at = name + "_at";
         emit("int ", at, " = 0;");
@@ -471,10 +587,12 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
         emit("const bool ", name, "_keep = ", keeps_left(u->op, a, b), ";");
         emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
         emit("if (!", name, "_keep) ", at, " = ", val(r.loop), ";");
+        if (result_may_be_constant(*u, [&](size_t i) { return maybe_const(known, u->src[i]); }))
+          known.insert(u->id);
         val_map[u->id] = name;
         break;
       }
-      emit_instruction(*u, val_map, emit);
+      emit_instruction(*u, val_map, known, emit, in_where_arm.count(u->id) != 0);
       break;
     case Op::DEFINE_GLOBAL:
     case Op::ARRAY:
@@ -491,7 +609,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::PAD:
       throw std::runtime_error("CUDA: unsupported stage instruction");
     default:
-      emit_instruction(*u, val_map, emit);
+      emit_instruction(*u, val_map, known, emit, in_where_arm.count(u->id) != 0);
     }
   }
   indent_level = 0;
@@ -505,12 +623,14 @@ size_t buffer_index(const KernelPlan &plan, const IOpPtr &node) {
   throw std::invalid_argument("CUDA: stage operand has no buffer");
 }
 
+bool constant_operand(const IOpPtr &node) {
+  return node->op == Op::CONST || broadcast_constant(*node);
+}
+
 std::string scatter_operand(const KernelPlan &plan, const KernelInfo &info, const IOpPtr &node,
                             const std::string &index) {
-  if (node->op == Op::CONST)
-    return literal(*node);
-  if (broadcast_constant(*node))
-    return literal(*node->src[0]);
+  if (constant_operand(node))
+    return literal(node->op == Op::CONST ? *node : *node->src[0]);
   return global_read(info, buffer_index(plan, node), index);
 }
 
@@ -552,7 +672,11 @@ void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePl
         << "      for (int j = 0; j < " << j << "; j++)\n"
         << "        " << inside << "\n"
         << "          acc[j] = "
-        << (node.op == Op::SCATTER_ADD ? "__fadd_rn(acc[j], " + value + ")" : value) << ";\n"
+        << (node.op != Op::SCATTER_ADD ? value
+            : constant_operand(table) && constant_operand(values)
+                ? safe_add_sub(Op::ADD, "acc[j]", value)
+                : "__fadd_rn(acc[j], " + value + ")")
+        << ";\n"
         << "    }\n"
         << "  }\n";
   }
@@ -653,12 +777,35 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
 
   std::unordered_map<const IOp *, std::string> stats;
   std::unordered_map<const IOp *, std::string> names[2];
+  std::unordered_set<const IOp *> constant[2];
+  std::unordered_set<const IOp *> where_arm;
   std::vector<std::string> lines[2];
   size_t next = 0;
   auto terminal = [&](const IOpPtr &node) {
     return node != stage.value &&
            (node->op == Op::ARRAY || node->op == Op::RESHAPE || node->op == Op::PERMUTE ||
             materialized.count(node.get()));
+  };
+  auto mark_where_arms = [&](const IOpPtr &root) {
+    std::unordered_set<const IOp *> seen;
+    std::vector<std::pair<IOpPtr, bool>> stack{{root, false}};
+    while (!stack.empty()) {
+      auto [n, in_arm] = std::move(stack.back());
+      stack.pop_back();
+      if (n->op == Op::CONST || stats.count(n.get()))
+        continue;
+      if (in_arm) {
+        if (!where_arm.insert(n.get()).second)
+          continue;
+      } else if (!seen.insert(n.get()).second) {
+        continue;
+      }
+      if (terminal(n))
+        continue;
+      const bool next_arm = in_arm && propagates_where_arm(n->op);
+      for (size_t i = 0; i < n->src.size(); ++i)
+        stack.push_back({n->src[i], next_arm || (n->op == Op::WHERE && i > 0)});
+    }
   };
   auto scope_of = [&](const IOpPtr &node, bool consumer) {
     return terminal(node) ? consumer : !node->shape.empty() && node->shape.back() != 1;
@@ -701,13 +848,21 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
         std::vector<std::string> args;
         for (const auto &operand : node->src)
           args.push_back(*known(operand, scope_of(operand, scope)));
+        const bool maybe_constant = result_may_be_constant(*node, [&](size_t i) {
+          const IOpPtr &operand = node->src[i];
+          return operand->op == Op::CONST ||
+                 constant[scope_of(operand, scope)].count(operand.get()) != 0;
+        });
+        if (maybe_constant)
+          constant[scope].insert(node.get());
         if (node->op == Op::RAND) {
           const auto at = index(node->shape, contiguous_strides(node->shape), scope);
           for (auto &line : rand_hash(name + "_h", args[0], at, *node))
             lines[scope].push_back(std::move(line));
           value = rand_value(name + "_h");
         } else {
-          value = elementwise_expression(*node, args);
+          value = elementwise_expression(*node, args,
+                                         maybe_constant || where_arm.count(node.get()) != 0);
         }
       }
       lines[scope].push_back("const float " + name + " = " + value + ";");
@@ -718,8 +873,11 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
   auto phase = [&](const IOpPtr &node, bool column, const std::string &store) {
     for (int scope : {0, 1}) {
       names[scope].clear();
+      constant[scope].clear();
       lines[scope].clear();
     }
+    where_arm.clear();
+    mark_where_arms(node);
     const std::string value = eval(node, column);
     out << "  {\n";
     for (const auto &line : lines[0])
