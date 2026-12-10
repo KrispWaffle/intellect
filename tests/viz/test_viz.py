@@ -17,6 +17,11 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+try:
+    import resource
+except ImportError:
+    resource = None
+
 failures = 0
 
 
@@ -67,6 +72,111 @@ def check_exit_server(exe):
     finally:
         proc.kill()
         proc.wait()
+
+
+def check_thread_limit(exe, out):
+    if sys.platform != "linux" or resource is None or not hasattr(resource, "prlimit") or os.geteuid() == 0:
+        print("SKIP thread_limit: requires non-root Linux resource.prlimit")
+        return
+    temp = out / "thread-limit"
+    temp.mkdir(exist_ok=True)
+    env = dict(os.environ, VIZ="1", VIZ_PORT="0", VIZ_BROWSER="0", TMPDIR=str(temp))
+    for name in ("VIZ_PATH", "VIZ_RELAY"):
+        env.pop(name, None)
+    proc = subprocess.Popen([exe, "--exit-serve-large"], env=env, stderr=subprocess.PIPE,
+                            stdout=subprocess.DEVNULL, text=True)
+    lines = []
+    reader = threading.Thread(target=lambda: lines.append(proc.stderr.readline()), daemon=True)
+    reader.start()
+    reader.join(60)
+    inflight = None
+    rejected = None
+    try:
+        match = re.search(r"http://127\.0\.0\.1:(\d+)/", lines[0] if lines else "")
+        check(match is not None, f"VIZ=1 announces its large-page server: {lines}")
+        if not match:
+            return
+        port = int(match.group(1))
+        url = match.group(0)
+        inflight = socket.socket()
+        inflight.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        inflight.settimeout(10)
+        inflight.connect(("127.0.0.1", port))
+        inflight.sendall(f"GET / HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
+        peek = inflight.recv(1, socket.MSG_PEEK)
+        check(peek == b"H", f"the in-flight handler started sending the page: {peek!r}")
+
+        soft, hard = resource.prlimit(proc.pid, resource.RLIMIT_NPROC)
+        resource.prlimit(proc.pid, resource.RLIMIT_NPROC, (1, hard))
+        try:
+            rejected = socket.create_connection(("127.0.0.1", port), timeout=10)
+        except OSError as e:
+            check(False, f"the server stayed up when a connection thread could not start: {e}")
+
+        head = b""
+        try:
+            while b"\r\n\r\n" not in head:
+                chunk = inflight.recv(4096)
+                if not chunk:
+                    break
+                head += chunk
+        except OSError:
+            pass
+        header_bytes, _, tail = head.partition(b"\r\n\r\n")
+        length_match = re.search(rb"(?im)^Content-Length:\s*(\d+)\r?$", header_bytes)
+        expected_len = int(length_match.group(1)) if length_match else -1
+        got = len(tail)
+        last_bytes = tail[-64:]
+        try:
+            while True:
+                chunk = inflight.recv(1 << 20)
+                if not chunk:
+                    break
+                got += len(chunk)
+                last_bytes = (last_bytes + chunk)[-64:]
+        except OSError:
+            pass
+        check(header_bytes.startswith(b"HTTP/1.0 200 OK") and expected_len > 30_000_000 and got == expected_len,
+              f"the in-flight reader received the whole page: {got}/{expected_len} ({header_bytes.splitlines()[:1]})")
+        check(b"</html>" in last_bytes, f"the in-flight page ended intact: {last_bytes!r}")
+
+        if rejected is not None:
+            try:
+                reply = b""
+                while True:
+                    chunk = rejected.recv(4096)
+                    if not chunk:
+                        break
+                    reply += chunk
+                status = reply.split(b"\r\n", 1)[0]
+                check(status == b"HTTP/1.0 503 Service Unavailable",
+                      f"a connection whose thread cannot start gets 503: {status!r}")
+            except OSError as e:
+                check(False, f"a rejected connection failed cleanly: {e}")
+
+        if proc.poll() is None:
+            try:
+                resource.prlimit(proc.pid, resource.RLIMIT_NPROC, (soft, hard))
+            except ProcessLookupError:
+                pass
+        check(proc.poll() is None, "the server keeps running after thread creation fails")
+        if proc.poll() is None:
+            try:
+                trace = json.loads(urllib.request.urlopen(url + "trace.json", timeout=10).read())
+                check(len(trace.get("run", {}).get("params", {}).get("blob", "")) == (30 << 20),
+                      "the server answers normally again once threads can start")
+            except OSError as e:
+                check(False, f"the server answers normally again once threads can start: {e}")
+    finally:
+        if rejected is not None:
+            rejected.close()
+        if inflight is not None:
+            inflight.close()
+        proc.kill()
+        proc.wait()
+        stderr_rest = proc.stderr.read()
+        check("AddressSanitizer" not in stderr_rest and "runtime error:" not in stderr_rest,
+              f"no sanitizer report during thread-limit handling: {stderr_rest[:300]!r}")
 
 
 def check_busy_ports(exe, out):
@@ -878,6 +988,7 @@ def main():
               "the page embeds the same kernels")
 
     check_exit_server(str(Path(args.exe).resolve()))
+    check_thread_limit(str(Path(args.exe).resolve()), out)
     check_busy_ports(str(Path(args.exe).resolve()), out)
     check_browser(str(Path(args.exe).resolve()), out)
     check_child_releases_port(str(Path(args.exe).resolve()), out)

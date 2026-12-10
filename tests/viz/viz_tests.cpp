@@ -56,6 +56,11 @@ int main(int argc, char **argv) {
     generate(two_const_folds());
     return viz::enabled() ? 0 : 1;
   }
+  if (argc == 2 && std::string(argv[1]) == "--exit-serve-large") {
+    generate(two_const_folds());
+    viz::param("blob", std::string(30u << 20, 'x'));
+    return viz::enabled() ? 0 : 1;
+  }
   if (argc == 3 && std::string(argv[1]) == "--exit-serve-spawn") {
     std::thread([gate = fs::path(argv[2])] {
       for (int i = 0; i < 1200 && !fs::exists(gate); i++)
