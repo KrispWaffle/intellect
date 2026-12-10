@@ -125,6 +125,20 @@ struct RunCleanup {
     operation.state().healthy();
   }
 };
+void copy_htod(ContextOperation &op, CUdeviceptr dst, const void *src, size_t bytes) {
+  if (!bytes) return;
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::HtoD);
+  auto r = cuMemcpyHtoD(dst, src, bytes);
+  if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::HtoD, bytes);
+  check(r, "cuMemcpyHtoD", &op.state());
+}
+void copy_dtoh(ContextOperation &op, void *dst, CUdeviceptr src, size_t bytes) {
+  if (!bytes) return;
+  cuda_detail::test::record_call(cuda_detail::test::DriverCall::DtoH);
+  auto r = cuMemcpyDtoH(dst, src, bytes);
+  if (r == CUDA_SUCCESS) cuda_detail::test::record_transfer(cuda_detail::test::DriverCall::DtoH, bytes);
+  check(r, "cuMemcpyDtoH", &op.state());
+}
 void copy_htod_async(ContextOperation &op, CUdeviceptr dst, const void *src, size_t bytes, CUstream stream) {
   if (!bytes) return;
   cuda_detail::test::record_call(cuda_detail::test::DriverCall::HtoD);
@@ -871,38 +885,46 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions, b
     if (!changed.empty()) {
       for (size_t i : changed) p.bound[i].uploaded_version.reset();
       size_t used = 0;
-      bool enqueued_pageable = false;
+      bool used_default_stream = false;
       std::vector<const Tensor *> dropped;
-      const auto sync_uploads = [&] {
+      const auto sync_pinned = [&] {
         check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize upload", &op.state());
-        for (const Tensor *tensor : dropped) tensor_detail::drop_host_pages(*tensor);
-        dropped.clear();
         used = 0;
-        enqueued_pageable = false;
       };
-      for (size_t i : changed) {
-        const size_t bytes = p.bindings[i].byte_size;
-        const Tensor *tensor = p.input_tensor(i);
-        if (bytes <= cuda_detail::max_pinned_staging) {
-          const size_t aligned = (bytes + 63u) & ~size_t(63);
-          if (used + aligned > p.upload_staging->capacity()) {
-            if (used) sync_uploads();
-            if (aligned > p.upload_staging->capacity())
-              p.upload_staging->ensure(op, std::min(cuda_detail::max_pinned_staging,
-                                                    std::max(aligned, pinned_needed)));
+      try {
+        for (size_t i : changed) {
+          const size_t bytes = p.bindings[i].byte_size;
+          const Tensor *tensor = p.input_tensor(i);
+          if (bytes <= cuda_detail::max_pinned_staging) {
+            const size_t aligned = (bytes + 63u) & ~size_t(63);
+            if (used + aligned > p.upload_staging->capacity()) {
+              if (used) sync_pinned();
+              if (aligned > p.upload_staging->capacity())
+                p.upload_staging->ensure(op, std::min(cuda_detail::max_pinned_staging,
+                                                      std::max(aligned, pinned_needed)));
+            }
+            char *staged = p.upload_staging->data() + used;
+            std::memcpy(staged, inputs[i], bytes);
+            copy_htod_async(op, admitted[i], staged, bytes, p.stream);
+            used += aligned;
+            if (p.options.reuse_device_buffers && tensor) tensor_detail::drop_host_pages(*tensor);
+          } else {
+            // Large uploads bypass single-shot staging so the driver pipelines
+            // pageable copies with PCIe DMA; stream 0 syncs before p.stream runs.
+            copy_htod(op, admitted[i], inputs[i], bytes);
+            used_default_stream = true;
+            if (p.options.reuse_device_buffers && tensor) dropped.push_back(tensor);
           }
-          char *staged = p.upload_staging->data() + used;
-          std::memcpy(staged, inputs[i], bytes);
-          copy_htod_async(op, admitted[i], staged, bytes, p.stream);
-          used += aligned;
-          if (p.options.reuse_device_buffers && tensor) tensor_detail::drop_host_pages(*tensor);
-        } else {
-          copy_htod_async(op, admitted[i], inputs[i], bytes, p.stream);
-          enqueued_pageable = true;
-          if (p.options.reuse_device_buffers && tensor) dropped.push_back(tensor);
         }
+        if (used_default_stream) {
+          check(cuda_detail::stream_sync(nullptr), "cuStreamSynchronize upload", &op.state());
+          for (const Tensor *tensor : dropped) tensor_detail::drop_host_pages(*tensor);
+        }
+      } catch (...) {
+        if (used_default_stream)
+          cuda_detail::cleanup_result(cuda_detail::stream_sync(nullptr), op.state());
+        throw;
       }
-      if (enqueued_pageable) sync_uploads();
     }
     if (p.options.reuse_device_buffers)
       for (size_t i : changed)
@@ -921,19 +943,16 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions, b
     bool synced = false;
     p.times.execution_ms = p.execute(op, selected, args, repetitions, batched, false, &synced);
     t = Clock::now();
-    const auto drain_run = [&] {
-      if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
-      else check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize download", &op.state());
-    };
     if (out.byte_size) {
       if (out.byte_size <= cuda_detail::max_pinned_staging) {
         p.download_staging->ensure(op, out.byte_size);
         copy_dtoh_async(op, p.download_staging->data(), ptrs.back(), out.byte_size, p.stream);
-        drain_run();
+        if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
+        else check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize download", &op.state());
         std::memcpy(output.data(), p.download_staging->data(), out.byte_size);
       } else {
-        copy_dtoh_async(op, output.data(), ptrs.back(), out.byte_size, p.stream);
-        drain_run();
+        if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
+        copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
       }
     } else if (!synced) {
       cuda_detail::execution_stream_sync(op, p.stream);

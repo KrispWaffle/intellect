@@ -947,6 +947,46 @@ static void default_graphs_timing_and_call_into() {
               timed_fn.cuda_timings({{4, 8}})->execution_ms > 0.0,
           "CompiledFunction with cuda.timing=true records execution_ms");
   }
+
+  {
+    constexpr size_t n3 = 768u << 10;
+    auto big = tensor({static_cast<int>(n3)}, std::vector<float>(n3, 3.5f));
+    auto k = Kernel::compile(big * tensor(2.0f), Device::cuda(0));
+    std::vector<float> big_out(n3, -9.0f);
+    {
+      ScopedDriverProbe probe;
+      probe.fail_on(FaultPoint::ExecutionSync);
+      rejects<std::runtime_error>([&] { k.run_into(big_out); },
+                                  "large > 2 MiB Kernel::run_into surfaces ExecutionSync fault");
+      check(probe.counters().dtoh_bytes == 0,
+            "large > 2 MiB Kernel::run_into skips DtoH on ExecutionSync failure");
+    }
+    check(big_out.front() == -9.0f && big_out.back() == -9.0f,
+          "large > 2 MiB Kernel::run_into leaves caller span untouched on ExecutionSync failure");
+  }
+
+  {
+    std::unique_ptr<CompiledFunction> reentrant;
+    bool triggered = false;
+    reentrant = std::make_unique<CompiledFunction>(
+        [&](const TensorList &in) -> TensorList {
+          if (in[0]->shape[0] == 8 && !triggered) {
+            triggered = true;
+            auto inner = tensor({4}, {100.0f, 100.0f, 100.0f, 100.0f});
+            (*reentrant)({inner});
+          }
+          return {in[0] + tensor(1.0f)};
+        },
+        FunctionOptions{Device::cuda(0)});
+    auto outer_in = tensor({8}, {1, 2, 3, 4, 5, 6, 7, 8});
+    const auto res = (*reentrant)({outer_in});
+    equal_bits(values_of(res[0]), {2, 3, 4, 5, 6, 7, 8, 9},
+               "reentrant trace preserves outer input spans");
+    triggered = false;
+    reentrant->clear();
+    rejects<std::invalid_argument>([&] { reentrant->call_into({outer_in}, {outer_in}); },
+                                   "reentrant trace still rejects output aliasing outer input");
+  }
   caller.preserved("default graphs, timing, and call_into");
 }
 

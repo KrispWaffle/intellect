@@ -7,6 +7,7 @@
 #include "support/memory.hpp"
 #include "viz/trace.hpp"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <functional>
@@ -238,7 +239,6 @@ struct CompiledFunction::Impl {
   std::optional<GenerateOptions> program;
   std::map<int, std::shared_ptr<cuda_detail::CapturedCopies>> captured;
   std::list<Plan> plans;
-  std::vector<Storage> call_input_spans;
   size_t traces = 0;
   std::uint64_t clock = 0;
 
@@ -661,13 +661,34 @@ struct CompiledFunction::Impl {
     return *found;
   }
 
-  Plan &plan_for(const TensorList &inputs) {
-    call_input_spans.clear();
-    call_input_spans.reserve(inputs.size());
+  struct CallInputSpans {
+    std::array<Storage, 8> inline_spans{};
+    std::vector<Storage> heap_spans;
+    size_t count = 0;
+
+    std::span<const Storage> view() const noexcept {
+      return count <= inline_spans.size() ? std::span<const Storage>(inline_spans.data(), count)
+                                          : std::span<const Storage>(heap_spans.data(), count);
+    }
+    void push(Storage s) {
+      if (count < inline_spans.size() && heap_spans.empty()) {
+        inline_spans[count++] = s;
+        return;
+      }
+      if (heap_spans.empty()) {
+        heap_spans.reserve(inline_spans.size() * 2);
+        heap_spans.insert(heap_spans.end(), inline_spans.begin(), inline_spans.end());
+      }
+      heap_spans.push_back(s);
+      ++count;
+    }
+  };
+
+  Plan &plan_for(const TensorList &inputs, CallInputSpans &input_spans) {
     for (size_t i = 0; i < inputs.size(); i++) {
       if (!inputs[i]) [[unlikely]]
         reject("input " + std::to_string(i) + " is null");
-      call_input_spans.push_back(storage(*inputs[i], "input", i));
+      input_spans.push(storage(*inputs[i], "input", i));
     }
     for (auto &p : plans) {
       if (p.input_shapes.size() != inputs.size())
@@ -725,10 +746,10 @@ struct CompiledFunction::Impl {
     }
   }
 
-  void fill_dynamic_inputs(Program &program) const {
+  void fill_dynamic_inputs(Program &program, std::span<const Storage> input_spans) const {
     const bool fill_all = program.cpu && !options.resident;
     for (const DynamicInput &di : program.dynamic_inputs) {
-      const Storage span = call_input_spans[di.input_index];
+      const Storage span = input_spans[di.input_index];
       program.compared_scratch[di.compared_slot].data = span;
       if (fill_all)
         program.all_uploads_scratch[di.all_slot].data = span;
@@ -780,7 +801,8 @@ struct CompiledFunction::Impl {
           reject("output " + std::to_string(i) + " overlaps a write_back tensor");
   }
 
-  void run(Plan &plan, const TensorList &inputs, const TensorList &outputs) {
+  void run(Plan &plan, const TensorList &inputs, std::span<const Storage> input_spans,
+           const TensorList &outputs) {
     if (outputs.size() != plan.output_shapes.size()) [[unlikely]]
       reject("expected " + std::to_string(plan.output_shapes.size()) +
              " outputs, got " + std::to_string(outputs.size()));
@@ -814,20 +836,20 @@ struct CompiledFunction::Impl {
         reject("output " + std::to_string(i) + " overlaps a tensor the function reads");
     for (size_t k : plan.read_input_indices)
       for (size_t i = 0; i < written.size(); ++i)
-        if (overlaps(call_input_spans[k], written[i])) [[unlikely]]
+        if (overlaps(input_spans[k], written[i])) [[unlikely]]
           reject("output " + std::to_string(i) + " overlaps a tensor the function reads");
     if (!program)
       unread(reads(std::get<Kernels>(plan.execution), inputs), written);
     for (size_t p = 0; p < plan.parts.size(); ++p) {
       auto &[part, handoff, handed] = plan.parts[p];
-      fill_dynamic_inputs(part);
+      fill_dynamic_inputs(part, input_spans);
       handed.clear();
       for (size_t i = 0; i < handoff.size(); ++i)
         handed.push_back({part.executor.plan().results[i], handoff[i]->values()});
       run_uncommitted(part, handed, {});
     }
     if (program) {
-      fill_dynamic_inputs(*program);
+      fill_dynamic_inputs(*program, input_spans);
       program->downloads_scratch.clear();
       for (size_t i = 0; i < outputs.size(); i++)
         program->downloads_scratch.push_back(
@@ -996,11 +1018,12 @@ TensorList CompiledFunction::operator()(const TensorList &inputs,
   source_capture::Site site(where);
   Impl &self = checked();
   viz::Scope scope("jit call");
-  Plan &plan = self.plan_for(inputs);
+  Impl::CallInputSpans input_spans;
+  Plan &plan = self.plan_for(inputs, input_spans);
   TensorList outputs;
   for (const auto &shape : plan.output_shapes)
     outputs.push_back(zeros(shape));
-  self.run(plan, inputs, outputs);
+  self.run(plan, inputs, input_spans.view(), outputs);
   return outputs;
 }
 
@@ -1009,7 +1032,9 @@ void CompiledFunction::call_into(const TensorList &inputs,
   source_capture::Site site(where);
   Impl &self = checked();
   viz::Scope scope("jit call");
-  self.run(self.plan_for(inputs), inputs, outputs);
+  Impl::CallInputSpans input_spans;
+  Plan &plan = self.plan_for(inputs, input_spans);
+  self.run(plan, inputs, input_spans.view(), outputs);
 }
 
 void CompiledFunction::compile(const std::vector<std::vector<int>> &input_shapes,

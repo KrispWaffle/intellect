@@ -826,14 +826,65 @@ void async_run_and_pinned_staging() {
                "second stream waits for updated async shared copy upload");
     equal_bits(read(ea, a_plan.results[0], 1), std::vector<float>{38.0f},
                "first stream keeps consistent result across cross-stream handoff");
+
+    w->values()[0] = 25.0f;
+    ea.run();
+    ea.upload_inputs(std::span(&ua, 1), true);
+    eb.upload_inputs(std::span(&ub, 1), true);
+    equal_bits(read(eb, wb, 4), std::vector<float>{25.0f, 2.0f, 3.0f, 4.0f},
+               "second stream waits before downloading a shared copy uploaded asynchronously");
+  }
+
+  {
+    auto w = tensor({4}, {1.0f, 2.0f, 3.0f, 4.0f});
+    auto a_plan = plan_program({w + tensor(1.0f)}, code());
+    auto b_plan = plan_program({w * tensor(2.0f)}, code());
+    auto copies = std::make_shared<cuda_detail::CapturedCopies>(CudaContext::create());
+    const ValueId wa = input_id(a_plan, w), wb = input_id(b_plan, w);
+    auto ea = std::make_unique<ProgramExecutor>(a_plan, CudaJitOptions{},
+                                                std::vector<std::pair<ValueId, ValueId>>{},
+                                                copies, std::span(&wa, 1));
+    ProgramExecutor eb(b_plan, {}, {}, copies, std::span(&wb, 1));
+    const ProgramUpload ua{wa, w->bytes()}, ub{wb, w->bytes()};
+    ea->upload_inputs(std::span(&ua, 1), true);
+    ea->run();
+    {
+      ScopedDriverProbe probe;
+      probe.fail_on(FaultPoint::Drain);
+      ea.reset();
+      check(probe.counters().injected_failures == 1,
+            "destructor drain failure injected on async shared-copy owner");
+    }
+    rejects<std::runtime_error>([&] {
+      eb.upload_inputs(std::span(&ub, 1), true);
+      eb.run();
+    }, "peer rejects after async shared-copy owner failed to drain in destructor");
+  }
+
+  {
+    constexpr size_t n3 = 768u << 10;
+    auto big = tensor({static_cast<int>(n3)}, std::vector<float>(n3, 1.0f));
+    auto plan = plan_program({big * tensor(2.0f) + tensor(1.0f), sum(big)}, code());
+    ProgramExecutor e(plan, {});
+    const ProgramUpload one{input_id(plan, big), big->bytes()};
+    e.upload_inputs(std::span(&one, 1));
+    e.run();
+    {
+      ScopedDriverProbe probe;
+      probe.fail_on(FaultPoint::ExecutionSync);
+      rejects<std::runtime_error>([&] { e.upload_inputs(std::span(&one, 1)); },
+                                  "upload sync after untimed run surfaces ExecutionSync fault");
+      check(probe.counters().injected_failures == 1,
+            "upload sync injected ExecutionSync fault once");
+    }
   }
 
   {
     auto s = tensor({1}, {3.5f});
-    auto m1 = tensor({128 * 1024}, std::vector<float>(128 * 1024, 1.25f));
-    auto m2 = tensor({128 * 1024}, std::vector<float>(128 * 1024, -0.5f));
-    auto m3 = tensor({128 * 1024}, std::vector<float>(128 * 1024, 2.0f));
-    auto m4 = tensor({128 * 1024}, std::vector<float>(128 * 1024, 0.25f));
+    auto m1 = tensor({64 * 1024}, std::vector<float>(64 * 1024, 1.25f));
+    auto m2 = tensor({64 * 1024}, std::vector<float>(64 * 1024, -0.5f));
+    auto m3 = tensor({64 * 1024}, std::vector<float>(64 * 1024, 2.0f));
+    auto m4 = tensor({64 * 1024}, std::vector<float>(64 * 1024, 0.25f));
     auto plan = plan_program({s * tensor(2.0f), (m1 + m2) * (m3 + m4)}, code());
     ProgramExecutor e(plan, {});
     const std::array<ProgramUpload, 5> batch{{
@@ -847,17 +898,17 @@ void async_run_and_pinned_staging() {
       ScopedDriverProbe probe;
       e.upload_inputs(batch);
       check(calls(probe.counters(), DriverCall::StreamSync) == 0,
-            "multi-buffer <= 32 MiB batch uploads with zero stream syncs");
+            "multi-buffer <= 2 MiB batch uploads with zero stream syncs");
     }
     e.run();
     equal_bits(read(e, plan.results[0], 1), std::vector<float>{7.0f}, "small pinned staging result");
-    const auto med = read(e, plan.results[1], 128 * 1024);
+    const auto med = read(e, plan.results[1], 64 * 1024);
     check(med.front() == 1.6875f && med.back() == 1.6875f, "medium multi-buffer pinned staging result");
   }
   {
-    constexpr size_t n20 = 5u << 20;
-    auto a = tensor({static_cast<int>(n20)}, std::vector<float>(n20, 1.5f));
-    auto b = tensor({static_cast<int>(n20)}, std::vector<float>(n20, 2.5f));
+    constexpr size_t n15 = 384u << 10;
+    auto a = tensor({static_cast<int>(n15)}, std::vector<float>(n15, 1.5f));
+    auto b = tensor({static_cast<int>(n15)}, std::vector<float>(n15, 2.5f));
     auto plan = plan_program({a + b}, code());
     ProgramExecutor e(plan, {});
     const std::array<ProgramUpload, 2> batch{{
@@ -866,19 +917,19 @@ void async_run_and_pinned_staging() {
     }};
     e.upload_inputs(batch);
     e.run();
-    const auto out = read(e, plan.results[0], n20);
-    check(out.front() == 4.0f && out[n20 / 2] == 4.0f && out.back() == 4.0f,
-          "multi-buffer upload wrapping > 32 MiB pinned staging matches");
+    const auto out = read(e, plan.results[0], n15);
+    check(out.front() == 4.0f && out[n15 / 2] == 4.0f && out.back() == 4.0f,
+          "multi-buffer upload wrapping > 2 MiB pinned staging matches");
   }
   {
-    constexpr size_t n36 = 9u << 20;
-    auto big = tensor({static_cast<int>(n36)}, std::vector<float>(n36, -3.25f));
+    constexpr size_t n4 = 1u << 20;
+    auto big = tensor({static_cast<int>(n4)}, std::vector<float>(n4, -3.25f));
     auto plan = plan_program({big * tensor(-2.0f)}, code());
     ProgramExecutor e(plan, {});
     const ProgramUpload one{input_id(plan, big), big->bytes()};
     e.upload_inputs(std::span(&one, 1));
     e.run();
-    std::vector<float> out(n36, -9.0f);
+    std::vector<float> out(n4, -9.0f);
     {
       ScopedDriverProbe probe;
       probe.fail_on(FaultPoint::ProgramDownload);
@@ -888,8 +939,8 @@ void async_run_and_pinned_staging() {
     check(out.front() == -9.0f && out.back() == -9.0f,
           "failed large fallback download leaves caller span untouched");
     download(e, plan.results[0], out);
-    check(out.front() == 6.5f && out[n36 / 2] == 6.5f && out.back() == 6.5f,
-          "single > 32 MiB fallback upload and download matches");
+    check(out.front() == 6.5f && out[n4 / 2] == 6.5f && out.back() == 6.5f,
+          "single > 2 MiB fallback upload and download matches");
   }
 
   {

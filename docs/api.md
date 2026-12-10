@@ -282,7 +282,7 @@ specialization holds the values live at once rather than every value.
 - On CUDA, each call uploads its inputs, and each captured ARRAY tensor only
   when its `version` moved since its last upload
   ([unchanged inputs](cuda.md#unchanged-inputs)), so unchanged parameters stay
-  on the device without a host copy or a comparison. Transfers up to 32 MiB
+  on the device without a host copy or a comparison. Transfers up to 2 MiB
   stage through reusable pinned host memory. A `call_into` runs upload, launch,
   and download in one context operation on one stream, caching static binding
   and overlap checks across calls. Multi-launch programs replay as a CUDA graph
@@ -1920,7 +1920,7 @@ as CUDA graphs when `reuse_device_buffers` is true and `stage_timing` is
 false), `timing` (default false, opt-in GPU event timing for `execution_ms`),
 and `stage_timing` (default false). The first nonempty run allocates input,
 scratch and output device buffers; the instance retains them until destruction.
-Host transfers up to 32 MiB stage through reusable pinned host memory. This saves repeated
+Host transfers up to 2 MiB stage through reusable pinned host memory. This saves repeated
 allocation and lets a run skip
 [tensor inputs whose `version` did not move](cuda.md#unchanged-inputs), but holds
 device memory while the kernel is idle. Set the option to false before

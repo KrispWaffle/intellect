@@ -82,7 +82,7 @@ private:
   void release() noexcept;
 };
 
-constexpr size_t max_pinned_staging = size_t(32) << 20;
+constexpr size_t max_pinned_staging = size_t(2) << 20;
 
 class PinnedBuffer {
 public:

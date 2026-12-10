@@ -88,6 +88,8 @@ struct ProgramExecutor::Impl {
   size_t launch_count = 0;
   std::optional<PinnedBuffer> upload_staging;
   std::optional<PinnedBuffer> download_staging;
+  std::unique_ptr<char[]> fallback_download_staging;
+  size_t fallback_download_capacity = 0;
   size_t upload_staging_used = 0;
 
   ~Impl() noexcept {
@@ -96,7 +98,10 @@ struct ProgramExecutor::Impl {
       ContextOperation op(state, true);
       const auto drained = stream ? stream_sync(stream) : CUDA_SUCCESS;
       cleanup_result(drained, op.state());
-      if (op.state().last_async_stream == stream) op.state().last_async_stream = nullptr;
+      const bool was_async_owner = op.state().last_async_stream == stream;
+      if (was_async_owner) op.state().last_async_stream = nullptr;
+      if (drained != CUDA_SUCCESS && has_copies && was_async_owner)
+        op.state().poisoned = true;
       if (drained != CUDA_SUCCESS)
         for (auto &module : modules) ProgramAccess::abandon(module);
       if (module && drained == CUDA_SUCCESS && unload_module(module, op.state()) != CUDA_SUCCESS)
@@ -115,12 +120,19 @@ struct ProgramExecutor::Impl {
       const bool host_safe = drained == CUDA_SUCCESS && usable;
       if (upload_staging) { if (host_safe) upload_staging->clear(op); else upload_staging->abandon(); }
       if (download_staging) { if (host_safe) download_staging->clear(op); else download_staging->abandon(); }
+      if (!host_safe) {
+        fallback_download_staging.release();
+        fallback_download_capacity = 0;
+      }
       for (auto e : stage_events) cleanup_result(cuEventDestroy(e), op.state());
       if (start) cleanup_result(cuEventDestroy(start), op.state());
       if (stop) cleanup_result(cuEventDestroy(stop), op.state());
       if (stream) cleanup_result(cuStreamDestroy(stream), op.state());
     } catch (...) {
-      if (state && state->last_async_stream == stream) state->last_async_stream = nullptr;
+      if (state && state->last_async_stream == stream) {
+        state->last_async_stream = nullptr;
+        if (has_copies) state->poisoned = true;
+      }
       for (auto &module : modules) ProgramAccess::abandon(module);
       module = nullptr;
       for (auto &v : values) v.abandon();
@@ -128,6 +140,8 @@ struct ProgramExecutor::Impl {
       for (auto &slots : scratch) for (auto &s : slots) s.abandon();
       if (upload_staging) upload_staging->abandon();
       if (download_staging) download_staging->abandon();
+      fallback_download_staging.release();
+      fallback_download_capacity = 0;
     }
   }
 
@@ -167,6 +181,8 @@ struct ProgramExecutor::Impl {
     usable = false;
     if (upload_staging) upload_staging->abandon();
     if (download_staging) download_staging->abandon();
+    fallback_download_staging.release();
+    fallback_download_capacity = 0;
     // Its undrained uploads may still write copies that other programs read.
     if (has_copies)
       op.state().poisoned = true;
@@ -260,6 +276,19 @@ struct ProgramExecutor::Impl {
     return total;
   }
 
+  void prepare_run() {
+    committable = false;
+    if (!uploads_pending) times.upload_ms = 0;
+    uploads_pending = false;
+    times.allocation_ms = times.execution_ms = times.download_ms = 0;
+    times.stage_ms.clear();
+    // An in-place stage's output shares the slot of the state it updates, which stays ready.
+    for (size_t s : non_inplace_output_slots[parity]) ready[s] = false;
+    for (ValueId id : external_inputs)
+      if (!ready[slot(id)])
+        throw std::logic_error("cuda program: external input is uninitialized");
+  }
+
 #if INTELLECT_ENABLE_CUDA
   void upload_inputs_locked(ContextOperation &op,
                             std::span<const program_detail::ProgramUpload> inputs,
@@ -313,12 +342,15 @@ struct ProgramExecutor::Impl {
         dropped_scratch.clear();
         size_t dropped_bytes = 0;
         const auto sync = [&] {
+          const bool was_pending = work_pending;
           check(stream_sync(stream), "cuStreamSynchronize program uploads", &op.state());
           mark_stream_synced(op);
           for (const Tensor *tensor : dropped_scratch) tensor_detail::drop_host_pages(*tensor);
           dropped_scratch.clear();
           dropped_bytes = 0;
           enqueued_pageable = false;
+          if (was_pending && test::fault(test::FaultPoint::ExecutionSync))
+            check(CUDA_ERROR_LAUNCH_FAILED, "cuStreamSynchronize program injected", &op.state());
         };
         for (const auto &[id, input] : changed_scratch) {
           const size_t size = bytes[id];
@@ -365,19 +397,6 @@ struct ProgramExecutor::Impl {
       uploads_pending = true;
       times.upload_ms += elapsed(started);
     }
-  }
-
-  void prepare_run() {
-    committable = false;
-    if (!uploads_pending) times.upload_ms = 0;
-    uploads_pending = false;
-    times.allocation_ms = times.execution_ms = times.download_ms = 0;
-    times.stage_ms.clear();
-    // An in-place stage's output shares the slot of the state it updates, which stays ready.
-    for (size_t s : non_inplace_output_slots[parity]) ready[s] = false;
-    for (ValueId id : external_inputs)
-      if (!ready[slot(id)])
-        throw std::logic_error("cuda program: external input is uninitialized");
   }
 
   void run_locked(ContextOperation &op) {
@@ -446,7 +465,6 @@ struct ProgramExecutor::Impl {
 
   struct StagedDownload {
     char *staging = nullptr;
-    std::unique_ptr<char[]> fallback;
     Clock::time_point started;
   };
 
@@ -460,13 +478,17 @@ struct ProgramExecutor::Impl {
         download_staging->ensure(op, total);
         result.staging = download_staging->data();
       } else {
-        result.fallback = std::make_unique<char[]>(total);
-        result.staging = result.fallback.get();
+        if (total > fallback_download_capacity) {
+          fallback_download_staging = std::make_unique_for_overwrite<char[]>(total);
+          fallback_download_capacity = total;
+        }
+        result.staging = fallback_download_staging.get();
       }
     }
     if (total || work_pending) {
       try {
         if (total) {
+          wait_other_stream(op);
           for (size_t i = 0; i < outputs.size(); ++i) {
             const auto id = outputs[i].value;
             const size_t size = bytes[id];
@@ -487,7 +509,6 @@ struct ProgramExecutor::Impl {
           check(CUDA_ERROR_LAUNCH_FAILED, "cuStreamSynchronize program injected", &op.state());
       } catch (...) {
         failed(op);
-        if (!usable) result.fallback.release();
         throw;
       }
     }
