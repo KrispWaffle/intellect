@@ -394,6 +394,41 @@ public:
            "where(pow(less(x, +0), 2), x, +0)");
       same(where(minimum(less(e4m3, tensor(0.0f)), tensor(2.0f)), e4m3, tensor(0.0f)), optimize,
            "where(minimum(less(e4m3, +0), 2), e4m3, +0)");
+      same(where(less(x, less(x, x)), x, tensor(0.0f)), optimize,
+           "where(less(x, less(x, x)), x, +0)");
+      same(where(less(x, relu(x)), x, tensor(0.0f)), optimize, "where(less(x, relu(x)), x, +0)");
+      same(where(less(x, where(x, tensor(0.0f), x)), x, tensor(0.0f)), optimize,
+           "where(less(x, where(x, +0, x)), x, +0)");
+      const auto x8 = tensor({8}, {qnan, nqnan, -0.0f, +0.0f, -1.0f, +1.0f, -5.0f, 2.0f});
+      same(where(less(x8, equal(u8, tensor(0.5f))), x8, tensor(0.0f)), optimize,
+           "where(less(x, equal(u8, 0.5)), x, +0)");
+      same(where(less(x8, less(u8, tensor(-1.0f))), x8, tensor(0.0f)), optimize,
+           "where(less(x, less(u8, -1)), x, +0)");
+      same(where(less(x8, minimum(tensor(0.0f), u8)), x8, tensor(0.0f)), optimize,
+           "where(less(x, minimum(+0, u8)), x, +0)");
+      same(where(less(x8, minimum(tensor(0.0f), u4)), x8, tensor(0.0f)), optimize,
+           "where(less(x, minimum(+0, u4)), x, +0)");
+      same(where(less(x8, where(u8, tensor(0.0f), u8)), x8, tensor(0.0f)), optimize,
+           "where(less(x, where(u8, +0, u8)), x, +0)");
+      same(where(less(minimum(u8, tensor(-0.0f)), x8), x8, tensor(-0.0f)), optimize,
+           "where(less(minimum(u8, -0), x), x, -0)");
+      same(where(less(x8, minimum(u8, tensor(-0.0f))), x8, tensor(0.0f)), optimize,
+           "where(less(x, minimum(u8, -0)), x, +0)");
+      same(where(equal(u8, tensor(1.0f)), -u8, tensor(-0.0f)), optimize,
+           "where(equal(u8, 1), -u8, -0)");
+      same(where(equal(u4, tensor(1.0f)), -u4, tensor(-0.0f)), optimize,
+           "where(equal(u4, 1), -u4, -0)");
+      same(where(equal(u8, tensor(2.0f)), u8 * tensor(-0.5f), tensor(-0.0f)), optimize,
+           "where(equal(u8, 2), u8 * -0.5, -0)");
+      same(where(equal(u8, tensor(2.0f)), u8 / tensor(-2.0f), tensor(-0.0f)), optimize,
+           "where(equal(u8, 2), u8 / -2, -0)");
+      same(where(less(tensor(0.5f), equal(u8, tensor(1.0f))), -u8, tensor(-0.0f)), optimize,
+           "where(less(0.5, equal(u8, 1)), -u8, -0)");
+      const auto scatter_ids = tensor({8}, {0, 2, 4, 6, 8, 10, 12, 14});
+      same(scatter(expand(tensor(-0.0f), {64, 64}), scatter_ids, expand(tensor(-1.0f), {8, 64})),
+           optimize, "scatter(-0, ids, -1)", ScheduleKind::CudaScatter);
+      same(scatter(expand(tensor(-1.0f), {64, 64}), scatter_ids, expand(tensor(-0.0f), {8, 64})),
+           optimize, "scatter(-1, ids, -0)", ScheduleKind::CudaScatter);
       same(where(less(e2m1, tensor(0.0f)), e2m1, tensor(0.0f)), optimize, "where(less(e2m1, +0), e2m1, +0)");
       const auto neg_abs = tensor(-1.0f) * abs(x);
       same(where(less(neg_abs, tensor(0.0f)), neg_abs, tensor(0.0f)), optimize,
@@ -450,6 +485,10 @@ public:
          "row stage where(less(x, +0), x, +0)", row);
     same(where(zbase, zbase, where(minimum(less(zrows, tensor(0.0f)), tensor(2.0f)), zrows, tensor(0.0f))),
          true, "row stage where(minimum(less(x, +0), 2), x, +0)", row);
+    same(where(zbase, zbase, where(less(zrows, less(zrows, zrows)), zrows, tensor(0.0f))), true,
+         "row stage where(less(x, less(x, x)), x, +0)", row);
+    same(minimum(where(equal(u8_rows, tensor(1.0f)), -u8_rows, tensor(-0.0f)), zbase + tensor(10.0f)),
+         true, "row stage where(equal(u8, 1), -u8, -0)", row);
     std::cout << "CUDA NaN and signed-zero comparisons: " << checks << " checks passed\n";
   }
 };

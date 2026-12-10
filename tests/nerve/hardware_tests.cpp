@@ -96,6 +96,8 @@ static void nan_and_signed_zero_comparisons() {
   nan_row_values[5] = qnan;
   const auto nan_rows = tensor({2, 64}, nan_row_values);
   const auto u8_rows = packed({2, 64}, StorageType::U8, std::vector<std::uint8_t>(128, 0));
+  const auto u8 = packed({8}, StorageType::U8, {0, 1, 2, 3, 0, 1, 2, 255});
+  const auto scatter_ids = tensor({8}, {0, 2, 4, 6, 8, 10, 12, 14});
   const auto zero_rows = tensor({4, 8}, std::vector<float>(32, 0.0f));
   const auto x_rows = tensor({4, 4}, {-1.0f, -2.0f, -3.0f, -4.0f, 1.0f, 2.0f, 3.0f, 4.0f,
                                       -0.0f, +0.0f, -0.5f, 0.5f, qnan, -1.0f, 1.0f, 0.0f});
@@ -111,6 +113,12 @@ static void nan_and_signed_zero_comparisons() {
       {"where(less(x, 0), 1, -0)", where(less(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f))},
       {"where(less(x, +0), x, +0)", where(less(x, tensor(0.0f)), x, tensor(0.0f))},
       {"where(less(x, -0), x, +0)", where(less(x, tensor(-0.0f)), x, tensor(0.0f))},
+      {"where(less(x, less(x, x)), x, +0)", where(less(x, less(x, x)), x, tensor(0.0f))},
+      {"where(less(x, minimum(+0, u8)), x, +0)", where(less(x, minimum(tensor(0.0f), u8)), x, tensor(0.0f))},
+      {"where(less(minimum(u8, -0), x), x, -0)", where(less(minimum(u8, tensor(-0.0f)), x), x, tensor(-0.0f))},
+      {"where(less(x, relu(x)), x, +0)", where(less(x, relu(x)), x, tensor(0.0f))},
+      {"where(equal(u8, 2), u8 * -0.5, -0)", where(equal(u8, tensor(2.0f)), u8 * tensor(-0.5f), tensor(-0.0f))},
+      {"scatter(-0, ids, -1)", scatter(expand(tensor(-0.0f), {64, 64}), scatter_ids, expand(tensor(-1.0f), {8, 64}))},
       {"where(minimum(less(x, +0), 2), x, +0)",
        where(minimum(less(x, tensor(0.0f)), tensor(2.0f)), x, tensor(0.0f))},
       {"where(where(1, less(x, +0), +0), x, +0)",

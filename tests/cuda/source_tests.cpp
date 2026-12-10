@@ -247,6 +247,14 @@ static void nan_and_signed_zero_sources() {
           {"where(less(2.5, where(less(x, +0), 3, 2)), x, +0)",
            where(less(tensor(2.5f), where(less(x, tensor(0.0f)), tensor(3.0f), tensor(2.0f))), x,
                  tensor(0.0f))},
+          {"where(less(x, less(x, x)), x, +0)", where(less(x, less(x, x)), x, tensor(0.0f))},
+          {"where(less(x, relu(x)), x, +0)", where(less(x, relu(x)), x, tensor(0.0f))},
+          {"where(less(u8, minimum(+0, u8)), u8, -0)",
+           where(less(u8, minimum(tensor(0.0f), u8)), u8, tensor(-0.0f))},
+          {"where(equal(u8, 2), u8 * -0.5, -0)",
+           where(equal(u8, tensor(2.0f)), u8 * tensor(-0.5f), tensor(-0.0f))},
+          {"where(less(0.5, equal(u8, 1)), -u8, -0)",
+           where(less(tensor(0.5f), equal(u8, tensor(1.0f))), -u8, tensor(-0.0f))},
           {"minimum(where(x<0, -0, 5), 1)",
            minimum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(5.0f)), tensor(1.0f))},
           {"row stage where(x, 1, -0)",
@@ -258,6 +266,23 @@ static void nan_and_signed_zero_sources() {
             std::string(name) + " uses bitwise select");
       check(cuda_detail::prepare_cuda_access(gen, {.reuse_scratch = true})->verified_access(),
             std::string(name) + " keeps verified buffer access");
+    }
+    if (mode == ScheduleMode::Default) {
+      const auto ids8 = tensor({8}, {0, 2, 4, 6, 8, 10, 12, 14});
+      for (const auto &[name, table_v, val_v] :
+           {std::tuple{"scatter(-0, -1)", -0.0f, -1.0f}, {"scatter(-1, -0)", -1.0f, -0.0f}}) {
+        const auto gen = generate(
+            scatter(expand(tensor(table_v), {64, 64}), ids8, expand(tensor(val_v), {8, 64})), cuda);
+        check(gen.launches.at(0).schedule.kind == ScheduleKind::CudaScatter &&
+                  gen.source.find("gridDim.y") != std::string::npos,
+              std::string(name) + " shields -0 constant in scatter stage");
+      }
+      const auto plain_scatter = generate(
+          scatter(expand(tensor(0.0f), {64, 64}), ids8, expand(tensor(1.0f), {8, 64})), cuda);
+      check(plain_scatter.launches.at(0).schedule.kind == ScheduleKind::CudaScatter &&
+                plain_scatter.source.find("gridDim.y") == std::string::npos &&
+                plain_scatter.source.find("intellect_select(") == std::string::npos,
+            "scatter(+0, 1) emits no shield or bitwise select");
     }
     GenerateOptions unopt = cuda;
     unopt.optimize = false;
