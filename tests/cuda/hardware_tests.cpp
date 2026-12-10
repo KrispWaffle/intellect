@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <regex>
 #include <set>
@@ -84,6 +85,206 @@ public:
         }
       }
     }
+  }
+};
+
+// #245: ptxas folds add.rn.f32 and sub.rn.f32 of two constants and rounds an
+// exact tie of an effective subtraction toward zero. NVRTC turns each operand
+// below into a constant even though the graph does not.
+class ConstantTieHardwareTests {
+  static float f(uint32_t bits) { return std::bit_cast<float>(bits); }
+  static void same(const std::shared_ptr<Tensor> &expr, bool optimize, const std::string &name,
+                   const std::vector<float> &expected = {},
+                   std::optional<ScheduleKind> kind = std::nullopt) {
+    CompileOptions c;
+    c.backend = Backend::C;
+    c.graph.emplace();
+    c.graph->optimize = optimize;
+    const auto reference = Kernel::compile(expr, c).run();
+    if (!expected.empty())
+      equal_bits(reference, expected, name + " C reference");
+    for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+      GenerateOptions o{genType::CUDA};
+      o.optimize = optimize;
+      o.schedule = mode;
+      auto generated = generate(expr, o);
+      if (kind && mode == ScheduleMode::Default)
+        check(std::any_of(generated.launches.begin(), generated.launches.end(),
+                          [&](const auto &l) { return l.schedule.kind == *kind; }),
+              name + " runs its expected schedule");
+      const std::string label = name + (optimize ? " optimized" : " unoptimized") +
+                                (mode == ScheduleMode::Baseline ? " baseline" : " default");
+      const auto actual = CudaJitKernel::compile(std::move(generated), shared_options(true)).run();
+      if (!expected.empty())
+        equal_bits(actual, expected, label + " IEEE bits");
+      equal_bits(actual, reference, label + " against C");
+    }
+  }
+public:
+  static void run() {
+    const float a = f(0x3fd6e74au), b = f(0xbf0f3c25u), tie = f(0x3f8f4938u);
+    const float a2 = f(0x3eaaaaabu), b2 = f(0x3f7fffffu), tie2 = f(0xbf2aaaaau);
+    const auto A = [&] { return tensor(a); };
+    const auto B = [&] { return tensor(b); };
+    const auto nan = std::numeric_limits<float>::quiet_NaN();
+    const auto arr = tensor({4}, {1.0f, nan, -0.0f, -2.0f});
+    const std::vector<float> ties(4, tie);
+
+    same(maximum(A(), A()) + B(), true, "maximum(a, a) + b", {tie});
+    same(abs(A()) + B(), true, "abs(a) + b", {tie});
+    same(where(tensor(1.0f), A(), arr) + B(), true, "where(1, a, x) + b", ties);
+    same(where(arr, A(), A()) + B(), true, "where(x, a, a) + b", ties);
+    same((less(arr, arr) + A()) + B(), true, "((x < x) + a) + b", ties);
+    same((less(abs(arr), tensor(0.0f)) + A()) + B(), true, "((|x| < 0) + a) + b", ties);
+    same(sum(concat({reshape(A(), {1}), reshape(B(), {1})}, 0)), true, "sum(concat(a, b))", {tie});
+    const auto rows = tensor({2, 32}, std::vector<float>(64, 0.0f));
+    const auto row = ScheduleKind::CudaTreeRow;
+    same((rows - sum(rows, {1}, true)) + (maximum(A(), A()) + B()), true, "row stage",
+         std::vector<float>(64, tie), row);
+    same(scatter_add(expand(A(), {2, 2}), expand(tensor(0.0f), {1}), expand(B(), {1, 2})), true,
+         "scatter_add", {tie, tie, a, a});
+    same(slice(pad(tensor({1}, {1.0f}), {{1, 1}}, a), 0, 0, 1) + B(), true, "slice(pad) + b", {tie});
+    same((log(tensor(1.0f)) + A()) + B(), true, "(log(1) + a) + b", {tie});
+    same(maximum(tensor(a2), tensor(a2)) - tensor(b2), true, "maximum(a2, a2) - b2", {tie2});
+
+    const float y = f(0xcb800002u);
+    for (bool optimize : {false, true}) {
+      same(pow(arr, less(arr, arr)) * A() + B(), optimize, "pow(x, x < x) * a + b", ties);
+      same(pow(arr, abs(tensor(0.0f))) * A() + B(), optimize, "pow(x, |0|) * a + b", ties);
+      same(pow(abs(tensor(-1.0f)), arr) * A() + B(), optimize, "pow(|-1|, x) * a + b", ties);
+      same(pow(maximum(tensor(1.0f), tensor(1.0f)), arr) + tensor(y), optimize,
+           "pow(maximum(1, 1), x) + y", std::vector<float>(4, y));
+    }
+    same((rows - sum(rows, {1}, true)) + (pow(rows, less(rows, rows)) * A() + B()), true,
+         "row stage pow", std::vector<float>(64, tie), row);
+
+    const float neg_tie = f(0xbf8f4938u);
+    const auto finite = tensor({4}, {0.0f, 1.0f, -2.0f, 3.0f});
+    const auto u8 = [] { return packed({4}, StorageType::U8, {0, 1, 100, 255}); };
+    const auto u4 = packed({4}, StorageType::U4, {0x10, 0xf5});
+    const auto u8_rows = packed({2, 32}, StorageType::U8, std::vector<std::uint8_t>(64, 0));
+    for (bool optimize : {false, true}) {
+      same(minimum(tensor(-a), abs(finite)) - B(), optimize, "minimum(-a, |x|) - b",
+           std::vector<float>(4, neg_tie));
+      same(minimum(u8(), B()) + A(), optimize, "minimum(u8, b) + a", ties);
+      same(minimum(u8(), tensor(-a)) - B(), optimize, "minimum(u8, -a) - b", std::vector<float>(4, neg_tie));
+      same(maximum(tensor(a * 256.0f), u8()) + tensor(b * 256.0f), optimize, "maximum(256a, u8) + 256b",
+           std::vector<float>(4, f(0x438f4938u)));
+      same(maximum(tensor(a * 16.0f), u4) + tensor(b * 16.0f), optimize, "maximum(16a, u4) + 16b",
+           std::vector<float>(4, f(0x418f4938u)));
+    }
+    same((rows - sum(rows, {1}, true)) + (minimum(tensor(-a), abs(rows)) - B()), true,
+         "row stage minimum(-a, |x|)", std::vector<float>(64, neg_tie), row);
+    same((u8_rows - sum(u8_rows, {1}, true)) + (minimum(u8_rows, tensor(-a)) - B()), true,
+         "row stage minimum(u8, -a)", std::vector<float>(64, neg_tie), row);
+
+    for (bool optimize : {false, true})
+      same(scatter_add(expand(A(), {8192, 8}), expand(tensor(0.0f), {4}), expand(B(), {4, 8})), optimize,
+           "walked scatter_add", {}, ScheduleKind::CudaWalk);
+
+    const auto arr2 = tensor({4}, {5.0f, -3.0f, 2.0f, 4.0f});
+    const auto e8m0 = packed({4}, StorageType::E8M0, {0, 1, 127, 255});
+    const auto e8m0_rows = packed({2, 32}, StorageType::E8M0, std::vector<std::uint8_t>(64, 127));
+    for (bool optimize : {false, true}) {
+      same(where(arr, A(), where(arr, arr2, A())) + B(), optimize, "where(x, a, where(x, z, a)) + b", ties);
+      same(where(arr, tensor(a2), where(arr, arr2, tensor(a2))) - tensor(b2), optimize,
+           "where(x, a2, where(x, z, a2)) - b2", std::vector<float>(4, tie2));
+      same(where(e8m0, A(), arr) + B(), optimize, "where(e8m0, a, x) + b", ties);
+      same(where(e8m0, tensor(a2), arr) - tensor(b2), optimize, "where(e8m0, a2, x) - b2",
+           std::vector<float>(4, tie2));
+    }
+    same(where(arr, where(arr, A(), arr2), A()) + B(), true, "where(x, where(x, a, z), a) + b", ties);
+    same((rows - sum(rows, {1}, true)) + (where(rows, A(), where(rows, rows, A())) + B()), true,
+         "row stage nested where", std::vector<float>(64, tie), row);
+    same((rows - sum(rows, {1}, true)) + (where(e8m0_rows, A(), rows) + B()), true,
+         "row stage e8m0 where", std::vector<float>(64, tie), row);
+
+    const auto zeros_1024 = tensor({1024}, std::vector<float>(1024, 0.0f));
+    const auto zeros_4096 = tensor({4096}, std::vector<float>(4096, 0.0f));
+    for (bool optimize : {false, true}) {
+      const auto tree_min = min((maximum(A(), A()) + B()) + zeros_1024);
+      const auto tree_sum = sum(zeros_4096);
+      const auto tree_epilogue = (less(tree_sum, tree_sum) + A()) + B();
+      GenerateOptions check_tree{genType::CUDA};
+      check_tree.optimize = optimize;
+      check_tree.schedule = ScheduleMode::Default;
+      for (const auto &[label, expr] :
+           {std::pair{"one-output tree min", tree_min}, {"one-output tree epilogue", tree_epilogue}}) {
+        const auto gen = generate(expr, check_tree);
+        check(gen.source.find("unsigned long long tid = blockIdx.x;") != std::string::npos &&
+                  gen.source.find("if (tid >= 1ull) return;") != std::string::npos,
+              std::string(label) + " runs an unsplit one-output tree");
+        same(expr, optimize, label, {tie});
+      }
+    }
+
+    const auto x24 = tensor({2, 4}, {a, 0, 0, 0, a, 0, 0, 0});
+    const auto yb24 = tensor({2, 4}, {b, 1, 1, 1, b, 1, 1, 1});
+    const auto ones24 = tensor({2, 4}, {1, 1, 1, 1, 1, 1, 1, 1});
+    const auto zeros24 = tensor({2, 4}, {0, 0, 0, 0, 0, 0, 0, 0});
+    const auto x24_sub = tensor({2, 4}, {a2, 0, 0, 0, a2, 0, 0, 0});
+    for (bool optimize : {false, true}) {
+      const auto ca = equal(x24, A());
+      const auto w_mul = where(ca, x24 + B(), x24);
+      same(sum(where(ca, w_mul * ones24, w_mul), {1}), optimize, "where(x == a, x + b, x)", {tie, tie});
+      const auto cxy = where(equal(x24, A()), equal(yb24, B()), tensor(0.0f));
+      const auto w_both = where(cxy, x24 + yb24, x24);
+      same(sum(where(cxy, w_both / ones24, w_both), {1}), optimize, "where(x == a & y == b, x + y, x)",
+           {tie, tie});
+      const auto ca2 = equal(x24_sub, tensor(a2));
+      const auto w_sub = where(ca2, x24_sub - tensor(b2), x24_sub);
+      same(sum(where(ca2, w_sub / ones24, w_sub), {1}), optimize, "where(x == a2, x - b2, x)",
+           {tie2, tie2});
+      const auto w_sink = where(ca, x24 + B(), zeros24);
+      same(sum(where(ca, w_sink / ones24, w_sink), {1}), optimize, "where(x == a, x + b, 0) sink",
+           {tie, tie});
+    }
+
+    CompileOptions c;
+    c.backend = Backend::C;
+    const auto uniform = [] { return stateless_uniform(tensor(3.0f), {1}, 0); };
+    const float u = Kernel::compile(uniform(), c).run()[0];
+    const float hi = (std::bit_cast<uint32_t>(u) & 1u) ? std::nextafter(u, 0.0f) : u;
+    const double midpoint = (double(hi) + std::nextafter(hi, 0.0f)) / 2;
+    const float h = static_cast<float>(double(u) - midpoint);
+    check(u >= 0.25f && double(h) == double(u) - midpoint, "the uniform draw gives an exact tie");
+    same(uniform() - tensor(h), true, "stateless_uniform - half ulp", {hi});
+
+    for (bool optimize : {false, true}) {
+      same(A() + B(), optimize, "a + b", {tie});
+      same(tensor(a2) - tensor(b2), optimize, "a2 - b2", {tie2});
+      same(where(tensor({2}, {1.0f, 0.0f}), A() + B(), tensor({2}, {5.0f, 6.0f})), optimize,
+           "where(c, a + b, x)", {tie, 6.0f});
+    }
+    const float max = std::numeric_limits<float>::max(), inf = std::numeric_limits<float>::infinity();
+    const float denorm = std::numeric_limits<float>::denorm_min();
+    const struct {
+      float x, y;
+      bool subtract;
+      const char *name;
+    } edges[] = {{max, 0x1p103f, false, "FLT_MAX + 2^103"},
+                 {max, f(0x72ffffffu), false, "FLT_MAX + below 2^103"},
+                 {-max, 0x1p103f, true, "-FLT_MAX - 2^103"},
+                 {0.0f, 0.0f, false, "+0 + +0"},
+                 {-0.0f, -0.0f, false, "-0 + -0"},
+                 {-0.0f, 0.0f, false, "-0 + +0"},
+                 {-0.0f, 0.0f, true, "-0 - +0"},
+                 {-0.0f, -0.0f, true, "-0 - -0"},
+                 {f(0x00800001u), denorm, true, "subnormal difference"},
+                 {denorm, denorm, false, "subnormal sum"},
+                 {inf, -inf, false, "inf + -inf"},
+                 {inf, inf, true, "inf - inf"},
+                 {-inf, 1.0f, false, "-inf + 1"},
+                 {nan, 1.0f, false, "NaN + 1"},
+                 {1.0f, nan, true, "1 - NaN"}};
+    for (const auto &e : edges) {
+      volatile float x = e.x, y = e.y;
+      const float host = e.subtract ? x - y : x + y;
+      for (bool optimize : {false, true})
+        same(e.subtract ? tensor(e.x) - tensor(e.y) : tensor(e.x) + tensor(e.y), optimize, e.name,
+             {host});
+    }
+    std::cout << "CUDA constant ties: " << checks << " checks passed\n";
   }
 };
 
@@ -2048,6 +2249,7 @@ int main(int argc,char **argv) {
     if (!schedule_only) compile_timeout();
     if (!schedule_only) std::cout<<"CUDA context stacks: 2 reuse modes, "<<checks<<" checks passed\n";
     ConstantDivisionHardwareTests::run();
+    if (!schedule_only) ConstantTieHardwareTests::run();
     size_t runs=0, reductions=0, trees=0, failures=0; auto cases=numeric_cases(); auto schedules=schedule_cases();
     std::set<std::string> reordered;
     auto stricts=strict_schedule_cases();
