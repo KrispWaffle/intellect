@@ -559,15 +559,21 @@ static void resident_programs() {
     check(step.info().stages > 1, "the training step has several stages");
     std::vector<float> losses;
     const auto submitted = device.compute_submissions;
-    std::uint64_t copied = 0;
+    std::uint64_t copied = 0, invalidated = 0;
     for (int i = 0; i < 6; ++i) {
       x->values()[1] = static_cast<float>(i);
       losses.push_back(step());
-      if (i == 0) copied = device.copy_submissions;
+      if (i == 0) {
+        copied = device.copy_submissions;
+        invalidated = device.cache_invalidations;
+      }
+      if (options.device->kind() == Device::Kind::Nerve)
+        check(!device.caches_stale, "step " + std::to_string(i) + " leaves caches clean");
     }
     if (options.device->kind() == Device::Kind::Nerve) {
       check(device.compute_submissions - submitted == 6, "each training step is one submission");
       check(device.copy_submissions == copied, "a step after the first copies nothing: x, Adam's scalars and the loss are host-visible");
+      check(device.cache_invalidations == invalidated, "parity swaps after the first step invalidate no GPU caches");
     }
     step.download_state();
     losses.insert(losses.end(), w->values().begin(), w->values().end());
@@ -1148,16 +1154,21 @@ static void timed_programs() {
     nn::Adam adam({w}, 0.1f);
     auto step = nn::compile_resident(adam, sum(w * w * x), options);
     step();
+    const auto parity0 = options.device->kind() == Device::Kind::Nerve ? step.nerve_timings().stage_ms : step.cuda_timings().stage_ms;
     step();
-    return options.device->kind() == Device::Kind::Nerve ? step.nerve_timings().stage_ms : step.cuda_timings().stage_ms;
+    const auto parity1 = options.device->kind() == Device::Kind::Nerve ? step.nerve_timings().stage_ms : step.cuda_timings().stage_ms;
+    return std::pair{parity0, parity1};
   };
-  const auto stepped = step_times(nerve);
-  check(stepped.size() > 1 && stepped.size() == step_times(cuda).size(),
-        "a timed training step records a time for each launch, as on CUDA: " + std::to_string(stepped.size()));
-  check(std::all_of(stepped.begin(), stepped.end(), [](double ms) { return ms >= 0; }) &&
-            std::accumulate(stepped.begin(), stepped.end(), 0.0) > 0,
-        "the training step's launches take time and none is negative");
-  check(step_times(untimed).empty(), "an untimed training step records no stage times");
+  const auto [stepped0, stepped1] = step_times(nerve);
+  const auto [cuda0, cuda1] = step_times(cuda);
+  check(stepped0.size() > 1 && stepped0.size() == cuda0.size() && stepped1.size() == cuda1.size(),
+        "a timed training step records a time for each launch on both parities, as on CUDA: " + std::to_string(stepped0.size()));
+  for (const auto &stepped : {stepped0, stepped1})
+    check(std::all_of(stepped.begin(), stepped.end(), [](double ms) { return ms >= 0; }) &&
+              std::accumulate(stepped.begin(), stepped.end(), 0.0) > 0,
+          "the training step's launches take time and none is negative on both parities");
+  const auto [untimed0, untimed1] = step_times(untimed);
+  check(untimed0.empty() && untimed1.empty(), "an untimed training step records no stage times");
 }
 
 static void program_fault(bool timed) {
@@ -1432,31 +1443,46 @@ static size_t warp_faults(bool timed) {
     });
   }
 
-  const std::string what = "a trap in the launch after a program's empty stage, after a successful run" + suffix;
-  each_case(failures, what, [&] {
-    const std::vector<int> shape = {64, 64};
-    auto traced = jit(half_and_center, Device::cuda());
-    traced.compile({shape});
-    auto plan = *FunctionAccess::plan(traced, {shape});
-    const Layout layout = {{4}, {2, 0, 1, 3}, {0}, {1}, {2}, {1, 1}};
-    for (size_t s = 0, first = 0; s < layout.size(); ++s)
-      first = lay_out(plan.stages[s].kernel, "program", s, layout[s], first, 4, [](size_t) { return "__trap();"; });
-    CompileOptions options{Device::nerve()};
-    options.nerve.context = NerveContext::create();
-    options.nerve.stage_timing = timed;
-    program_detail::ProgramExecutor program(plan, options);
-    const std::vector<float> ones(64 * 64, 1.0f);
-    std::vector<program_detail::ProgramUpload> inputs;
-    for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
-      if (plan.values[id].input) inputs.push_back({id, std::as_bytes(std::span(ones))});
-    program.upload_inputs(inputs);
-    program.run();
-    const std::string error = faulting_run(what, *options.nerve.context, [&] { program.run(); }, [] { return "the program ran"; });
-    check(error.find("error 13 while running a program of 6 stages") != std::string::npos, what + " names the program: " + error);
-    names_only(error, "program", layout, 4, kinds[0].reported, what);
-    offset_is_an_instruction(error, what);
-    others_still_work([&] { program.run(); }, what);
-  });
+  for (bool swapped : {false, true}) {
+    const std::string what = std::string("a trap in the launch after a ") + (swapped ? "swapped " : "") +
+                             "program's empty stage, after a successful run" + suffix;
+    each_case(failures, what, [&] {
+      const std::vector<int> shape = {64, 64};
+      auto traced = jit(half_and_center, Device::cuda());
+      traced.compile({shape});
+      auto plan = *FunctionAccess::plan(traced, {shape});
+      const Layout layout = {{4}, {2, 0, 1, 3}, {0}, {1}, {2}, {1, 1}};
+      for (size_t s = 0, first = 0; s < layout.size(); ++s)
+        first = lay_out(plan.stages[s].kernel, "program", s, layout[s], first, 4, [](size_t) { return "__trap();"; });
+      std::vector<std::pair<program_detail::ValueId, program_detail::ValueId>> swaps;
+      if (swapped) {
+        program_detail::ValueId input_id = program_detail::no_value;
+        for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+          if (plan.values[id].input) {
+            input_id = id;
+            break;
+          }
+        check(input_id != program_detail::no_value && !plan.results.empty(), what + " has a swappable input and output");
+        swaps.push_back({input_id, plan.results.front()});
+      }
+      CompileOptions options{Device::nerve()};
+      options.nerve.context = NerveContext::create();
+      options.nerve.stage_timing = timed;
+      program_detail::ProgramExecutor program(plan, options, swaps);
+      const std::vector<float> ones(64 * 64, 1.0f);
+      std::vector<program_detail::ProgramUpload> inputs;
+      for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+        if (plan.values[id].input) inputs.push_back({id, std::as_bytes(std::span(ones))});
+      program.upload_inputs(inputs);
+      program.run();
+      if (swapped) program.commit();
+      const std::string error = faulting_run(what, *options.nerve.context, [&] { program.run(); }, [] { return "the program ran"; });
+      check(error.find("error 13 while running a program of 6 stages") != std::string::npos, what + " names the program: " + error);
+      names_only(error, "program", layout, 4, kinds[0].reported, what);
+      offset_is_an_instruction(error, what);
+      others_still_work([&] { program.run(); }, what);
+    });
+  }
   return failures;
 }
 

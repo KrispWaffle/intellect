@@ -787,10 +787,12 @@ void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work, b
 
 void Gpu::launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp) {
   Commands c;
-  if (caches_stale)
+  if (caches_stale) {
     c.add(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI,
           {NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_INSTRUCTION | NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_GLOBAL_DATA |
            NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_CONSTANT});
+    ++cache_invalidations;
+  }
   if (start_stamp)
     c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,
           {low(start_stamp), high(start_stamp), start_stamp_payload, 0,

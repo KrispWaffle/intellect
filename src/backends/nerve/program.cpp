@@ -109,24 +109,17 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan program, NerveOptio
   const NerveContext context = options.context ? *options.context : NerveContext::create(options.device);
   p.device = ProgramAccess::state(context);
   p.timed = options.stage_timing;
+  const unsigned chains = p.has_swaps ? 2u : 1u;
   p.stages.reserve(plan.stages.size());
   for (const auto &stage : plan.stages) {
-    p.stages.push_back(NerveKernel::compile(
-        stage.kernel, NerveOptions{options.device, context, options.compile_cache_directory, options.stage_timing}));
+    p.stages.push_back(ProgramAccess::compile(
+        stage.kernel, NerveOptions{options.device, context, options.compile_cache_directory, options.stage_timing}, chains));
     if (ProgramAccess::has_launches(p.stages.back())) p.chain.push_back(p.stages.size() - 1);
   }
   Work runs{"running a program of " + std::to_string(plan.stages.size()) + " stages", {}};
 
   std::lock_guard lock(p.device->mutex);
   p.device->throw_if_poisoned();
-  for (size_t i = 0; i < p.chain.size(); ++i) {
-    NerveKernel &kernel = p.stages[p.chain[i]];
-    ProgramAccess::link(kernel, static_cast<std::uint32_t>(runs.stages.size()),
-                        i + 1 < p.chain.size() ? &p.stages[p.chain[i + 1]] : nullptr);
-    const auto &names = ProgramAccess::stages(kernel);
-    runs.stages.insert(runs.stages.end(), names.begin(), names.end());
-  }
-  p.work = std::make_shared<const Work>(std::move(runs));
   std::vector<bool> written(storage.slot_bytes.size()), read(storage.slot_bytes.size()), swapped_slot(storage.slot_bytes.size());
   for (ValueId id = 0; id < plan.values.size(); ++id) {
     const size_t s = storage.value_slots[id];
@@ -144,6 +137,21 @@ ProgramExecutor::ProgramExecutor(program_detail::ProgramPlan program, NerveOptio
     else if (small && written[s]) slot.control = p.device->take_control(bytes, 64);
     else slot.memory = p.device->allocate(bytes);
   }
+  for (size_t i = 0; i < p.chain.size(); ++i) {
+    const size_t stage_index = p.chain[i];
+    NerveKernel &kernel = p.stages[stage_index];
+    const auto &stage = plan.stages[stage_index];
+    for (unsigned parity = 0; parity < chains; ++parity)
+      for (const auto &b : stage.kernel.bindings)
+        if (b.role != BufferRole::Scratch)
+          ProgramAccess::bind(kernel, parity, b.argument_index,
+                              p.slots[p.mapping[parity][stage.binding_values[b.argument_index]]].address());
+    ProgramAccess::link(kernel, static_cast<std::uint32_t>(runs.stages.size()),
+                        i + 1 < p.chain.size() ? &p.stages[p.chain[i + 1]] : nullptr);
+    const auto &names = ProgramAccess::stages(kernel);
+    runs.stages.insert(runs.stages.end(), names.begin(), names.end());
+  }
+  p.work = std::make_shared<const Work>(std::move(runs));
 }
 
 ProgramExecutor::~ProgramExecutor() noexcept = default;
@@ -249,15 +257,9 @@ void ProgramExecutor::run() {
 
   std::lock_guard lock(p.device->mutex);
   p.device->throw_if_poisoned();
-  for (size_t i : p.chain) {
-    const auto &stage = p.plan.stages[i];
-    for (const auto &b : stage.kernel.bindings)
-      if (b.role != BufferRole::Scratch)
-        ProgramAccess::rewrite(p.stages[i], b.argument_index, p.slots[p.slot(stage.binding_values[b.argument_index])].address());
-  }
   if (p.timed)
     for (size_t i : p.chain) ProgramAccess::clear_stamps(p.stages[i]);
-  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.work);
+  if (!p.chain.empty()) ProgramAccess::run(p.stages[p.chain.front()], p.work, p.parity);
   p.device->drain();
   std::vector<double> ms, stage_totals;
   if (p.timed && !p.chain.empty()) {

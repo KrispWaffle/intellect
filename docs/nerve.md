@@ -228,9 +228,11 @@ int main() {
   program no longer needs share buffers, as on CUDA. A resident program
   keeps two buffers per state tensor and swaps them after each call, or one
   buffer for a state it is asked to
-  [update in place](api.md#states-updated-in-place). The swap
-  rewrites those buffers' addresses in the stages that read or write them and
-  asks the GPU to drop what it cached of them, in the same submission.
+  [update in place](api.md#states-updated-in-place). When a program has state
+  swaps, each stage pre-builds two linked launch-descriptor and constant-buffer
+  chains (one per swap parity) sharing a single loaded copy of the stage's
+  compiled code and read-only constants, so swapping states selects the other
+  chain without rewriting control memory or flushing GPU caches.
 - A call uploads its inputs, and a captured tensor only when its `version`
   moved since its last upload, then downloads its outputs. An input or output
   of up to 4 KiB, such as a learning rate, Adam's correction scalars or a loss,
