@@ -1925,6 +1925,57 @@ StageSchedule shared_tile(const StagePlan &stage, int lanes, int steps) {
   return staged.schedule;
 }
 
+namespace schedule_detail {
+StageSchedule rectangular_shared_tile(const StagePlan &stage, int block_m, int block_n, int steps) {
+  const auto &shape = stage.value->shape;
+  const bool matmul = stage.compute && stage.compute->op == Op::MATMUL &&
+                      stage.compute->src[0]->shape.size() >= 2 &&
+                      stage.compute->src[1]->shape.size() >= 2;
+  if (!matmul || shape.size() < 2 || checked_numel(shape) == 0 ||
+      stage.compute->src[0]->shape.back() == 0)
+    throw std::invalid_argument("rectangular shared tile: needs a rank-2-or-more matmul with a "
+                                "nonempty output and K of at least 1");
+  const int m = shape[shape.size() - 2], n = shape.back();
+  if ((m < 2 && n < 2) || block_m < 1 || block_n < 1 || (block_m == 1 && block_n == 1) ||
+      block_m > max_local_threads / block_n || (m == 1 && block_m != 1) ||
+      (n == 1 && block_n != 1) || steps < 2 || steps > max_shared_steps)
+    throw std::invalid_argument("rectangular shared tile: invalid block dimensions or share steps");
+  StagePlan staged = stage;
+  staged.schedule = {};
+  auto loop_at = [&](long long stride) {
+    const LoopNest nest = loop_nest(staged);
+    for (size_t a = 0; a < nest.axes.size(); a++)
+      if (nest.axes[a].kind == AxisKind::Loop && nest.axes[a].stride == stride)
+        return static_cast<int>(a);
+    throw std::logic_error("rectangular shared tile: the nest has no loop axis of that stride");
+  };
+  auto apply = [&](TransformKind kind, long long stride, int amount) {
+    staged.schedule.transforms.push_back({kind, loop_at(stride), amount});
+  };
+  const long long matrix = static_cast<long long>(m) * n;
+  if (checked_numel(shape) > matrix)
+    apply(TransformKind::Split, 1, static_cast<int>(matrix));
+  if (m > 1 && n > 1)
+    apply(TransformKind::Split, 1, n);
+  const long long columns =
+      block_n > 1 ? (n + block_n - 1LL) / block_n * block_n : static_cast<long long>(n);
+  if (block_n > 1 && n % block_n)
+    apply(TransformKind::Pad, 1, block_n);
+  if (block_m > 1 && m % block_m)
+    apply(TransformKind::Pad, columns, block_m);
+  if (block_m > 1)
+    apply(TransformKind::Local, columns, block_m);
+  if (block_n > 1)
+    apply(TransformKind::Local, 1, block_n);
+  const LoopNest nest = loop_nest(staged);
+  for (size_t a = 0; a < nest.axes.size(); a++)
+    if (nest.axes[a].kind == AxisKind::Reduce)
+      staged.schedule.transforms.push_back({TransformKind::Share, static_cast<int>(a), steps});
+  loop_nest(staged);
+  return staged.schedule;
+}
+}
+
 StageSchedule reduction_tile(const StagePlan &stage, int outputs, int steps) {
   const IOp *reduce = stage.compute.get();
   if (!reduce || stage.compute != stage.value || reduce->op != Op::REDUCE ||

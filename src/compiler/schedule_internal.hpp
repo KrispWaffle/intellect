@@ -15,6 +15,7 @@ bool contiguous_reduction(const IOp &reduce);
 bool transposed_view(const IOpPtr &operand);
 bool is_scatter_stage(const StagePlan &stage);
 StageSchedule thread_blocks(int threads);
+StageSchedule rectangular_shared_tile(const StagePlan &stage, int block_m, int block_n, int steps = 16);
 std::optional<RowGroup> row_group(const IOpPtr &value,
                                   const std::unordered_set<const IOp *> &materialized);
 

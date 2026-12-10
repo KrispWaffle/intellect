@@ -1604,6 +1604,80 @@ static void automatic_batched_tiles(bool reuse) {
     }), c.expected.values, tag);
   }
 }
+static void automatic_skinny_tiles(bool reuse) {
+  HostRandom rng(47);
+  auto input = [](const HostTensor &h) { return std::make_shared<Tensor>(h.shape, h.values); };
+  struct SkinnyCase {
+    std::string name;
+    TensorPtr root;
+    HostTensor expected;
+    bool transposed;
+    uint32_t block_x;
+  };
+  const auto x1 = host_random(rng, {1, 256}), w1 = host_random(rng, {512, 256}), b1 = host_random(rng, {512});
+  const auto x2 = host_random(rng, {1, 64}), w2 = host_random(rng, {100, 64});
+  const auto q = host_random(rng, {5, 3, 64}), k = host_random(rng, {5, 512, 64});
+  const auto probs = host_random(rng, {5, 3, 512}), v = host_random(rng, {5, 512, 64});
+  const auto m40 = host_random(rng, {40, 64}), m40_t = host_permute(m40, {1, 0});
+  const auto n1 = host_random(rng, {64, 1}), n3 = host_random(rng, {3, 64});
+  const auto dv_p = host_random(rng, {8, 1, 1024}), dv_v = host_random(rng, {8, 1024, 128});
+  const SkinnyCase cases[] = {
+      {"linear M=1 bias", matmul(input(x1), transpose(input(w1))) + input(b1),
+       host_binary('+', host_matmul(x1, host_permute(w1, {1, 0})), b1), true, 64},
+      {"linear M=1 N=100", matmul(input(x2), transpose(input(w2))),
+       host_matmul(x2, host_permute(w2, {1, 0})), true, 64},
+      {"GQA decode QK^T", matmul(input(q), transpose(input(k))),
+       host_matmul(q, host_permute(k, {0, 2, 1})), true, 192},
+      {"GQA decode PV", matmul(input(probs), input(v)), host_matmul(probs, v), false, 192},
+      {"N=1 padded M=40", matmul(transpose(input(m40_t)), input(n1)),
+       host_matmul(m40, n1), true, 32},
+      {"N=3 padded M=40", matmul(input(m40), transpose(input(n3))),
+       host_matmul(m40, host_permute(n3, {1, 0})), true, 96},
+      {"decode value 8x1x1024x128", matmul(input(dv_p), input(dv_v)), host_matmul(dv_p, dv_v), false, 64},
+  };
+  for (const auto &c : cases) {
+    GenerateOptions def_opts{genType::CUDA};
+    def_opts.schedule = ScheduleMode::Default;
+    auto def_gen = generate(c.root, def_opts);
+    check(def_gen.launches.size() == 1 && block_local(def_gen.launches[0].schedule) &&
+              def_gen.launches[0].block_x == c.block_x,
+          "skinny tile " + c.name + " uses a single rectangular block-local launch");
+    auto base_gen = generate(c.root, scalar_cuda);
+    check(base_gen.launches.size() == (c.transposed ? 2u : 1u) &&
+              base_gen.launches.back().schedule == StageSchedule{},
+          "skinny tile " + c.name + " Baseline stays scalar");
+    auto def_kernel = CudaJitKernel::compile(std::move(def_gen), shared_options(reuse));
+    auto base_kernel = CudaJitKernel::compile(std::move(base_gen), shared_options(reuse));
+    const auto def_out = run_poisoned(def_kernel, "skinny Default " + c.name);
+    const auto base_out = run_poisoned(base_kernel, "skinny Baseline " + c.name);
+    equal_bits(def_out, base_out, "skinny " + c.name + " Default matches Baseline");
+    equal_bits(def_out, c.expected.values, "skinny " + c.name + " Default matches host");
+  }
+  if (!reuse) return;
+  auto lx = input(host_random(rng, {1, 960})), lw = input(host_random(rng, {2560, 960}));
+  const std::pair<std::string, TensorPtr> timed[] = {
+      {"linear 1x960x2560", matmul(lx, transpose(lw))},
+      {"GQA QK^T 5x3x64x512", matmul(input(q), transpose(input(k)))},
+      {"GQA PV 5x3x512x64", matmul(input(probs), input(v))},
+  };
+  for (const auto &[name, root] : timed) {
+    GenerateOptions def_opts{genType::CUDA};
+    def_opts.schedule = ScheduleMode::Default;
+    auto def_k = CudaJitKernel::compile(generate(root, def_opts), shared_options(true));
+    auto base_k = CudaJitKernel::compile(generate(root, scalar_cuda), shared_options(true));
+    equal_bits(run_poisoned(def_k, name + " timed Default"),
+               run_poisoned(base_k, name + " timed Baseline"), name + " timed bitwise match");
+    auto measure = [](CudaJitKernel &k) {
+      for (int i = 0; i < 3; ++i) (void)k.run();
+      const auto t0 = std::chrono::steady_clock::now();
+      for (int i = 0; i < 10; ++i) (void)k.run();
+      return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 10.0;
+    };
+    const double base_ms = measure(base_k), def_ms = measure(def_k);
+    check(base_ms > 0.0 && def_ms > 0.0, name + " latency measurements are positive");
+  }
+}
+
 static void small_view_tiles(bool reuse) {
   constexpr float inf = std::numeric_limits<float>::infinity();
   HostRandom rng(31);
@@ -2086,6 +2160,7 @@ int main(int argc,char **argv) {
       automatic_wide_left_views(reuse);
       automatic_batched_right_views(reuse);
       automatic_batched_tiles(reuse);
+      automatic_skinny_tiles(reuse);
       small_view_tiles(reuse);
       for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
         for (bool optimize : {false, true}) for (const auto &c : schedules)

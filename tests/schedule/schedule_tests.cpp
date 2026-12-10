@@ -141,7 +141,7 @@ static void structure() {
             "split(0,1000)+pad(1,64)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {16, 1024, 1024, false, 16, "split(0,1024)+local(0,16)+local(1,16)+share(3,16)"},
            {16, 1024, 1024, true, 16, "split(0,1024)+local(0,16)+local(1,16)+share(3,16)"},
-           {15, 4096, 1024, false, 0, "scalar"}, {31, 64, 1024, true, 0, "scalar"},
+           {15, 4096, 15, false, 0, "scalar"}, {31, 64, 1024, true, 0, "scalar"},
            {450, 2048, 256, false, 64,
             "split(0,256)+pad(0,64)+local(0,16)+unroll(0,4)+local(3,16)+unroll(3,4)+share(6,16)"},
            {520, 500, 517, false, 64,
@@ -187,8 +187,7 @@ static void structure() {
            {{4, 128, 64}, {4, 64, 128}, 0},
            {{1024, 16, 64}, {1024, 64, 16}, 64,
             "split(0,256)+split(1,16)+pad(2,64)+pad(1,64)+local(1,16)+unroll(1,4)+local(3,16)+unroll(3,4)+share(5,16)"},
-           {{2048, 15, 64}, {2048, 64, 16}, 0},
-           {{2048, 16, 64}, {2048, 64, 15}, 0}, {{64, 1, 512}, {512, 512}, 0},
+           {{2048, 15, 64}, {2048, 64, 15}, 0},
            {{256, 64}, {8, 64, 256}, 64, batched64},
            {{2, 1, 128, 256}, {3, 256, 128}, 64,
             "split(0,16384)+split(1,128)+local(1,16)+unroll(1,4)+local(4,16)+unroll(4,4)+share(7,16)"},
@@ -605,7 +604,7 @@ static void cpu_matmul_policy() {
           const bool cpu = backend == genType::C || backend == genType::LLVM;
           const int width = mode == ScheduleMode::Baseline || !cpu ? 0 : s.width;
           const bool cuda_tile = backend == genType::CUDA && mode == ScheduleMode::Default &&
-                                 cuda_tile_of(stage) != 0;
+                                 (cuda_tile_of(stage) != 0 || block_local(stage.schedule));
           check((cuda_tile || stage.schedule == cpu_matmul_lanes(stage, backend, width)) &&
                     !stage.schedule.row_threads,
                 tag + " lanes selection");
@@ -2837,6 +2836,132 @@ static void wgsl_attention_plans() {
   rejects([&] { validate_plan(stored, genType::WGSL); }, "a WGSL attention whose scores a stage stores");
 }
 
+static void rectangular_shared_tile_plans() {
+  auto t = [](std::vector<int> shape) {
+    return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
+  };
+  ComputationGraph graph;
+  auto plan_of = [&](const TensorPtr &out, ScheduleMode mode = ScheduleMode::Default) {
+    return plan_stages(graph.lower(out), genType::CUDA, mode);
+  };
+  using T = TransformKind;
+  using S = std::vector<Transform>;
+
+  // Direct rectangular_shared_tile builder checks.
+  {
+    auto m1 = plan_of(matmul(t({1, 64}), t({64, 128})), ScheduleMode::Baseline);
+    check(schedule_detail::rectangular_shared_tile(m1.stages.at(0), 1, 64).transforms ==
+              S{{T::Local, 0, 64}, {T::Share, 2, 16}},
+          "M=1 rectangular tile omits Local on M");
+    auto m1_pad = plan_of(matmul(t({1, 64}), t({64, 100})), ScheduleMode::Baseline);
+    check(schedule_detail::rectangular_shared_tile(m1_pad.stages.at(0), 1, 64).transforms ==
+              S{{T::Pad, 0, 64}, {T::Local, 0, 64}, {T::Share, 2, 16}},
+          "M=1 rectangular tile pads non-divisible N");
+    auto m3 = plan_of(matmul(t({3, 64}), t({64, 128})), ScheduleMode::Baseline);
+    check(schedule_detail::rectangular_shared_tile(m3.stages.at(0), 3, 64).transforms ==
+              S{{T::Split, 0, 128}, {T::Local, 0, 3}, {T::Local, 1, 64}, {T::Share, 3, 16}},
+          "M=3 rectangular tile places Local on M and N");
+    auto n1_pad = plan_of(matmul(t({40, 64}), t({64, 1})), ScheduleMode::Baseline);
+    check(schedule_detail::rectangular_shared_tile(n1_pad.stages.at(0), 32, 1).transforms ==
+              S{{T::Pad, 0, 32}, {T::Local, 0, 32}, {T::Share, 2, 16}},
+          "N=1 rectangular tile pads non-divisible M and omits Local on N");
+    auto gqa = plan_of(matmul(t({5, 3, 64}), t({5, 64, 512})), ScheduleMode::Baseline);
+    check(schedule_detail::rectangular_shared_tile(gqa.stages.at(0), 3, 64).transforms ==
+              S{{T::Split, 0, 1536}, {T::Split, 1, 512}, {T::Local, 1, 3}, {T::Local, 2, 64}, {T::Share, 4, 16}},
+          "batched GQA rectangular tile keeps batches separate");
+    rejects([&] { schedule_detail::rectangular_shared_tile(m1.stages.at(0), 2, 64); },
+            "rectangular tile with block_m > 1 when M == 1");
+    rejects([&] { schedule_detail::rectangular_shared_tile(n1_pad.stages.at(0), 32, 2); },
+            "rectangular tile with block_n > 1 when N == 1");
+    rejects([&] { schedule_detail::rectangular_shared_tile(m3.stages.at(0), 1, 1); },
+            "rectangular tile with 1x1 block");
+    rejects([&] { schedule_detail::rectangular_shared_tile(m3.stages.at(0), 17, 64); },
+            "rectangular tile exceeding max_local_threads");
+    rejects([&] {
+              schedule_detail::rectangular_shared_tile(
+                  plan_of(matmul(t({1, 64}), t({64})), ScheduleMode::Baseline).stages.at(0), 1, 32);
+            },
+            "rectangular tile of rank-1 vector matmul");
+    rejects([&] {
+              schedule_detail::rectangular_shared_tile(
+                  plan_of(matmul(t({1, 0}), t({0, 64})), ScheduleMode::Baseline).stages.at(0), 1, 32);
+            },
+            "rectangular tile with K == 0");
+  }
+
+  // Default policy routing, view retention, Baseline fallback, strict validation, and CUDA lowering.
+  struct Case {
+    std::string name;
+    TensorPtr root;
+    bool transposed;
+    int block_m, block_n;
+    uint32_t grid_x;
+  };
+  const Case cases[] = {
+      {"15x4096x1024", matmul(t({15, 4096}), t({4096, 1024})), false, 15, 64, 16},
+      {"2048x15x64x16", matmul(t({2048, 15, 64}), t({2048, 64, 16})), false, 15, 32, 2048},
+      {"2048x16x64x15", matmul(t({2048, 16, 64}), t({2048, 64, 15})), false, 32, 15, 2048},
+      {"64x1x512x512", matmul(t({64, 1, 512}), t({512, 512})), false, 1, 64, 512},
+      {"linear M=1 transposed", matmul(t({1, 960}), transpose(t({2560, 960}))), true, 1, 64, 40},
+      {"linear M=1 non-divisible N=100 transposed", matmul(t({1, 64}), transpose(t({100, 64}))), true, 1, 64, 2},
+      {"linear M=1 fused bias epilogue", matmul(t({1, 960}), transpose(t({2560, 960}))) + t({2560}), true, 1, 64, 40},
+      {"GQA decode QK^T", matmul(t({5, 3, 64}), transpose(t({5, 512, 64}))), true, 3, 64, 40},
+      {"GQA decode PV", matmul(t({5, 3, 512}), t({5, 512, 64})), false, 3, 64, 5},
+      {"16-cache decode PV", matmul(t({8, 1, 4096}), t({8, 4096, 128})), false, 1, 64, 16},
+      {"N=1 padded M=40 left transposed", matmul(transpose(t({64, 40})), t({64, 1})), true, 32, 1, 2},
+      {"N=1 padded M=40 deep", matmul(t({40, 8192}), t({8192, 1})), false, 32, 1, 2},
+      {"N=3 padded M=40 transposed", matmul(t({40, 64}), transpose(t({3, 64}))), true, 32, 3, 2},
+  };
+  for (const auto &c : cases) {
+    auto def = plan_of(c.root, ScheduleMode::Default);
+    check(def.stages.size() == 1, c.name + " Default keeps a single stage");
+    const auto &stage = def.stages.at(0);
+    check(block_local(stage.schedule) && !reassociates(stage),
+          c.name + " Default is block-local and strict");
+    const std::string want_reason =
+        "strict " + std::to_string(c.block_m) + "x" + std::to_string(c.block_n) +
+        "x16 rectangular matmul" + (c.transposed ? " reads a transposed operand in place" : "") +
+        (stage.value != stage.compute ? "; fused matmul epilogue" : "");
+    check(stage.reason == want_reason, c.name + " reason: " + stage.reason);
+    validate_plan(def, genType::CUDA, SumOrder::Strict);
+    Linearizer lin;
+    lin.linearize(def, genType::CUDA);
+    validate_stages(lin, "skinny");
+    const auto cuda = generate_cuda(def, "skinny");
+    check(cuda.launches.size() == 1 && cuda.launches[0].grid_x == c.grid_x &&
+              cuda.launches[0].block_x == static_cast<uint32_t>(c.block_m * c.block_n) &&
+              cuda.launches[0].shared_bytes ==
+                  static_cast<uint32_t>((c.block_m + c.block_n) * 16 * sizeof(float)),
+          c.name + " CUDA launch geometry");
+    auto base = plan_of(c.root, ScheduleMode::Baseline);
+    const size_t base_stages = 1u + (c.transposed ? 1u : 0u) + (stage.value != stage.compute ? 1u : 0u);
+    check(base.stages.size() == base_stages &&
+              std::all_of(base.stages.begin(), base.stages.end(),
+                          [](const StagePlan &s) { return s.schedule == StageSchedule{}; }),
+          c.name + " Baseline stays scalar and copies transposed operands");
+  }
+
+  // Edge cases that must remain scalar.
+  {
+    for (const auto &[name, root, expected_stages] :
+         std::vector<std::tuple<std::string, TensorPtr, size_t>>{
+             {"both < 16", matmul(t({15, 64}), transpose(t({15, 64}))), 2},
+             {"tiny non-transposed skinny", matmul(t({1, 16}), t({16, 32})), 1},
+             {"K == 0 skinny", matmul(t({1, 0}), t({0, 64})), 1},
+             {"rank-1 vector", matmul(t({64, 32}), t({32})), 1},
+         }) {
+      auto plan = plan_of(root, ScheduleMode::Default);
+      check(plan.stages.size() == expected_stages && plan.stages.back().schedule == StageSchedule{},
+            name + " stays scalar");
+    }
+    constexpr int b = 46336, n = 46337;
+    auto overflow = plan_of(matmul(t({b, 1, 1}), t({1, n})), ScheduleMode::Default);
+    check(overflow.stages.size() == 1 && overflow.stages[0].schedule == StageSchedule{} &&
+              overflow.stages[0].reason == "matmul whose padded tiles exceed the int index range",
+          "skinny padded index overflow falls back to scalar");
+  }
+}
+
 static void shared_tile_plans() {
   auto t = [](std::vector<int> shape) {
     return std::make_shared<Tensor>(shape, std::vector<float>(checked_numel(shape), 1.0f));
@@ -4201,6 +4326,7 @@ int main(int argc, char **argv) {
       tree_tampering();
       one_term_groups();
       shared_tile_plans();
+      rectangular_shared_tile_plans();
       reduction_tile_plans();
       padded_plans();
       matmul_views();

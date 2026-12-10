@@ -240,9 +240,16 @@ void moves() {
   const auto one_row = generate(random_matmul(rng, {1, 9}, {9, 32}),
                                 options(Backend::CUDA, ScheduleMode::Baseline));
   same_moves(schedule_moves(one_row.plan, 0, Backend::CUDA),
-             {unroll(0, 8), unroll(0, 4), unroll(0, 16), unroll(0, 2), unroll(0, 32), local(0, 32),
-              local(0, 16), pad(0, 64) + local(0, 64)},
-             "a CUDA matmul of one row takes no tile");
+             {pad(0, 64) + local(0, 64) + share(1, 16), local(0, 32) + share(1, 16), unroll(0, 8),
+              unroll(0, 4), unroll(0, 16), unroll(0, 2), unroll(0, 32), local(0, 32), local(0, 16),
+              pad(0, 64) + local(0, 64)},
+             "a skinny CUDA matmul of one row seeds rectangular tiles");
+  const auto small_one_row = generate(random_matmul(rng, {1, 9}, {9, 8}),
+                                      options(Backend::CUDA, ScheduleMode::Baseline));
+  same_moves(schedule_moves(small_one_row.plan, 0, Backend::CUDA),
+             {unroll(0, 8), unroll(0, 4), unroll(0, 2), pad(0, 32) + local(0, 32),
+              pad(0, 64) + local(0, 64), pad(0, 16) + local(0, 16)},
+             "a CUDA matmul with both M and N below 16 takes no tile");
 
   auto x = random(rng, {8, 64});
   const auto cpu_sum = generate(sum(x, {1}), options(Backend::C, ScheduleMode::Baseline));
@@ -430,7 +437,7 @@ void legality() {
             << reordering[Backend::C] << ", CUDA " << reordering[Backend::CUDA] << '\n';
   check(strict_moves[Backend::C] == 574 && strict_moves[Backend::LLVM] == strict_moves[Backend::C],
         "C and LLVM stages have 574 moves");
-  check(strict_moves[Backend::CUDA] == 1547, "CUDA stages have 1547 moves");
+  check(strict_moves[Backend::CUDA] == 1557, "CUDA stages have 1557 moves");
   check(strict_moves[Backend::ASM] == 2, "assembly scatters have 2 moves");
   check(strict_moves[Backend::WGSL] == 0, "WGSL has none");
   check(reordering[Backend::C] == 53 && reordering[Backend::LLVM] == reordering[Backend::C] &&

@@ -1,4 +1,5 @@
 #include "compiler/recipe.hpp"
+#include "compiler/linearize.hpp"
 #include "compiler/schedule_internal.hpp"
 #include <algorithm>
 #include <cstdint>
@@ -313,6 +314,7 @@ bool reads_transposed_view(const IOpPtr &operand, const Stored &stored) {
 }
 
 constexpr std::uint64_t cuda_tile_min_products = std::uint64_t(1) << 24;
+constexpr std::uint64_t cuda_skinny_tile_min_products = std::uint64_t(1) << 18;
 constexpr std::uint64_t cuda_tile_min_extent = 16;
 constexpr std::uint64_t cuda_aligned_tile_min_k = 128;
 constexpr std::uint64_t cuda_aligned_tile_min_blocks = 64;
@@ -342,6 +344,46 @@ StageSchedule cuda_matmul(const StagePlan &stage, const Stored &stored, const St
   const bool left_view = reads_transposed_view(stage.compute->src[0], stored);
   const bool right_view = reads_transposed_view(stage.compute->src[1], stored);
   const bool in_place = left_view || right_view;
+  const bool skinny_m = mm.m < cuda_tile_min_extent && mm.n >= cuda_tile_min_extent;
+  const bool skinny_n = mm.n < cuda_tile_min_extent && mm.m >= cuda_tile_min_extent;
+  if (skinny_m || skinny_n) {
+    const bool skinny_in_place = (!mm.batched || right_view) && in_place;
+    const std::uint64_t outputs = mm.batches * mm.m * mm.n;
+    const bool skinny_sized = mm.k >= (cuda_skinny_tile_min_products + outputs - 1) / outputs;
+    if (!skinny_in_place && !skinny_sized)
+      return scalar(reason, "matmul below measured tile threshold");
+    auto fits_rect = [&](std::uint64_t bm, std::uint64_t bn) {
+      auto padded = [](std::uint64_t extent, std::uint64_t tile) {
+        return tile > 1 ? (extent + tile - 1) / tile * tile : extent;
+      };
+      const std::uint64_t pm = padded(mm.m, bm), pn = padded(mm.n, bn);
+      const std::uint64_t limit = static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+      return pm <= limit && pn <= limit && mm.batches <= limit / pm &&
+             mm.batches * pm <= limit / pn;
+    };
+    const std::uint64_t wide = skinny_m ? mm.n : mm.m;
+    const std::uint64_t narrow = skinny_m ? mm.m : mm.n;
+    const std::uint64_t candidates[2] = {wide >= 64 ? std::uint64_t{64} : std::uint64_t{32}, 32};
+    bool overflowed = false;
+    for (size_t i = 0; i < (candidates[0] == candidates[1] ? 1u : 2u); ++i) {
+      const std::uint64_t w = candidates[i];
+      const std::uint64_t bm = skinny_m ? narrow : w;
+      const std::uint64_t bn = skinny_m ? w : narrow;
+      if (bm * bn > static_cast<std::uint64_t>(max_local_threads) ||
+          (bm + bn) * 16 > static_cast<std::uint64_t>(max_shared_floats))
+        continue;
+      if (!fits_rect(bm, bn)) {
+        overflowed = true;
+        continue;
+      }
+      reason = "strict " + std::to_string(bm) + "x" + std::to_string(bn) +
+               "x16 rectangular matmul" +
+               std::string(skinny_in_place ? " reads a transposed operand in place" : "");
+      return rectangular_shared_tile(stage, static_cast<int>(bm), static_cast<int>(bn));
+    }
+    return scalar(reason, overflowed ? "matmul whose padded tiles exceed the int index range"
+                                     : "matmul below measured tile threshold");
+  }
   // With fewer than 64 blocks of the 16x16 tile, the RTX 5070 ran the scalar
   // stage about as fast.
   const bool aligned = !mm.batched && !in_place && mm.m % 16 == 0 && mm.n % 16 == 0 && mm.k % 16 == 0 &&

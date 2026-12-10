@@ -129,6 +129,16 @@ void seeds(const KernelPlan &plan, const StagePlan &stage, genType backend,
     return;
   }
   if (matmul) {
+    const auto &shape = stage.value->shape;
+    if (shape.size() >= 2) {
+      const int m = shape[shape.size() - 2], n = shape.back();
+      if (m >= 1 && m < 16 && n >= 16)
+        for (int wide : {64, 32})
+          attempt([&] { return schedule_detail::rectangular_shared_tile(stage, m, wide); }, add);
+      else if (n >= 1 && n < 16 && m >= 16)
+        for (int wide : {64, 32})
+          attempt([&] { return schedule_detail::rectangular_shared_tile(stage, wide, n); }, add);
+    }
     for (int lanes : {4, 1, 2, 8, 3, 6, 5, 7})
       attempt([&] { return shared_tile(stage, lanes); }, add);
     return;
