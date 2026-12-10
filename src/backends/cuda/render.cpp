@@ -53,6 +53,56 @@ std::string keeps_left(Op op, const std::string &a, const std::string &b) {
   return "(" + a + (op == Op::MINIMUM ? " < " : " > ") + b + " || " + a + " != " + a + ")";
 }
 
+// ptxas folds PTX abs.f32 into ordered setp comparisons assuming |x| >= 0
+// without accounting for |NaN| = NaN; clear the sign bit via inline PTX so
+// neither NVRTC nor ptxas lifts it back to abs.f32.
+const char *const cuda_abs_definition =
+    "__device__ __forceinline__ float intellect_abs(float x) {\n"
+    "  unsigned bits;\n"
+    "  asm(\"and.b32 %0, %1, 0x7fffffff;\" : \"=r\"(bits) : \"r\"(__float_as_uint(x)));\n"
+    "  return __uint_as_float(bits);\n"
+    "}\n";
+
+// NVRTC lowers non-NaN max(x, -0.0f) to max.f32 (picking +0.0f on +-0 ties
+// instead of the rhs) and ptxas folds selp.f32(+-1.0f, -0.0f) into FSET.BF
+// (dropping the sign of -0.0f); selp.b32 preserves exact bits.
+const char *const cuda_select_definition =
+    "__device__ __forceinline__ float intellect_select(bool take_a, float a, float b) {\n"
+    "  unsigned bits;\n"
+    "  asm(\"{ .reg .pred p; setp.ne.u32 p, %3, 0; selp.b32 %0, %1, %2, p; }\"\n"
+    "      : \"=r\"(bits)\n"
+    "      : \"r\"(__float_as_uint(a)), \"r\"(__float_as_uint(b)), \"r\"((unsigned)take_a));\n"
+    "  return __uint_as_float(bits);\n"
+    "}\n";
+
+struct HelperUsage {
+  bool abs = false;
+  bool select = false;
+};
+
+bool may_be_zero_bits(const IOpPtr &operand, bool is_const, uint32_t zero_bits) {
+  if (operand->op == Op::CONST)
+    return float_bits(std::get<float>(operand->arg)) == zero_bits;
+  return is_const;
+}
+
+template <class IsConst>
+bool needs_bitwise_select(const IOp &node, IsConst &&arg_const) {
+  constexpr uint32_t pos_zero = 0x00000000u, neg_zero = 0x80000000u;
+  if (node.op == Op::WHERE)
+    return may_be_zero_bits(node.src[1], arg_const(1), neg_zero) ||
+           may_be_zero_bits(node.src[2], arg_const(2), neg_zero);
+  if (node.op == Op::MINIMUM || node.op == Op::MAXIMUM) {
+    const bool c0 = arg_const(0), c1 = arg_const(1);
+    if (may_be_zero_bits(node.src[0], c0, neg_zero) ||
+        may_be_zero_bits(node.src[1], c1, neg_zero))
+      return true;
+    return node.op == Op::MINIMUM ? may_be_zero_bits(node.src[1], c1, pos_zero)
+                                  : may_be_zero_bits(node.src[0], c0, pos_zero);
+  }
+  return false;
+}
+
 // ptxas folds add.rn.f32 and sub.rn.f32 of two constants and rounds an exact
 // tie of an effective subtraction toward zero. NVRTC makes constants of more
 // than CONST nodes (maximum(a, a), x < x, a hash of a constant seed), so an add
@@ -130,7 +180,8 @@ bool propagates_where_arm(Op op) {
 }
 
 std::string elementwise_expression(const IOp &node, const std::vector<std::string> &args,
-                                   bool shield_add_sub = false) {
+                                   HelperUsage &used, bool shield_add_sub = false,
+                                   bool bitwise_select = false) {
   auto call = [&](const char *function) {
     std::string text = std::string(function) + "(" + args[0];
     for (size_t i = 1; i < args.size(); i++)
@@ -151,12 +202,21 @@ std::string elementwise_expression(const IOp &node, const std::vector<std::strin
     return call("__fdiv_rn");
   case Op::MINIMUM:
   case Op::MAXIMUM:
+    if (bitwise_select) {
+      used.select = true;
+      return "intellect_select(" + keeps_left(node.op, args[0], args[1]) + ", " + args[0] + ", " +
+             args[1] + ")";
+    }
     return keeps_left(node.op, args[0], args[1]) + " ? " + args[0] + " : " + args[1];
   case Op::CMPLT:
   case Op::CMPEQ:
     return "(" + args[0] + (node.op == Op::CMPLT ? " < " : " == ") + args[1] +
            ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u)";
   case Op::WHERE:
+    if (bitwise_select) {
+      used.select = true;
+      return "intellect_select(" + args[0] + " != 0.0f, " + args[1] + ", " + args[2] + ")";
+    }
     return "(" + args[0] + " != 0.0f) ? " + args[1] + " : " + args[2];
   case Op::EXP:
     return call("expf");
@@ -165,7 +225,8 @@ std::string elementwise_expression(const IOp &node, const std::vector<std::strin
   case Op::SQRT:
     return call("__fsqrt_rn");
   case Op::ABS:
-    return call("fabsf");
+    used.abs = true;
+    return call("intellect_abs");
   case Op::TANH:
     return call("tanhf");
   case Op::ERF:
@@ -211,11 +272,12 @@ bool maybe_const(const MaybeConst &known, const IOpPtr &node) {
 }
 
 template <class Emit>
-void emit_instruction(const IOp &u, Names &names, MaybeConst &known, Emit &emit,
-                      bool force_shield = false) {
+void emit_instruction(const IOp &u, Names &names, MaybeConst &known, HelperUsage &used, Emit &emit,
+                      bool force_shield = false, bool arm_inlined = false) {
   auto val = [&](const IOpPtr &s) -> const std::string & { return names.at(s->id); };
   auto arg_const = [&](size_t i) { return maybe_const(known, u.src[i]); };
   const bool constant = result_may_be_constant(u, arg_const);
+  const bool bitwise = !arm_inlined && needs_bitwise_select(u, arg_const);
   if (constant)
     known.insert(u.id);
   const std::string name = "v" + std::to_string(u.id);
@@ -273,7 +335,8 @@ void emit_instruction(const IOp &u, Names &names, MaybeConst &known, Emit &emit,
     std::vector<std::string> args;
     for (const auto &operand : u.src)
       args.push_back(val(operand));
-    emit("float ", name, " = ", elementwise_expression(u, args, constant || force_shield), ";");
+    emit("float ", name, " = ",
+         elementwise_expression(u, args, used, constant || force_shield, bitwise), ";");
   }
   }
   names[u.id] = name;
@@ -400,7 +463,7 @@ void tree_combine(const std::string &acc, const std::string &at, Op op, int lane
 
 void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                    const StageDescriptor &stage,
-                   const std::string &entry_name, CudaText &out,
+                   const std::string &entry_name, HelperUsage &used, CudaText &out,
                    const StageSchedule &schedule = {}) {
   size_t indent_level = 1;
   auto emit = [&](const auto &...parts) {
@@ -478,7 +541,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
           result_may_be_constant(*u, [&](size_t i) { return maybe_const(known, u->src[i]); });
       if (constant)
         known.insert(u->id);
-      val_map[u->id] = elementwise_expression(*u, {val(u->src[0]), val(u->src[1])},
+      val_map[u->id] = elementwise_expression(*u, {val(u->src[0]), val(u->src[1])}, used,
                                               constant || in_where_arm.count(u->id) != 0);
       continue;
     }
@@ -558,7 +621,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
              global_read(info, static_cast<size_t>(std::get<int>(u->src[0]->arg)), val(u->src[1])), ";");
         val_map[u->id] = name;
       } else {
-        emit_instruction(*u, val_map, known, emit);
+        emit_instruction(*u, val_map, known, used, emit);
       }
       if (const_buffers.count(u->src[0]->id))
         known.insert(u->id);
@@ -573,7 +636,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       break;
     case Op::DEFINE_ACC:
     case Op::READ_ACC:
-      emit_instruction(*u, val_map, known, emit);
+      emit_instruction(*u, val_map, known, used, emit);
       if (tree && u == r.acc && tree_op != Op::ADD) {
         at = name + "_at";
         emit("int ", at, " = 0;");
@@ -584,15 +647,22 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::MAXIMUM:
       if (!at.empty() && u == r.update) {
         const std::string a = val(u->src[0]), b = val(u->src[1]);
+        auto arg_const = [&](size_t i) { return maybe_const(known, u->src[i]); };
+        const bool bitwise = needs_bitwise_select(*u, arg_const);
         emit("const bool ", name, "_keep = ", keeps_left(u->op, a, b), ";");
-        emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
+        if (bitwise) {
+          used.select = true;
+          emit("float ", name, " = intellect_select(", name, "_keep, ", a, ", ", b, ");");
+        } else {
+          emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
+        }
         emit("if (!", name, "_keep) ", at, " = ", val(r.loop), ";");
-        if (result_may_be_constant(*u, [&](size_t i) { return maybe_const(known, u->src[i]); }))
+        if (result_may_be_constant(*u, arg_const))
           known.insert(u->id);
         val_map[u->id] = name;
         break;
       }
-      emit_instruction(*u, val_map, known, emit, in_where_arm.count(u->id) != 0);
+      emit_instruction(*u, val_map, known, used, emit, in_where_arm.count(u->id) != 0);
       break;
     case Op::DEFINE_GLOBAL:
     case Op::ARRAY:
@@ -609,7 +679,9 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::PAD:
       throw std::runtime_error("CUDA: unsupported stage instruction");
     default:
-      emit_instruction(*u, val_map, known, emit, in_where_arm.count(u->id) != 0);
+      emit_instruction(*u, val_map, known, used, emit, in_where_arm.count(u->id) != 0,
+                       u->op == Op::WHERE &&
+                           (arms.count(u->src[1].get()) || arms.count(u->src[2].get())));
     }
   }
   indent_level = 0;
@@ -719,7 +791,7 @@ void op_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &s
 
 void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
                const RowGroup &group, const std::unordered_set<const IOp *> &materialized,
-               const KernelLaunch &launch, CudaText &out) {
+               const KernelLaunch &launch, HelperUsage &used, CudaText &out) {
   const auto &shape = group.shape;
   const size_t rank = shape.size();
   auto per_row = shape;
@@ -848,11 +920,12 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
         std::vector<std::string> args;
         for (const auto &operand : node->src)
           args.push_back(*known(operand, scope_of(operand, scope)));
-        const bool maybe_constant = result_may_be_constant(*node, [&](size_t i) {
+        auto arg_const = [&](size_t i) {
           const IOpPtr &operand = node->src[i];
           return operand->op == Op::CONST ||
                  constant[scope_of(operand, scope)].count(operand.get()) != 0;
-        });
+        };
+        const bool maybe_constant = result_may_be_constant(*node, arg_const);
         if (maybe_constant)
           constant[scope].insert(node.get());
         if (node->op == Op::RAND) {
@@ -861,8 +934,9 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
             lines[scope].push_back(std::move(line));
           value = rand_value(name + "_h");
         } else {
-          value = elementwise_expression(*node, args,
-                                         maybe_constant || where_arm.count(node.get()) != 0);
+          value = elementwise_expression(*node, args, used,
+                                         maybe_constant || where_arm.count(node.get()) != 0,
+                                         needs_bitwise_select(*node, arg_const));
         }
       }
       lines[scope].push_back("const float " + name + " = " + value + ";");
@@ -1022,24 +1096,31 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : plan.stages)
     materialized.insert(stage.value.get());
-  CudaText text;
+  CudaText text, body;
   for (const auto &w : cuda_widenings)
     if (std::find(info.storage.begin(), info.storage.end(), w.storage) != info.storage.end())
       text << w.definition;
+  HelperUsage used;
   std::vector<std::string> sources;
   for (size_t emitted = 0; emitted < stages.size(); emitted++) {
     const auto &stage = *stages[emitted];
     const auto &launch = code.launches[emitted];
     if (stage.schedule.kind == ScheduleKind::CudaOp)
-      op_stage(plan, info, stage, launch, sources, text);
+      op_stage(plan, info, stage, launch, sources, body);
     else if (stage.schedule.kind == ScheduleKind::CudaTreeRow)
       row_stage(plan, info, stage, *groups[static_cast<size_t>(&stage - plan.stages.data())],
-                materialized, launch, text);
+                materialized, launch, used, body);
     else if (stage.schedule.kind == ScheduleKind::CudaScatter)
-      scatter_stage(plan, info, stage, launch, text);
+      scatter_stage(plan, info, stage, launch, body);
     else
-      scalar_stage(lin, info, lin.stage_specs[emitted], launch.entry_name, text, stage.schedule);
+      scalar_stage(lin, info, lin.stage_specs[emitted], launch.entry_name, used, body,
+                   stage.schedule);
   }
+  if (used.abs)
+    text << cuda_abs_definition;
+  if (used.select)
+    text << cuda_select_definition;
+  text << body.take();
   code.source = text.take();
   return code;
 }
