@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -50,6 +51,7 @@ struct Record {
   std::string time, machine, build, commit, subject, compiler, cpu, gpu;
   bool dirty = false;
   std::vector<Result> results;
+  fs::path file;
 };
 
 enum class Mode { Measure, Rehearse };
@@ -95,8 +97,37 @@ void write_atomically(const fs::path &file, std::string_view contents) {
 }
 
 std::string format_number(double value) {
+  if (!std::isfinite(value)) throw std::runtime_error("cannot write non-finite number to JSON");
   char text[32];
-  return {text, std::to_chars(text, text + sizeof text, value).ptr};
+  const auto [ptr, ec] = std::to_chars(text, text + sizeof text, value);
+  if (ec != std::errc{}) throw std::runtime_error("cannot format number for JSON");
+  return {text, ptr};
+}
+
+bool valid_timestamp(std::string_view text) {
+  if (text.size() != 24 || text[4] != '-' || text[7] != '-' || text[10] != 'T' || text[13] != ':' || text[16] != ':' ||
+      text[19] != '.' || text[23] != 'Z')
+    return false;
+  auto digits = [&](size_t start, size_t count) -> std::optional<unsigned> {
+    unsigned value = 0;
+    for (size_t i = 0; i < count; ++i) {
+      const char c = text[start + i];
+      if (c < '0' || c > '9') return std::nullopt;
+      value = value * 10 + static_cast<unsigned>(c - '0');
+    }
+    return value;
+  };
+  const auto year = digits(0, 4);
+  const auto month = digits(5, 2);
+  const auto day = digits(8, 2);
+  const auto hour = digits(11, 2);
+  const auto minute = digits(14, 2);
+  const auto second = digits(17, 2);
+  const auto millis = digits(20, 3);
+  if (!year || !month || !day || !hour || !minute || !second || !millis) return false;
+  const std::chrono::year_month_day date{std::chrono::year{static_cast<int>(*year)},
+                                         std::chrono::month{*month}, std::chrono::day{*day}};
+  return date.ok() && *hour <= 23 && *minute <= 59 && *second <= 59;
 }
 
 const char *word(Better better) { return better == Better::Higher ? "higher" : "lower"; }
@@ -185,13 +216,18 @@ Record parse_record(const fs::path &file) {
     if (field(value, "format", Kind::Number).number != 1) throw std::runtime_error("format is not 1");
     auto text = [&](std::string_view key) { return field(value, key, Kind::String).text; };
     Record record{text("time"), text("machine"),  text("build"), text("commit"), text("subject"),
-                  text("compiler"), text("cpu"), text("gpu"), field(value, "dirty", Kind::Bool).boolean, {}};
+                  text("compiler"), text("cpu"), text("gpu"), field(value, "dirty", Kind::Bool).boolean, {}, file};
+    if (!valid_timestamp(record.time))
+      throw std::runtime_error("\"time\" is not a UTC timestamp (YYYY-MM-DDTHH:MM:SS.mmmZ)");
     for (const auto &item : field(value, "results", Kind::Array).items) {
       if (!item.is(Kind::Object)) throw std::runtime_error("a result is not an object");
       const auto &better = field(item, "better", Kind::String).text;
       if (better != "higher" && better != "lower") throw std::runtime_error("\"better\" is not higher or lower");
+      const double number = field(item, "value", Kind::Number).number;
+      if (!std::isfinite(number) || number <= 0)
+        throw std::runtime_error("\"value\" is not a finite number above 0");
       record.results.push_back({field(item, "name", Kind::String).text, field(item, "device", Kind::String).text,
-                                field(item, "unit", Kind::String).text, field(item, "value", Kind::Number).number,
+                                field(item, "unit", Kind::String).text, number,
                                 better == "higher" ? Better::Higher : Better::Lower});
     }
     return record;
@@ -292,8 +328,12 @@ std::map<BandKey, double> noise_bands(const std::vector<Record> &records) {
         for (const auto &a : runs[i]->results)
           for (const auto &b : runs[j]->results)
             if (a.device == b.device && a.name == b.name && a.unit == b.unit) {
+              const double s = spread(a.value, b.value);
+              if (!std::isfinite(s))
+                throw std::runtime_error("noise band for " + a.name + " on " + a.device + " is not finite between " +
+                                         runs[i]->file.string() + " and " + runs[j]->file.string());
               double &band = bands[{key.first, a.device, a.name, a.unit}];
-              band = std::max(band, spread(a.value, b.value));
+              band = std::max(band, s);
             }
   return bands;
 }
@@ -498,8 +538,13 @@ int run(const source_runner::Settings &settings, const fs::path &suite_argument,
       for (const auto &old : history)
         if (series(old) == label && old.commit == record.commit && !old.dirty)
           for (const auto &was : old.results)
-            if (was.device == result.device && was.name == result.name && was.unit == result.unit)
-              band = std::max(band.value_or(0), spread(result.value, was.value));
+            if (was.device == result.device && was.name == result.name && was.unit == result.unit) {
+              const double s = spread(result.value, was.value);
+              if (!std::isfinite(s))
+                throw std::runtime_error("noise band for " + result.name + " on " + result.device +
+                                         " is not finite with " + old.file.string());
+              band = std::max(band.value_or(0), s);
+            }
     return band;
   };
 

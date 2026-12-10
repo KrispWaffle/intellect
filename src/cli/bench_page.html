@@ -125,14 +125,14 @@ function chart(panel, first) {
   for (const [label, v] of ticks)
     s += `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>` +
          `<text x="${L - 4}" y="${+y(v) + 3}" text-anchor="end">${label}</text>`;
-  s += `<text x="${L}" y="${H - 6}">${day(runs[first].time)}</text>` +
-       `<text x="${W - R}" y="${H - 6}" text-anchor="end">${day(runs[runs.length - 1].time)}</text>`;
+  s += `<text x="${L}" y="${H - 6}">${esc(day(runs[first].time))}</text>` +
+       `<text x="${W - R}" y="${H - 6}" text-anchor="end">${esc(day(runs[runs.length - 1].time))}</text>`;
   for (const l of lines) {
     const c = color(l.series);
     const dash = rehearsal.has(l.series) ? ' stroke-dasharray="4 3"' : '';
     s += `<polyline fill="none" stroke="${c}" stroke-width="1.5"${dash} points="${l.points.map(p => `${x(p.run)},${y(p.value)}`).join(' ')}"/>`;
     for (const p of l.points)
-      s += `<circle r="4" fill="${c}" cx="${x(p.run)}" cy="${y(p.value)}" data-run="${p.run}" data-value="${p.value}" data-change="${p.change ?? ''}" data-band="${p.band ?? ''}" data-word="${p.word ?? ''}"/>`;
+      s += `<circle r="4" fill="${c}" cx="${x(p.run)}" cy="${y(p.value)}" data-run="${p.run}" data-value="${esc(p.value)}" data-change="${p.change ?? ''}" data-band="${esc(p.band ?? '')}" data-word="${p.word ?? ''}"/>`;
   }
   return s + '</svg>';
 }
@@ -149,7 +149,7 @@ function system() {
   for (const s of series) {
     const r = latest.get(s);
     html += `<tr><td>${esc(s)}</td><td>${esc(r.cpu || '-')}</td><td>${esc(r.gpu || '-')}</td><td>${esc(r.compiler)}</td>` +
-            `<td>${day(r.time)}, ${esc(r.commit.slice(0, 7))} ${esc(r.subject)}${r.dirty ? ' (uncommitted changes)' : ''}</td>` +
+            `<td>${esc(day(r.time))}, ${esc(r.commit.slice(0, 7))} ${esc(r.subject)}${r.dirty ? ' (uncommitted changes)' : ''}</td>` +
             `<td>${counts.get(s)}</td></tr>`;
   }
   return html + '</tbody></table></div>';
@@ -166,7 +166,7 @@ function draw(last) {
       shown.push(p);
       html += `<section class="panel" data-panel="${shown.length - 1}">` +
               `<h3>${esc(p.name)} on ${esc(p.device)}</h3>` +
-              `<p class="muted">${esc(p.unit)}, ${p.better} is better</p>` + chart(p, first) + '</section>';
+              `<p class="muted">${esc(p.unit)}, ${esc(p.better)} is better</p>` + chart(p, first) + '</section>';
     }
     html += '</div>';
   }
@@ -205,7 +205,7 @@ main.addEventListener('mouseover', e => {
   const change = dot.dataset.change === '' ? null : +dot.dataset.change;
   const band = dot.dataset.band === '' ? null : +dot.dataset.band;
   const word = dot.dataset.word;
-  tip.innerHTML = `<b>${esc(run.series)}</b> ${day(run.time)}<br>${esc(run.commit.slice(0, 7))} ${esc(run.subject)}` +
+  tip.innerHTML = `<b>${esc(run.series)}</b> ${esc(day(run.time))}<br>${esc(run.commit.slice(0, 7))} ${esc(run.subject)}` +
     `<br>${num(+dot.dataset.value)} ${esc(panel.unit)}` +
     (change === null ? '<br>first run of this series'
                      : `<br><span class="${word}">${pct(change)} ${word}</span> since its previous run` +
