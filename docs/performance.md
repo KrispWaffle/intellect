@@ -780,7 +780,6 @@ the value in the sum in all 360 rows, with geometric means of 7.5 to 20
 ([benchmarks/studies/2026-11-22-own-math.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-22-own-math.md)).
 
 ## Reduction prologues
-## Reduction prologues
 
 Every schedule can evaluate a single-consumer elementwise reduction input
 inside the reduction loop, using the input's shape and ordinary broadcast

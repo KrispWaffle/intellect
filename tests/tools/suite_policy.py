@@ -2,7 +2,7 @@
 """Check the registered CTest suite against the rules in docs/testing.md.
 
     python tests/tools/suite_policy.py --ctest CTEST --build-dir DIR --config CONFIG --suites a,b
-        --doc docs/testing.md --skill .claude/skills/verify/SKILL.md --labels a,b --source-dir ROOT
+        --doc docs/testing.md --verify scripts/verify.py --labels a,b --source-dir ROOT
 
 Reads `ctest --show-only=json-v1` and reports every test that lacks a timeout
 or suite label, requests GPU slots without the hardware label (or the reverse),
@@ -12,10 +12,15 @@ shares a work directory with an unrelated test, names a script that does
 not exist, runs a Python script that checks with assert yet keeps running
 under `python -O`, which strips every assert, or is not named in docs/testing.md.
 
-It also checks the verify skill's table of changed paths and the labels they
-need: every label must be one a test can carry, every path must exist, and each
-directory under src/ that holds files must have a row of its own. It checks
-benchmarks/ so only benchmarks/README.md, benchmarks/suite/* and top-level
+It also checks scripts/verify.py's PATH_LABELS table of changed paths and the
+labels they need: every label must be one a test can carry, every path must
+exist, and each directory under src/ that holds files must have a row of its
+own. It checks CMake files so tests use cmake/Testing.cmake helpers instead of
+raw add_test(), shared CMake/preset files do not hardcode user home paths, and
+.gitignore ignores CMakeUserPresets.json. It checks docs hygiene: CLAUDE.md
+points to @AGENTS.md, zensical.toml nav matches docs/*.md, relative .md links
+resolve, and consecutive duplicate headings are absent. It checks benchmarks/
+so only benchmarks/README.md, benchmarks/suite/* and top-level
 benchmarks/studies/*.md live there.
 
 It runs run_ci_group.py's coverage check on this build's inventory, so a
@@ -30,6 +35,7 @@ check the library users build.
 
 import argparse
 import ast
+import importlib.util
 import json
 import re
 import shutil
@@ -43,7 +49,9 @@ GPU_REQUESTS = [[{"requirements": [{".type": "gpu", "slots": slots}]}] for slots
 SKIP = 77
 WORK_OPTIONS = ("--artifacts", "--work-root", "--scratch", "--out", "--work-dir")
 SCRIPTS = (".py", ".cjs", ".cmake")
-SKILL_HEADER = ["Changed path", "Labels"]
+USER_HOME_PATH = re.compile(r"(?:/home/|/Users/|/mnt/[a-z]/|[A-Za-z]:[/\\]Users[/\\])")
+MD_LINK = re.compile(r"\]\(([^)\s]+)\)")
+MD_HEADING = re.compile(r"^#{1,6}\s+")
 
 
 def load(ctest, build_dir, config):
@@ -130,59 +138,41 @@ def check(tests, suites, config, doc):
     return problems
 
 
-def cells(line):
-    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+def load_verify_rules(script):
+    spec = importlib.util.spec_from_file_location("intellect_verify_rules", script)
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return getattr(module, "PATH_LABELS", None)
 
 
-def entries(cell):
-    return [entry.strip() for entry in cell.split(",") if entry.strip()]
-
-
-def skill_rows(text):
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if line.lstrip().startswith("|") and cells(line) == SKILL_HEADER:
-            rows = []
-            for row in lines[i + 2:]:
-                if not row.lstrip().startswith("|"):
-                    break
-                path_cell, label_cell = (cells(row) + ["", ""])[:2]
-                rows.append((entries(path_cell), entries(label_cell)))
-            return rows
-    return None
-
-
-def check_skill(rows, labels, root):
+def check_verify_rules(rows, labels, root):
     if rows is None:
-        return [f"verify skill: no table with the header | {' | '.join(SKILL_HEADER)} |"]
+        return ["verify rules: scripts/verify.py does not define PATH_LABELS"]
     problems = []
     named = set()
-    for number, (path_entries, label_entries) in enumerate(rows, 1):
-        row = ", ".join(path_entries) or f"row {number}"
-        for entry in path_entries + label_entries:
-            if not re.fullmatch(r"`[^`]+`", entry):
-                problems.append(f"verify skill: {row} has {entry!r}, which is not one name in backticks")
-        paths = [entry.strip("`") for entry in path_entries]
-        row_labels = [entry.strip("`") for entry in label_entries]
+    for number, (paths, row_labels) in enumerate(rows, 1):
+        row = ", ".join(paths) or f"row {number}"
         if not paths:
-            problems.append(f"verify skill: {row} names no path")
+            problems.append(f"verify rules: {row} names no path")
         if not row_labels:
-            problems.append(f"verify skill: {row} names no label")
+            problems.append(f"verify rules: {row} names no label")
         for label in row_labels:
             if label not in labels:
-                problems.append(f"verify skill: {row} names label `{label}`, "
+                problems.append(f"verify rules: {row} names label `{label}`, "
                                 "which is not in INTELLECT_TEST_LABELS")
         for path in paths:
             if path.endswith("/"):
                 named.add(path)
                 if not (root / path).is_dir():
-                    problems.append(f"verify skill: `{path}` is not a directory")
+                    problems.append(f"verify rules: `{path}` is not a directory")
             elif any(character in path for character in "?[]"):
-                problems.append(f"verify skill: `{path}` uses a pattern other than *")
+                problems.append(f"verify rules: `{path}` uses a pattern other than *")
             elif not any(match.is_file() for match in root.glob(path)):
-                problems.append(f"verify skill: `{path}` matches no file")
+                problems.append(f"verify rules: `{path}` matches no file")
     for path in source_directories_without_own_row(root, named):
-        problems.append(f"verify skill: `{path}` has no row of its own")
+        problems.append(f"verify rules: `{path}` has no row of its own")
     return problems
 
 
@@ -191,6 +181,79 @@ def source_directories_without_own_row(root, named):
         path = directory.relative_to(root).as_posix() + "/"
         if path not in named and any(f.is_file() for f in directory.iterdir()):
             yield path
+
+
+def check_cmake_policy(root):
+    """Require cmake/Testing.cmake helpers, reject user home paths, and keep CMakeUserPresets.json ignored."""
+    problems = []
+    cmake_files = []
+    for rel in ("CMakeLists.txt", "CMakePresets.json"):
+        path = root / rel
+        if path.is_file():
+            cmake_files.append(path)
+    if (root / "cmake").is_dir():
+        cmake_files.extend(sorted((root / "cmake").glob("*.cmake")))
+    for area in ("tests", "examples"):
+        if (root / area).is_dir():
+            cmake_files.extend(sorted((root / area).rglob("CMakeLists.txt")))
+    for path in cmake_files:
+        rel = path.relative_to(root).as_posix()
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line if path.suffix == ".json" else line.split("#", 1)[0]
+            if USER_HOME_PATH.search(code):
+                problems.append(f"{rel}:{lineno}: hardcoded user/machine path; put local paths in CMakeUserPresets.json")
+            if rel != "cmake/Testing.cmake" and path.suffix != ".json" and re.search(r"\badd_test\s*\(", code):
+                problems.append(f"{rel}:{lineno}: raw add_test(); register tests with cmake/Testing.cmake helpers")
+    gitignore = root / ".gitignore"
+    if gitignore.is_file():
+        entries = {line.strip().lstrip("/") for line in gitignore.read_text(encoding="utf-8").splitlines()
+                   if line.strip() and not line.lstrip().startswith("#")}
+        if "CMakeUserPresets.json" not in entries:
+            problems.append(".gitignore: CMakeUserPresets.json must be ignored")
+    return problems
+
+
+def check_docs_hygiene(root):
+    """Keep CLAUDE.md, zensical.toml nav, relative doc links, and headings clean."""
+    problems = []
+    claude = root / "CLAUDE.md"
+    if claude.is_file() and claude.read_text(encoding="utf-8").strip() != "@AGENTS.md":
+        problems.append("CLAUDE.md: must contain only '@AGENTS.md'")
+    docs_dir = root / "docs"
+    zensical = root / "zensical.toml"
+    if docs_dir.is_dir() and zensical.is_file():
+        nav_pages = set(re.findall(r'=\s*"([A-Za-z0-9_./-]+\.md)"', zensical.read_text(encoding="utf-8")))
+        disk_pages = {p.relative_to(docs_dir).as_posix() for p in docs_dir.rglob("*.md")}
+        for missing in sorted(nav_pages - disk_pages):
+            problems.append(f"zensical.toml: nav references missing docs/{missing}")
+        for orphan in sorted(disk_pages - nav_pages):
+            problems.append(f"docs/{orphan}: not listed in zensical.toml nav")
+        for page in sorted(docs_dir.rglob("*.md")):
+            rel = page.relative_to(root).as_posix()
+            in_fence = False
+            prev_heading = None
+            for lineno, line in enumerate(page.read_text(encoding="utf-8").splitlines(), 1):
+                stripped = line.lstrip()
+                if stripped.startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                if MD_HEADING.match(line):
+                    heading = line.strip()
+                    if heading == prev_heading:
+                        problems.append(f"{rel}:{lineno}: duplicate consecutive heading {heading!r}")
+                    prev_heading = heading
+                elif stripped:
+                    prev_heading = None
+                for match in MD_LINK.finditer(line):
+                    target = match.group(1)
+                    if target.startswith(("http://", "https://", "mailto:", "#")):
+                        continue
+                    file_part = target.split("#", 1)[0]
+                    if file_part.endswith(".md") and not (page.parent / file_part).is_file():
+                        problems.append(f"{rel}:{lineno}: broken relative doc link '{target}'")
+    return problems
 
 
 def check_benchmarks(root):
@@ -334,7 +397,7 @@ def main(argv=None):
     parser.add_argument("--config", required=True)
     parser.add_argument("--suites", required=True, help="comma-separated suite labels")
     parser.add_argument("--doc", required=True, type=Path, help="docs/testing.md")
-    parser.add_argument("--skill", required=True, type=Path, help=".claude/skills/verify/SKILL.md")
+    parser.add_argument("--verify", required=True, type=Path, help="scripts/verify.py")
     parser.add_argument("--labels", required=True, help="comma-separated labels a test may carry")
     parser.add_argument("--source-dir", required=True, type=Path, help="repository root")
     parser.add_argument("--cmake", required=True)
@@ -344,8 +407,10 @@ def main(argv=None):
     labels = [label for label in args.labels.split(",") if label]
     tests = load(args.ctest, args.build_dir, args.config)
     problems = check(tests, suites, args.config, args.doc.read_text(encoding="utf-8"))
-    rows = skill_rows(args.skill.read_text(encoding="utf-8"))
-    problems += check_skill(rows, labels, args.source_dir)
+    rows = load_verify_rules(args.verify)
+    problems += check_verify_rules(rows, labels, args.source_dir)
+    problems += check_cmake_policy(args.source_dir)
+    problems += check_docs_hygiene(args.source_dir)
     problems += check_benchmarks(args.source_dir)
     problems += ci_group_problems(args.ctest, args.build_dir, args.config)
     problems += library_problems(args.cmake, args.build_dir, args.source_dir.resolve(), args.config, args.work_dir)
@@ -356,7 +421,7 @@ def main(argv=None):
     if not tests:
         print("FAIL no tests registered")
         return 1
-    print(f"{len(tests)} tests and {len(rows)} verify skill rows satisfy the suite policy")
+    print(f"{len(tests)} tests and {len(rows)} verify rules satisfy the suite policy")
     return 0
 
 

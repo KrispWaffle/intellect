@@ -129,23 +129,16 @@ class SuitePolicy(unittest.TestCase):
             self.assertEqual(self.broken("jit", command=["python", str(script)]), [])
 
 
-SKILL = """# Verify
-
-| Changed path | Labels |
-| --- | --- |
-| `src/top.hpp` | `unit` |
-| `src/compiler/` | `unit`, `schedule` |
-| `src/compiler/plan*` | `execution` |
-| `src/backends/cuda/`, `tests/cuda/` | `cuda`, `hardware` |
-
-| Changed path | Labels |
-| --- | --- |
-| `not/checked/` | `nowhere` |
-"""
+VERIFY_RULES = (
+    (("src/top.hpp",), ("unit",)),
+    (("src/compiler/",), ("unit", "schedule")),
+    (("src/compiler/plan*",), ("execution",)),
+    (("src/backends/cuda/", "tests/cuda/"), ("cuda", "hardware")),
+)
 LABELS = ["unit", "schedule", "execution", "cuda", "hardware"]
 
 
-class VerifySkill(unittest.TestCase):
+class VerifyRules(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -155,8 +148,8 @@ class VerifySkill(unittest.TestCase):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text("")
 
-    def problems(self, text=SKILL):
-        return policy.check_skill(policy.skill_rows(text), LABELS, self.root)
+    def problems(self, rows=VERIFY_RULES):
+        return policy.check_verify_rules(rows, LABELS, self.root)
 
     def assertCaught(self, problems, text):
         self.assertTrue(any(text in p for p in problems), problems)
@@ -165,50 +158,105 @@ class VerifySkill(unittest.TestCase):
         self.assertEqual(self.problems(), [])
 
     def test_unknown_label_fails(self):
-        self.assertCaught(self.problems(SKILL.replace("`schedule`", "`scheduling`")),
-                          "verify skill: `src/compiler/` names label `scheduling`, which is not in INTELLECT_TEST_LABELS")
+        rows = list(VERIFY_RULES)
+        rows[1] = (("src/compiler/",), ("unit", "scheduling"))
+        self.assertCaught(self.problems(rows),
+                          "verify rules: src/compiler/ names label `scheduling`, which is not in INTELLECT_TEST_LABELS")
 
     def test_row_without_path_or_label_fails(self):
-        self.assertCaught(self.problems(SKILL.replace("| `src/top.hpp` |", "| |")),
-                          "verify skill: row 1 names no path")
-        self.assertCaught(self.problems(SKILL.replace("| `execution` |", "| |")),
-                          "verify skill: `src/compiler/plan*` names no label")
-
-    def test_entry_outside_backticks_fails(self):
-        self.assertCaught(self.problems(SKILL.replace("`schedule` |", "`schedule`, nowhere |")),
-                          "verify skill: `src/compiler/` has 'nowhere', which is not one name in backticks")
-        self.assertCaught(self.problems(SKILL.replace("`src/top.hpp` |", "`src/top.hpp`, src/gone.cpp |")),
-                          "has 'src/gone.cpp', which is not one name in backticks")
+        rows = list(VERIFY_RULES)
+        rows[0] = ((), ("unit",))
+        self.assertCaught(self.problems(rows), "verify rules: row 1 names no path")
+        rows = list(VERIFY_RULES)
+        rows[2] = (("src/compiler/plan*",), ())
+        self.assertCaught(self.problems(rows), "verify rules: src/compiler/plan* names no label")
 
     def test_missing_directory_fails(self):
-        self.assertCaught(self.problems(SKILL.replace("`tests/cuda/`", "`tests/gpu/`")),
-                          "verify skill: `tests/gpu/` is not a directory")
-        self.assertCaught(self.problems(SKILL.replace("`src/compiler/`", "`src/top.hpp/`")),
-                          "verify skill: `src/top.hpp/` is not a directory")
+        rows = list(VERIFY_RULES)
+        rows[3] = (("src/backends/cuda/", "tests/gpu/"), ("cuda", "hardware"))
+        self.assertCaught(self.problems(rows), "verify rules: `tests/gpu/` is not a directory")
+        rows = list(VERIFY_RULES)
+        rows[1] = (("src/top.hpp/",), ("unit", "schedule"))
+        self.assertCaught(self.problems(rows), "verify rules: `src/top.hpp/` is not a directory")
 
     def test_pattern_matching_nothing_fails(self):
-        self.assertCaught(self.problems(SKILL.replace("`src/compiler/plan*`", "`src/compiler/program*`")),
-                          "verify skill: `src/compiler/program*` matches no file")
-        self.assertCaught(self.problems(SKILL.replace("`tests/cuda/`", "`tests/cuda`")),
-                          "verify skill: `tests/cuda` matches no file")
-        self.assertCaught(self.problems(SKILL.replace("`src/top.hpp`", "`src/top.hp?`")),
-                          "verify skill: `src/top.hp?` uses a pattern other than *")
+        rows = list(VERIFY_RULES)
+        rows[2] = (("src/compiler/program*",), ("execution",))
+        self.assertCaught(self.problems(rows), "verify rules: `src/compiler/program*` matches no file")
+        rows = list(VERIFY_RULES)
+        rows[3] = (("src/backends/cuda/", "tests/cuda"), ("cuda", "hardware"))
+        self.assertCaught(self.problems(rows), "verify rules: `tests/cuda` matches no file")
+        rows = list(VERIFY_RULES)
+        rows[0] = (("src/top.hp?",), ("unit",))
+        self.assertCaught(self.problems(rows), "verify rules: `src/top.hp?` uses a pattern other than *")
 
     def test_source_directory_needs_its_own_row(self):
         (self.root / "src/viz").mkdir()
         (self.root / "src/viz/viewer.html").write_text("")
-        self.assertCaught(self.problems(), "verify skill: `src/viz/` has no row of its own")
+        self.assertCaught(self.problems(), "verify rules: `src/viz/` has no row of its own")
         (self.root / "src/compiler/passes").mkdir()
         (self.root / "src/compiler/passes/fold.cpp").write_text("")
-        self.assertCaught(self.problems(), "verify skill: `src/compiler/passes/` has no row of its own")
+        self.assertCaught(self.problems(), "verify rules: `src/compiler/passes/` has no row of its own")
 
     def test_directory_without_files_needs_no_row(self):
         (self.root / "src/empty/inner").mkdir(parents=True)
         self.assertEqual(self.problems(), [])
 
     def test_missing_table_fails(self):
-        self.assertEqual(self.problems(SKILL.replace("| Changed path | Labels |", "| Path | Labels |")),
-                         ["verify skill: no table with the header | Changed path | Labels |"])
+        self.assertEqual(self.problems(None),
+                         ["verify rules: scripts/verify.py does not define PATH_LABELS"])
+
+
+class CMakeAndDocsPolicy(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "CMakeLists.txt").write_text("project(x)\n")
+        (self.root / "CMakePresets.json").write_text('{"version": 3}\n')
+        (self.root / ".gitignore").write_text("/CMakeUserPresets.json\n")
+        (self.root / "cmake").mkdir()
+        (self.root / "cmake/Testing.cmake").write_text("add_test(NAME x COMMAND y)\n")
+        (self.root / "tests/unit").mkdir(parents=True)
+        (self.root / "tests/unit/CMakeLists.txt").write_text("intellect_add_test(u TIMEOUT 10 LABELS unit COMMAND x)\n")
+        (self.root / "CLAUDE.md").write_text("@AGENTS.md\n")
+        (self.root / "docs").mkdir()
+        (self.root / "docs/index.md").write_text("# Home\n\nSee [api](api.md).\n")
+        (self.root / "docs/api.md").write_text("# API\n")
+        (self.root / "zensical.toml").write_text('nav = [{ "Home" = "index.md" }, { "API" = "api.md" }]\n')
+
+    def test_sound_cmake_and_docs_pass(self):
+        self.assertEqual(policy.check_cmake_policy(self.root), [])
+        self.assertEqual(policy.check_docs_hygiene(self.root), [])
+
+    def test_raw_add_test_outside_testing_cmake_fails(self):
+        (self.root / "tests/unit/CMakeLists.txt").write_text("add_test(NAME bad COMMAND prog)\n")
+        problems = policy.check_cmake_policy(self.root)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("raw add_test()", problems[0])
+
+    def test_hardcoded_user_path_fails(self):
+        (self.root / "CMakePresets.json").write_text('{"cc": "/home/alice/clang"}\n')
+        problems = policy.check_cmake_policy(self.root)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("hardcoded user/machine path", problems[0])
+
+    def test_unignored_user_presets_fails(self):
+        (self.root / ".gitignore").write_text("/build/\n")
+        problems = policy.check_cmake_policy(self.root)
+        self.assertEqual(problems, [".gitignore: CMakeUserPresets.json must be ignored"])
+
+    def test_claude_md_divergence_fails(self):
+        (self.root / "CLAUDE.md").write_text("# Custom rules\n")
+        self.assertEqual(policy.check_docs_hygiene(self.root), ["CLAUDE.md: must contain only '@AGENTS.md'"])
+
+    def test_nav_mismatch_broken_link_and_duplicate_heading_fail(self):
+        (self.root / "docs/orphan.md").write_text("# Orphan\n")
+        (self.root / "docs/api.md").write_text("## A\n## A\n\nSee [gone](missing.md).\n")
+        problems = policy.check_docs_hygiene(self.root)
+        self.assertTrue(any("docs/orphan.md: not listed in zensical.toml nav" in p for p in problems), problems)
+        self.assertTrue(any("duplicate consecutive heading '## A'" in p for p in problems), problems)
+        self.assertTrue(any("broken relative doc link 'missing.md'" in p for p in problems), problems)
 
 
 class LibraryTests(unittest.TestCase):

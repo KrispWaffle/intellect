@@ -114,9 +114,11 @@ class OnePullRequestCommit(unittest.TestCase):
             "full",
         )
 
-    def test_verify_skill_is_full(self):
-        # tools.suite_policy validates the path-to-labels table in .claude/skills/verify/SKILL.md.
-        self.assertEqual(self.classify_after({".claude/skills/verify/SKILL.md": PROSE}), "full")
+    def test_verify_script_and_claude_paths_are_full(self):
+        # tools.suite_policy validates PATH_LABELS in scripts/verify.py; non-doc
+        # dotfiles such as .claude/ also stay in full mode.
+        self.assertEqual(self.classify_after({"scripts/verify.py": PROSE}), "full")
+        self.assertEqual(self.classify_after({".claude/settings.json": PROSE}), "full")
 
     def test_invalid_or_suite_benchmark_paths_are_full(self):
         # benchmarks/suite/* is compiled and run; anything else outside benchmarks/README.md
@@ -133,7 +135,7 @@ class OnePullRequestCommit(unittest.TestCase):
                 self.assertEqual(self.classify_after({path: PROSE}), "full")
 
     def test_markdown_under_source_and_test_directories_is_full(self):
-        # suite_policy checks that every non-empty directory under src/ has a verify skill row.
+        # suite_policy checks that every non-empty directory under src/ has a scripts/verify.py row.
         for path in ("src/newdir/README.md", "tests/README.md", "examples/README.md"):
             with self.subTest(path=path):
                 self.assertEqual(self.classify_after({path: PROSE}), "full")
