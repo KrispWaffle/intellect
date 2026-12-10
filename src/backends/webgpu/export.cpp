@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <locale>
 #include <span>
 #include <set>
 #include <sstream>
@@ -121,6 +122,7 @@ void check_names(const RuntimeInputs &runtime) {
 
 void write_page(const Page &page, const fs::path &dir) {
   std::ostringstream meta;
+  meta.imbue(std::locale::classic());
   std::uint64_t largest = 0;
   size_t per_stage = 0;
   for (const auto &b : page.buffers) largest = std::max<std::uint64_t>(largest, b.bytes);

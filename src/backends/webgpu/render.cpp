@@ -5,6 +5,7 @@
 #include <climits>
 #include <cstdio>
 #include <limits>
+#include <locale>
 #include <map>
 #include <set>
 #include <optional>
@@ -1028,6 +1029,7 @@ WgslCode generate_wgsl(const KernelPlan &plan, const std::string &kernel_name) {
                         spec.output_numel, stage.destination_buffer, stage.read_buffers};
     launch.schedule = stage.schedule;
     std::ostringstream text;
+    text.imbue(std::locale::classic());
     bool stage_used[HelperCount] = {};
     if (a) {
       attention_stage(plan, info, *a, launch, k, text, stage_used);

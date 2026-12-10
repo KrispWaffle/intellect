@@ -15,6 +15,7 @@
 #include "support/reference.hpp"
 #include "support/numeric_cases.hpp"
 #include "support/schedule_cases.hpp"
+#include "support/grouping_locale.hpp"
 
 #include <bit>
 #include <cfloat>
@@ -3271,6 +3272,31 @@ static int run_deep(const std::string &name, int depth) {
   return 2;
 }
 
+static void test_locale_independent_sources() {
+  std::vector<float> ids(64);
+  for (size_t i = 0; i < ids.size(); i++) ids[i] = static_cast<float>(i * 31 % 2000);
+  const std::pair<const char *, std::function<TensorPtr()>> graphs[] = {
+      {"elementwise", [] { return ones({3, 5000}) * full({3, 5000}, 2.0f); }},
+      {"matmul", [] { return matmul(full({64, 1200}, 0.5f), full({1200, 48}, 0.25f)); }},
+      {"reduction", [] { return sum(ones({3, 5000}), {1}); }},
+      {"gather", [&] { return gather(full({2000, 4}, 1.5f), array({64}, ids), 0); }},
+      {"pad and slice", [] { return slice(pad(ones({40, 1000}), {{3, 5}, {1200, 7}}), 1, 1100, 2150, 3); }},
+  };
+  for (const auto &[graph, build] : graphs)
+    for (genType backend : {genType::C, genType::LLVM, genType::ASM, genType::CUDA, genType::WGSL})
+      for (ScheduleMode mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        const std::string tag = std::string("locale/") + graph + "/" + backend_name(backend) +
+                                (mode == ScheduleMode::Baseline ? "/baseline" : "/default");
+        GenerateOptions options = options_for(backend, "grouped");
+        options.schedule = mode;
+        const auto [classic, grouped] = classic_and_grouped([&] { return generate(build(), options); });
+        check(classic.source == grouped.source, tag + ": source");
+        check(classic.launches.size() == grouped.launches.size(), tag + ": launch count");
+        for (size_t i = 0; i < std::min(classic.launches.size(), grouped.launches.size()); i++)
+          check(classic.launches[i].source == grouped.launches[i].source, tag + ": launch " + std::to_string(i));
+      }
+}
+
 struct TestCase {
   const char *name;
   void (*fn)();
@@ -3332,6 +3358,7 @@ int main(int argc, char **argv) {
       {"rewired_constness", test_rewired_constness},
       {"render_compat", test_render_compat},
       {"source_hygiene", test_source_hygiene},
+      {"locale_independent_sources", test_locale_independent_sources},
   };
   for (const auto &t : tests) {
     int before = failures;

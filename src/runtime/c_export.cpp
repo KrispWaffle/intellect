@@ -6,6 +6,7 @@
 #include <bit>
 #include <cstdlib>
 #include <fstream>
+#include <locale>
 #include <map>
 #include <optional>
 #include <set>
@@ -361,6 +362,7 @@ void export_c(const std::string &name, const CProgram &program, const fs::path &
 
   const std::string declaration = "void " + name + "(" + (parameters.empty() ? "void" : parameters) + ")";
   std::ostringstream header;
+  header.imbue(std::locale::classic());
   header << "/* " << name << ".h: a program exported by intellect.\n *\n"
          << " * Build " << name << ".c as C99 or later at any optimization level and link\n"
          << " * libm, of which it calls only sqrtf, fabsf and powf. Without -ffast-math,\n"
