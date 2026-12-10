@@ -80,17 +80,17 @@ static void batched_host_launches() {
           "batch submits the complete program for each repetition");
     check(delta(before,after,DriverCall::HtoD) == 1 && delta(before,after,DriverCall::DtoH) == 1,
           "batch uploads and downloads once");
-    check(delta(before,after,DriverCall::EventSync) == 1 && delta(before,after,DriverCall::StreamSync) == 1,
-          "batch synchronizes once at event completion and once after the upload");
+    check(delta(before,after,DriverCall::EventSync) == 1 && delta(before,after,DriverCall::StreamSync) == 0,
+          "batch synchronizes once at event completion with pinned small upload and sync readback");
     check(kernel.timings().execution_ms >= 0 && kernel.timings().stage_ms.empty(),
           "batch exposes total event timing without per-stage events");
   }
   auto before = probe.counters();
   kernel.run_batched_into(output,1);
   auto after = probe.counters();
-  check(delta(before,after,DriverCall::HtoD) == 0 && delta(before,after,DriverCall::StreamSync) == 1 &&
+  check(delta(before,after,DriverCall::HtoD) == 0 && delta(before,after,DriverCall::StreamSync) == 0 &&
         delta(before,after,DriverCall::EventSync) == 1,
-        "a run with unchanged inputs skips uploads and syncs event and pinned download");
+        "a run with unchanged inputs skips uploads and syncs once at event completion");
   equal_bits(output,expected,"unchanged inputs keep dependent-stage results");
   before = probe.counters();
   rejects<std::invalid_argument>([&] { kernel.run_batched_into(output,0); },"zero batch repetitions");

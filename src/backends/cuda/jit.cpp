@@ -945,19 +945,16 @@ void CudaJitKernel::run_into_impl(std::span<float> output, size_t repetitions, b
     bool synced = false;
     p.times.execution_ms = p.execute(op, selected, args, repetitions, batched, false, &synced);
     t = Clock::now();
-    if (out.byte_size) {
-      if (out.byte_size <= cuda_detail::max_pinned_download) {
-        p.download_staging->ensure(op, out.byte_size, cuda_detail::max_pinned_download);
-        copy_dtoh_async(op, p.download_staging->data(), ptrs.back(), out.byte_size, p.stream);
-        if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
-        else check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize download", &op.state());
-        std::memcpy(output.data(), p.download_staging->data(), out.byte_size);
-      } else {
-        if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
-        copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
-      }
-    } else if (!synced) {
-      cuda_detail::execution_stream_sync(op, p.stream);
+    if (out.byte_size > cuda_detail::min_pinned_download &&
+        out.byte_size <= cuda_detail::max_pinned_download) {
+      p.download_staging->ensure(op, out.byte_size, cuda_detail::max_pinned_download);
+      copy_dtoh_async(op, p.download_staging->data(), ptrs.back(), out.byte_size, p.stream);
+      if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
+      else check(cuda_detail::stream_sync(p.stream), "cuStreamSynchronize download", &op.state());
+      std::memcpy(output.data(), p.download_staging->data(), out.byte_size);
+    } else {
+      if (!synced) cuda_detail::execution_stream_sync(op, p.stream);
+      if (out.byte_size) copy_dtoh(op, output.data(), ptrs.back(), out.byte_size);
     }
     p.times.download_ms = elapsed(t);
     cleanup.finish();

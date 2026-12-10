@@ -1046,6 +1046,29 @@ static void default_graphs_timing_and_call_into() {
     rejects<std::invalid_argument>([&] { mut_op({x_mut}); },
                                    "input op mutated during trace is rejected");
     x_mut->op = Op::ARRAY;
+
+    TensorList grow_list{tensor({4}, {1, 2, 3, 4})};
+    auto grow_fn = jit([&](const TensorList &in) -> TensorList {
+      grow_list.push_back(tensor({4}, {5, 6, 7, 8}));
+      return {in[0] * tensor(2.0f)};
+    }, Device::cuda(0));
+    rejects<std::invalid_argument>([&] { grow_fn(grow_list); },
+                                   "trace growing caller input list is rejected");
+
+    TensorList shrink_list{tensor({4}, {1, 2, 3, 4}), tensor({4}, {5, 6, 7, 8})};
+    auto shrink_fn = jit([&](const TensorList &in) -> TensorList {
+      shrink_list.pop_back();
+      return {in[0] + in[1]};
+    }, Device::cuda(0));
+    rejects<std::invalid_argument>([&] { shrink_fn(shrink_list); },
+                                   "trace shrinking caller input list is rejected");
+
+    auto reshape_ph = jit([](const TensorList &in) -> TensorList {
+      in[0]->shape = {2, 2};
+      return {sum(in[0], {1})};
+    }, Device::cuda(0));
+    rejects<std::invalid_argument>([&] { reshape_ph({tensor({4}, {1, 2, 3, 4})}); },
+                                   "trace mutating placeholder shape in place is rejected");
   }
   caller.preserved("default graphs, timing, and call_into");
 }

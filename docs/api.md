@@ -283,7 +283,8 @@ specialization holds the values live at once rather than every value.
   when its `version` moved since its last upload
   ([unchanged inputs](cuda.md#unchanged-inputs)), so unchanged parameters stay
   on the device without a host copy or a comparison. Small uploads (up to
-  16 KiB) and downloads up to 2 MiB stage through reusable pinned host memory. A `call_into` runs upload, launch,
+  16 KiB) and medium downloads (32 KiB to 2 MiB) stage through reusable pinned
+  host memory. A `call_into` runs upload, launch,
   and download in one context operation on one stream, caching static binding
   and overlap checks across calls. Multi-launch programs replay as a CUDA graph
   by default when `compile.cuda.graphs` is unset and `stage_timing` is false;
@@ -1920,7 +1921,7 @@ as CUDA graphs when `reuse_device_buffers` is true and `stage_timing` is
 false), `timing` (default false, opt-in GPU event timing for `execution_ms`),
 and `stage_timing` (default false). The first nonempty run allocates input,
 scratch and output device buffers; the instance retains them until destruction.
-Small uploads (up to 16 KiB) and downloads up to 2 MiB stage through reusable pinned host memory. This saves repeated
+Small uploads (up to 16 KiB) and medium downloads (32 KiB to 2 MiB) stage through reusable pinned host memory. This saves repeated
 allocation and lets a run skip
 [tensor inputs whose `version` did not move](cuda.md#unchanged-inputs), but holds
 device memory while the kernel is idle. Set the option to false before

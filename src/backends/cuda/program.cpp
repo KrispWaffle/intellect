@@ -477,6 +477,40 @@ struct ProgramExecutor::Impl {
                                  size_t total) {
     StagedDownload result;
     result.started = Clock::now();
+    // Small readbacks sync first and use synchronous cuMemcpyDtoH to avoid the
+    // compute-to-copy-engine semaphore wait on queued async DtoH transfers.
+    if (total && total <= min_pinned_download) {
+      if (total > fallback_download_capacity) {
+        fallback_download_staging = std::make_unique_for_overwrite<char[]>(total);
+        fallback_download_capacity = total;
+      }
+      result.staging = fallback_download_staging.get();
+      try {
+        wait_other_stream(op);
+        if (work_pending || upload_staging_used) {
+          const bool was_pending = work_pending;
+          check(stream_sync(stream), "cuStreamSynchronize program download", &op.state());
+          mark_stream_synced(op);
+          if (was_pending && test::fault(test::FaultPoint::ExecutionSync))
+            check(CUDA_ERROR_LAUNCH_FAILED, "cuStreamSynchronize program injected", &op.state());
+        }
+        for (size_t i = 0; i < outputs.size(); ++i) {
+          const auto id = outputs[i].value;
+          const size_t size = bytes[id];
+          if (!size) continue;
+          test::record_call(test::DriverCall::DtoH);
+          check(cuMemcpyDtoH(result.staging + offsets_scratch[i], pointer(id, parity), size),
+                "cuMemcpyDtoH program", &op.state());
+          test::record_transfer(test::DriverCall::DtoH, size);
+          if (test::fault(test::FaultPoint::ProgramDownload))
+            check(CUDA_ERROR_INVALID_VALUE, "cuMemcpyDtoH program injected", &op.state());
+        }
+      } catch (...) {
+        failed(op);
+        throw;
+      }
+      return result;
+    }
     if (total) {
       if (total <= max_pinned_download) {
         download_staging->ensure(op, total, max_pinned_download);

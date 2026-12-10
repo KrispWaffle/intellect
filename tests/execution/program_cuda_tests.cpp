@@ -758,8 +758,8 @@ void async_run_and_pinned_staging() {
             "default multi-stage resident program captures both parities");
       const auto got_w = read(e, t.weights, 3);
       const auto got_loss = read(e, t.loss, 1);
-      check(calls(probe.counters(), DriverCall::StreamSync) == 2,
-            "each download drains the stream");
+      check(calls(probe.counters(), DriverCall::StreamSync) == 1,
+            "first small download drains the stream once; second reads synchronously");
       std::vector<float> w{1, 2, 3}, x{4, 5, 6};
       float loss = 0;
       for (int step = 0; step < 2; ++step) {
@@ -885,7 +885,8 @@ void async_run_and_pinned_staging() {
     auto m2 = tensor({1024}, std::vector<float>(1024, -0.5f));
     auto m3 = tensor({1024}, std::vector<float>(1024, 2.0f));
     auto m4 = tensor({1024}, std::vector<float>(1024, 0.25f));
-    auto plan = plan_program({s * tensor(2.0f), (m1 + m2) * (m3 + m4)}, code());
+    auto big_out_in = tensor({32768}, std::vector<float>(32768, 0.5f));
+    auto plan = plan_program({s * tensor(2.0f), (m1 + m2) * (m3 + m4), big_out_in * tensor(3.0f)}, code());
     ProgramExecutor e(plan, {});
     const std::array<ProgramUpload, 5> batch{{
         {input_id(plan, s), s->bytes()},
@@ -900,10 +901,14 @@ void async_run_and_pinned_staging() {
       check(calls(probe.counters(), DriverCall::StreamSync) == 0,
             "multi-buffer <= 16 KiB batch uploads with zero stream syncs");
     }
+    const ProgramUpload med_u{input_id(plan, big_out_in), big_out_in->bytes()};
+    e.upload_inputs(std::span(&med_u, 1));
     e.run();
     equal_bits(read(e, plan.results[0], 1), std::vector<float>{7.0f}, "small pinned staging result");
     const auto med = read(e, plan.results[1], 1024);
     check(med.front() == 1.6875f && med.back() == 1.6875f, "multi-buffer pinned staging result");
+    const auto pinned_dl = read(e, plan.results[2], 32768);
+    check(pinned_dl.front() == 1.5f && pinned_dl.back() == 1.5f, "medium 128 KiB pinned download result");
   }
   {
     constexpr size_t n16k = 4096;

@@ -279,6 +279,10 @@ struct CompiledFunction::Impl {
     }
     ++traces;
     TensorList results = fn(placeholders);
+    for (size_t i = 0; i < placeholders.size(); ++i) {
+      if (placeholders[i]->op != Op::ARRAY || placeholders[i]->shape != shapes[i])
+        reject("input " + std::to_string(i) + " placeholder was mutated during trace");
+    }
     const auto &targets = options.write_back;
     if (results.empty())
       reject("the function returned no tensors");
@@ -720,11 +724,18 @@ struct CompiledFunction::Impl {
       types.push_back(input->storage_type());
     }
     Plan &traced = plan_for(std::move(shapes), std::move(types), &inputs);
+    if (inputs.size() != traced.input_shapes.size())
+      reject("expected " + std::to_string(traced.input_shapes.size()) +
+             " inputs, got " + std::to_string(inputs.size()));
     input_spans.clear();
     for (size_t i = 0; i < inputs.size(); ++i) {
+      if (!inputs[i])
+        reject("input " + std::to_string(i) + " is null");
       if (inputs[i]->shape != traced.input_shapes[i])
         reject("input " + std::to_string(i) + " has shape " + shape_to_str(inputs[i]->shape) +
                ", expected " + shape_to_str(traced.input_shapes[i]));
+      if (inputs[i]->storage_type() != traced.input_storage[i])
+        reject("input " + std::to_string(i) + " changed storage type during trace");
       input_spans.push(storage(*inputs[i], "input", i));
     }
     return traced;

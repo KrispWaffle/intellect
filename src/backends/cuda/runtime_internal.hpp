@@ -84,6 +84,7 @@ private:
 
 constexpr size_t max_pinned_upload = size_t(16) << 10;
 constexpr size_t max_pinned_upload_buffer = size_t(256) << 10;
+constexpr size_t min_pinned_download = size_t(32) << 10;
 constexpr size_t max_pinned_download = size_t(2) << 20;
 
 class PinnedBuffer {

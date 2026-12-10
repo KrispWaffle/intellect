@@ -131,12 +131,14 @@ prerequisites.
 tensor on its first use, after `bind_input` or `reset_inputs` changes it, and
 when its `version` moved since its last upload; it uploads a borrowed span on
 every run. Without it, every run uploads every input (see
-[unchanged inputs](#unchanged-inputs)). Small uploads (up to 16 KiB each, 256 KiB total ring) and downloads up to 2 MiB
-stage through reusable pinned host memory (`cuMemAllocHost`) owned by the kernel
-or program, so small uploads stay asynchronous without caller-lifetime waits and
-downloads avoid an extra pageable copy in the driver. Larger transfers stream
-directly on upload so the driver pipelines host copies with PCIe DMA, and reuse
-a staging buffer on program download (or copy directly on kernel download).
+[unchanged inputs](#unchanged-inputs)). Small uploads (up to 16 KiB each, 256 KiB total ring) and medium downloads
+(32 KiB to 2 MiB) stage through reusable pinned host memory (`cuMemAllocHost`)
+owned by the kernel or program, so small uploads stay asynchronous without
+caller-lifetime waits and medium downloads avoid an extra pageable copy in the
+driver. Small downloads (up to 32 KiB) drain pending work and use synchronous
+`cuMemcpyDtoH` to avoid cross-engine stream wait latency; larger transfers
+stream directly on upload and reuse a staging buffer on program download (or
+copy directly on kernel download).
 If a stream fails to drain, pinned staging is abandoned to the owning context's
 destruction rather than freed while in flight. Shapes are fixed; a new shape
 needs a new compile.
