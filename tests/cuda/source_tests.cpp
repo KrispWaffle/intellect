@@ -216,6 +216,9 @@ static void nan_and_signed_zero_sources() {
           {"cumsum(x)", cumsum(x, 0)},
           {"max_pool2d(3,1,0)", nn::max_pool2d(img, 3, 1, 0)},
           {"max_pool2d(3,1,1)", nn::max_pool2d(img, 3, 1, 1)},
+          {"max_pool2d(relu)", nn::max_pool2d(relu(img), 3, 1, 1)},
+          {"relu(max_pool2d)", relu(nn::max_pool2d(img, 3, 1, 1))},
+          {"relu(pad(x, +0))", relu(pad(x, {{1, 1}, {0, 0}}, 0.0f))},
           {"argmax", argmax(rows, 1)},
           {"walked scatter_add",
            scatter_add(expand(tensor(0.0f), {8192, 8}), scatter_ids, scatter_vals)}}) {
@@ -224,6 +227,9 @@ static void nan_and_signed_zero_sources() {
                 source.find("intellect_select(") == std::string::npos,
             std::string(name) + " emits neither abs nor bitwise select helper");
     }
+    auto deep_lt = less(x, tensor(0.0f));
+    for (int i = 0; i < 8; ++i)
+      deep_lt = equal(deep_lt, tensor(0.0f));
     for (const auto &[name, root] :
          {std::pair{"maximum(u8, -0)", maximum(u8, tensor(-0.0f))},
           {"where(x, 1, -0)", where(x, tensor(1.0f), tensor(-0.0f))},
@@ -231,6 +237,16 @@ static void nan_and_signed_zero_sources() {
           {"where(less(x, -0), x, +0)", where(less(x, tensor(-0.0f)), x, tensor(0.0f))},
           {"where(!!less(x, +0), x, +0)",
            where(equal(equal(less(x, tensor(0.0f)), tensor(0.0f)), tensor(0.0f)), x, tensor(0.0f))},
+          {"where(equal^8(less(x, +0), +0), x, +0)", where(deep_lt, x, tensor(0.0f))},
+          {"where(minimum(less(x, +0), 2), x, +0)",
+           where(minimum(less(x, tensor(0.0f)), tensor(2.0f)), x, tensor(0.0f))},
+          {"where(where(1, less(x, +0), +0), x, +0)",
+           where(where(tensor(1.0f), less(x, tensor(0.0f)), tensor(0.0f)), x, tensor(0.0f))},
+          {"where(pow(less(x, +0), 2), x, +0)",
+           where(pow(less(x, tensor(0.0f)), tensor(2.0f)), x, tensor(0.0f))},
+          {"where(less(2.5, where(less(x, +0), 3, 2)), x, +0)",
+           where(less(tensor(2.5f), where(less(x, tensor(0.0f)), tensor(3.0f), tensor(2.0f))), x,
+                 tensor(0.0f))},
           {"minimum(where(x<0, -0, 5), 1)",
            minimum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(5.0f)), tensor(1.0f))},
           {"row stage where(x, 1, -0)",
@@ -250,6 +266,11 @@ static void nan_and_signed_zero_sources() {
     check(inlined.source.find("intellect_select(") != std::string::npos &&
               inlined.source.find("!= 0.0f) ?") == std::string::npos,
           "unoptimized inlined where loop arm keeps bitwise select");
+    const auto neg_mask = generate(
+        where(tensor(1.0f) * tensor(-1.0f), -less(x, tensor(0.0f)), tensor(0.0f) * tensor(-1.0f)),
+        unopt);
+    check(neg_mask.source.find("__fmul_rn(__uint_as_float(__float_as_uint(") != std::string::npos,
+          "negated comparison mask shields negative multiply");
     const auto empty = generate(minimum(-a, abs(zeros({0}))), cuda);
     check(empty.launches.empty() && empty.source.empty(), "empty minimum(-a, abs(empty)) emits no launches");
   }

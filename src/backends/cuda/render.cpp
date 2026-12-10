@@ -65,8 +65,8 @@ const char *const cuda_abs_definition =
 
 // NVRTC lowers non-NaN max(x, -0.0f) and where(x < +-0.0f, x, +0.0f) to
 // max.f32/min.f32 (picking the wrong signed zero on +-0 ties), and ptxas folds
-// selp.f32(+-1.0f, -0.0f) into FSET.BF (dropping the sign of -0.0f); selp.b32
-// preserves exact bits.
+// selp.f32(+-1.0f, -0.0f) into FSET.BF or SEL+I2FP (dropping the sign of -0.0f);
+// selp.b32 preserves exact bits.
 const char *const cuda_select_definition =
     "__device__ __forceinline__ float intellect_select(bool take_a, float a, float b) {\n"
     "  unsigned bits;\n"
@@ -85,47 +85,24 @@ constexpr uint8_t const_none = 0;
 constexpr uint8_t const_pos_zero = 1u << 0;
 constexpr uint8_t const_neg_zero = 1u << 1;
 constexpr uint8_t const_unit = 1u << 2;
+constexpr uint8_t const_zero_cmp = 1u << 3;
+constexpr uint8_t const_neg = 1u << 4;
+constexpr uint8_t const_pure_zero = 1u << 5;
 constexpr uint8_t const_zero = const_pos_zero | const_neg_zero;
-constexpr uint8_t const_any = const_zero | const_unit;
+constexpr uint8_t const_any = const_zero | const_unit | const_neg | const_pure_zero;
 
 uint8_t literal_const_bits(const IOp &node) {
   if (node.op != Op::CONST || node.dtype != Dtype::FLOAT)
     return const_none;
   const uint32_t bits = float_bits(std::get<float>(node.arg));
+  const uint8_t neg = (bits & 0x80000000u) ? const_neg : const_none;
   if (bits == 0x00000000u)
-    return const_pos_zero;
+    return const_pos_zero | const_pure_zero;
   if (bits == 0x80000000u)
-    return const_neg_zero;
+    return const_neg_zero | const_neg | const_pure_zero;
   if (bits == 0x3f800000u || bits == 0xbf800000u)
-    return const_unit;
-  return const_none;
-}
-
-template <class NodeBits, class InWhereArm>
-bool has_zero_cmplt(const IOp *node, const IOp *a, const IOp *b, NodeBits &&bits_of,
-                    InWhereArm &&in_arm, int depth = 0) {
-  if (!node || depth >= 8)
-    return false;
-  if (node->op == Op::CMPLT && node->src.size() == 2) {
-    const IOpPtr &lhs = node->src[0], &rhs = node->src[1];
-    if (in_arm(*node))
-      return true;
-    const bool zero_lhs = (bits_of(lhs) & const_zero) != 0;
-    const bool zero_rhs = (bits_of(rhs) & const_zero) != 0;
-    if (!zero_lhs && !zero_rhs)
-      return false;
-    if ((zero_lhs && lhs->op != Op::ITOF) || (zero_rhs && rhs->op != Op::ITOF))
-      return true;
-    return lhs.get() == a || lhs.get() == b || rhs.get() == a || rhs.get() == b;
-  }
-  if (node->op == Op::CMPEQ || node->op == Op::MUL) {
-    for (const auto &s : node->src)
-      if (has_zero_cmplt(s.get(), a, b, bits_of, in_arm, depth + 1))
-        return true;
-  }
-  if (node->op == Op::WHERE && node->src.size() == 3)
-    return has_zero_cmplt(node->src[0].get(), a, b, bits_of, in_arm, depth + 1);
-  return false;
+    return const_unit | neg;
+  return neg;
 }
 
 template <class NodeBits>
@@ -164,30 +141,47 @@ bool needs_bitwise_select(const IOp &node, NodeBits &&bits_of, InWhereArm &&in_a
     const uint8_t ba = bits_of(a), bb = bits_of(b);
     if (((ba | bb) & const_zero) == 0 && !in_arm(node))
       return false;
-    return has_zero_cmplt(cond.get(), a.get(), b.get(), bits_of, in_arm);
+    return (bits_of(cond) & const_zero_cmp) != 0;
   }
   if (node.op == Op::MINIMUM || node.op == Op::MAXIMUM) {
     const IOpPtr &a = node.src[0], &b = node.src[1];
     if (fset_bf_risk(a, b, nullptr))
       return true;
     const uint8_t ba = bits_of(a), bb = bits_of(b);
+    const bool b_is_pos_zero = b->op == Op::CONST && (bb & const_pos_zero) != 0;
+    const bool b_is_neg_zero = b->op == Op::CONST && (bb & const_neg_zero) != 0;
     if (node.op == Op::MINIMUM)
-      return (ba & const_neg_zero) != 0 || (bb & const_pos_zero) != 0;
-    return (ba & const_pos_zero) != 0 || (bb & const_neg_zero) != 0;
+      return ((ba & const_neg_zero) != 0 && !b_is_neg_zero) || (bb & const_pos_zero) != 0;
+    return ((ba & const_pos_zero) != 0 && !b_is_pos_zero) || (bb & const_neg_zero) != 0;
   }
   return false;
 }
 
-// ptxas folds add.rn.f32 and sub.rn.f32 of two constants and rounds an exact
-// tie of an effective subtraction toward zero. NVRTC makes constants of more
-// than CONST nodes (maximum(a, a), x < x, a hash of a constant seed), so an add
-// or subtract whose operands may both fold flips the left operand's bits by
-// blockIdx.y >= gridDim.y (never constrained by any kernel's tid check, and 0
-// in every launched block), forcing hardware FADD to round to nearest even.
+template <class NodeBits, class IsConst>
+bool needs_arithmetic_shield(const IOp &node, NodeBits &&bits_of, IsConst &&arg_const,
+                             bool constant, bool in_arm) {
+  if (node.op == Op::ADD || node.op == Op::SUB)
+    return constant || in_arm;
+  if (node.op == Op::MUL || node.op == Op::DIV) {
+    const uint8_t both = bits_of(node.src[0]) | bits_of(node.src[1]);
+    return (arg_const(0) && arg_const(1) && (both & const_neg) != 0) ||
+           (in_arm && (both & const_zero) != 0);
+  }
+  return false;
+}
+
+// ptxas folds add.rn.f32 and sub.rn.f32 of two constants (rounding exact
+// subtraction ties toward zero) and compute_86 NVVM distributes mul/div of a
+// {0, c} select by a negative constant into selp.f32(+-1, -0) -> SEL+I2FP
+// (dropping -0). Flipping an operand's bits by blockIdx.y >= gridDim.y (0 in
+// every launched block) prevents constant folding while preserving exact bits.
+std::string shield_bits(const std::string &operand) {
+  return "__uint_as_float(__float_as_uint(" + operand + ") ^ (unsigned)(blockIdx.y >= gridDim.y))";
+}
+
 std::string safe_add_sub(Op op, const std::string &lhs, const std::string &rhs) {
-  const std::string shielded =
-      "__uint_as_float(__float_as_uint(" + lhs + ") ^ (unsigned)(blockIdx.y >= gridDim.y))";
-  return std::string(op == Op::ADD ? "__fadd_rn(" : "__fsub_rn(") + shielded + ", " + rhs + ")";
+  return std::string(op == Op::ADD ? "__fadd_rn(" : "__fsub_rn(") + shield_bits(lhs) + ", " +
+         rhs + ")";
 }
 
 template <class IsConst>
@@ -228,26 +222,57 @@ bool result_may_be_constant(const IOp &node, IsConst &&arg_const) {
 
 template <class ArgBits, class IsConst>
 uint8_t result_const_bits(const IOp &node, ArgBits &&arg_bits, IsConst &&arg_const) {
+  uint8_t zero_cmp = 0;
+  for (size_t i = 0; i < node.src.size(); ++i)
+    zero_cmp |= arg_bits(i) & const_zero_cmp;
+  auto with_cmp = [&](uint8_t b) -> uint8_t { return b | zero_cmp; };
   switch (node.op) {
   case Op::CONST:
     return literal_const_bits(node);
-  case Op::CMPLT:
-  case Op::CMPEQ:
+  case Op::CMPLT: {
+    const uint8_t pure = (arg_const(0) && arg_const(1)) ? const_pure_zero : const_none;
+    if (((arg_bits(0) | arg_bits(1)) & const_pure_zero) != 0)
+      zero_cmp = const_zero_cmp;
+    return with_cmp(const_pos_zero | const_unit | pure);
+  }
+  case Op::CMPEQ: {
+    const uint8_t pure = (arg_const(0) && arg_const(1)) ? const_pure_zero : const_none;
+    return with_cmp(const_pos_zero | const_unit | pure);
+  }
   case Op::ITOF:
-    return const_pos_zero | const_unit;
-  case Op::WHERE:
-    return arg_bits(1) | arg_bits(2);
+    return with_cmp(const_pos_zero | const_unit);
+  case Op::WHERE: {
+    const uint8_t arms = (arg_bits(1) | arg_bits(2)) & ~const_pure_zero;
+    const uint8_t pure = ((arg_const(1) && arg_const(2)) || arg_const(0))
+                             ? ((arg_bits(1) | arg_bits(2)) & const_pure_zero)
+                             : const_none;
+    return with_cmp(arms | pure);
+  }
   case Op::MINIMUM:
-  case Op::MAXIMUM:
-    return arg_bits(0) | arg_bits(1);
+  case Op::MAXIMUM: {
+    const uint8_t arms = (arg_bits(0) | arg_bits(1)) & ~const_pure_zero;
+    const uint8_t pure = (arg_const(0) && arg_const(1))
+                             ? ((arg_bits(0) | arg_bits(1)) & const_pure_zero)
+                             : const_none;
+    return with_cmp(arms | pure);
+  }
   case Op::DEFINE_ACC:
   case Op::READ_ACC:
     return arg_bits(0);
   case Op::RAND:
-    return arg_const(0) ? const_pos_zero : const_none;
+    return with_cmp(arg_const(0) ? (const_pos_zero | const_pure_zero) : const_none);
   case Op::ABS:
   case Op::EXP:
-    return arg_const(0) ? (const_pos_zero | const_unit) : const_none;
+    return with_cmp(arg_const(0) ? (const_pos_zero | const_unit | const_pure_zero) : const_none);
+  case Op::MUL:
+  case Op::DIV: {
+    if (!result_may_be_constant(node, arg_const))
+      return zero_cmp;
+    const uint8_t neg = ((arg_bits(0) | arg_bits(1)) & const_neg) != 0
+                            ? (const_neg | const_neg_zero)
+                            : const_none;
+    return with_cmp(const_pos_zero | const_unit | const_pure_zero | neg);
+  }
   case Op::POW:
   case Op::LOG:
   case Op::SQRT:
@@ -257,11 +282,9 @@ uint8_t result_const_bits(const IOp &node, ArgBits &&arg_bits, IsConst &&arg_con
   case Op::COS:
   case Op::ADD:
   case Op::SUB:
-  case Op::MUL:
-  case Op::DIV:
-    return result_may_be_constant(node, arg_const) ? const_any : const_none;
+    return with_cmp(result_may_be_constant(node, arg_const) ? const_any : const_none);
   default:
-    return const_none;
+    return zero_cmp;
   }
 }
 
@@ -294,7 +317,7 @@ bool propagates_where_arm(Op op) {
 }
 
 std::string elementwise_expression(const IOp &node, const std::vector<std::string> &args,
-                                   HelperUsage &used, bool shield_add_sub = false,
+                                   HelperUsage &used, bool shield_arithmetic = false,
                                    bool bitwise_select = false) {
   auto call = [&](const char *function) {
     std::string text = std::string(function) + "(" + args[0];
@@ -305,15 +328,19 @@ std::string elementwise_expression(const IOp &node, const std::vector<std::strin
   switch (node.op) {
   case Op::ADD:
   case Op::SUB:
-    if (shield_add_sub)
+    if (shield_arithmetic)
       return safe_add_sub(node.op, args[0], args[1]);
     return call(node.op == Op::ADD ? "__fadd_rn" : "__fsub_rn");
   case Op::MUL:
+    if (shield_arithmetic)
+      return "__fmul_rn(" + shield_bits(args[0]) + ", " + args[1] + ")";
     return call("__fmul_rn");
-  case Op::DIV:
+  case Op::DIV: {
+    const std::string lhs = shield_arithmetic ? shield_bits(args[0]) : args[0];
     if (node.src[1]->op == Op::CONST)
-      return ConstantDivision::expression(args[0], std::get<float>(node.src[1]->arg));
-    return call("__fdiv_rn");
+      return ConstantDivision::expression(lhs, std::get<float>(node.src[1]->arg));
+    return "__fdiv_rn(" + lhs + ", " + args[1] + ")";
+  }
   case Op::MINIMUM:
   case Op::MAXIMUM:
     if (bitwise_select) {
@@ -406,6 +433,7 @@ void emit_instruction(const IOp &u, Names &names, MaybeConst &known, KnownBits &
   const bool constant = result_may_be_constant(u, arg_const);
   const uint8_t out_bits = result_const_bits(u, arg_bits, arg_const);
   const bool bitwise = needs_bitwise_select(u, bits_of, in_arm);
+  const bool shield = needs_arithmetic_shield(u, bits_of, arg_const, constant, force_shield);
   if (constant)
     known.insert(u.id);
   if (out_bits)
@@ -470,7 +498,7 @@ void emit_instruction(const IOp &u, Names &names, MaybeConst &known, KnownBits &
     for (const auto &operand : u.src)
       args.push_back(val(operand));
     emit("float ", name, " = ",
-         elementwise_expression(u, args, used, constant || force_shield, bitwise), ";");
+         elementwise_expression(u, args, used, shield, bitwise), ";");
   }
   }
   names[u.id] = name;
@@ -673,14 +701,17 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     const auto &u = lin.iops[pos];
     if (arms.count(u.get())) {
       auto arg_const = [&](size_t i) { return maybe_const(known, u->src[i]); };
-      auto arg_bits = [&](size_t i) { return known_bits(bits, u->src[i]); };
+      auto bits_of = [&](const IOpPtr &s) { return known_bits(bits, s); };
+      auto arg_bits = [&](size_t i) { return bits_of(u->src[i]); };
+      const bool in_arm = in_where_arm.count(u->id) != 0;
       const bool constant = result_may_be_constant(*u, arg_const);
       if (constant)
         known.insert(u->id);
       if (const uint8_t out_bits = result_const_bits(*u, arg_bits, arg_const))
         bits[u->id] = out_bits;
-      val_map[u->id] = elementwise_expression(*u, {val(u->src[0]), val(u->src[1])}, used,
-                                              constant || in_where_arm.count(u->id) != 0);
+      val_map[u->id] = elementwise_expression(
+          *u, {val(u->src[0]), val(u->src[1])}, used,
+          needs_arithmetic_shield(*u, bits_of, arg_const, constant, in_arm));
       continue;
     }
     std::string id = std::to_string(u->id);
@@ -763,7 +794,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       }
       if (const_buffers.count(u->src[0]->id)) {
         known.insert(u->id);
-        bits[u->id] = const_any;
+        bits[u->id] = const_any | const_zero_cmp;
       }
       break;
     case Op::DEFINE_SHARED:
@@ -1082,6 +1113,7 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
         auto arg_bits = [&](size_t i) { return bits_of(node->src[i]); };
         auto in_arm = [&](const IOp &n) { return where_arm.count(&n) != 0; };
         const bool maybe_constant = result_may_be_constant(*node, arg_const);
+        const bool node_in_arm = in_arm(*node);
         if (maybe_constant)
           constant[scope].insert(node.get());
         if (const uint8_t out_bits = result_const_bits(*node, arg_bits, arg_const))
@@ -1092,9 +1124,10 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
             lines[scope].push_back(std::move(line));
           value = rand_value(name + "_h");
         } else {
-          value = elementwise_expression(*node, args, used,
-                                         maybe_constant || where_arm.count(node.get()) != 0,
-                                         needs_bitwise_select(*node, bits_of, in_arm));
+          value = elementwise_expression(
+              *node, args, used,
+              needs_arithmetic_shield(*node, bits_of, arg_const, maybe_constant, node_in_arm),
+              needs_bitwise_select(*node, bits_of, in_arm));
         }
       }
       lines[scope].push_back("const float " + name + " = " + value + ";");

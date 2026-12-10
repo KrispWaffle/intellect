@@ -373,10 +373,48 @@ public:
       same(where(less(tensor(0.0f), x), x, tensor(-0.0f)), optimize, "where(less(+0, x), x, -0)");
       same(where(equal(equal(less(x, tensor(0.0f)), tensor(0.0f)), tensor(0.0f)), x, tensor(0.0f)),
            optimize, "where(!!less(x, +0), x, +0)");
+      auto deep_lt = less(x, tensor(0.0f));
+      for (int i = 0; i < 8; ++i)
+        deep_lt = equal(deep_lt, tensor(0.0f));
+      same(where(deep_lt, x, tensor(0.0f)), optimize, "where(equal^8(less(x, +0), +0), x, +0)");
+      same(where(where(tensor(1.0f), less(x, tensor(0.0f)), tensor(0.0f)), x, tensor(0.0f)),
+           optimize, "where(where(1, less(x, +0), +0), x, +0)");
+      same(where(where(x, less(x, tensor(0.0f)), less(x, tensor(0.0f))), x, tensor(0.0f)),
+           optimize, "where(where(x, less(x, +0), less(x, +0)), x, +0)");
+      same(where(minimum(less(x, tensor(0.0f)), tensor(2.0f)), x, tensor(0.0f)), optimize,
+           "where(minimum(less(x, +0), 2), x, +0)");
+      same(where(maximum(tensor(-3.0f), less(x, tensor(0.0f))), x, tensor(0.0f)), optimize,
+           "where(maximum(-3, less(x, +0)), x, +0)");
+      same(where(maximum(tensor(-1.0f), less(tensor(-0.0f), x)), x, tensor(-0.0f)), optimize,
+           "where(maximum(-1, less(-0, x)), x, -0)");
+      same(where(less(tensor(2.5f), where(less(x, tensor(0.0f)), tensor(3.0f), tensor(2.0f))), x,
+                 tensor(0.0f)),
+           optimize, "where(less(2.5, where(less(x, +0), 3, 2)), x, +0)");
+      same(where(pow(less(x, tensor(0.0f)), tensor(2.0f)), x, tensor(0.0f)), optimize,
+           "where(pow(less(x, +0), 2), x, +0)");
+      same(where(minimum(less(e4m3, tensor(0.0f)), tensor(2.0f)), e4m3, tensor(0.0f)), optimize,
+           "where(minimum(less(e4m3, +0), 2), e4m3, +0)");
       same(where(less(e2m1, tensor(0.0f)), e2m1, tensor(0.0f)), optimize, "where(less(e2m1, +0), e2m1, +0)");
       const auto neg_abs = tensor(-1.0f) * abs(x);
       same(where(less(neg_abs, tensor(0.0f)), neg_abs, tensor(0.0f)), optimize,
            "where(less(-abs(x), +0), -abs(x), +0)");
+      same(where(tensor(1.0f) * tensor(-1.0f), -less(x, tensor(0.0f)), tensor(0.0f) * tensor(-1.0f)),
+           optimize, "where(1 * -1, -less(x, +0), 0 * -1)");
+      same(where(tensor(1.0f) * tensor(-1.0f), -equal(x, tensor(0.0f)), tensor(0.0f) * tensor(-1.0f)),
+           optimize, "where(1 * -1, -equal(x, +0), 0 * -1)");
+      same(where(tensor(2.0f) * tensor(-0.5f),
+                 where(x, tensor(2.0f), tensor(0.0f)) * tensor(-0.5f),
+                 tensor(0.0f) * tensor(-0.5f)),
+           optimize, "where(2 * -0.5, where(x, 2, 0) * -0.5, 0 * -0.5)");
+      same(where(tensor(1e30f) * tensor(-1e-30f),
+                 where(x, tensor(1e30f), tensor(1e-30f)) * tensor(-1e-30f),
+                 tensor(1e-30f) * tensor(-1e-30f)),
+           optimize, "where(1e30 * -1e-30, where(x, 1e30, 1e-30) * -1e-30, 1e-30 * -1e-30)");
+      same(max(tensor(1.0f) / where(where(x_rows, less(x_rows, tensor(0.0f)),
+                                          less(x_rows, tensor(0.0f))),
+                                    x_rows, tensor(0.0f)),
+               {1}),
+           optimize, "max(1 / where(where(x, less(x, 0), less(x, 0)), x, +0))");
       same(where(equal(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f)), optimize, "where(equal(x, 0), 1, -0)");
       same(where(x, tensor(1.0f), tensor(-0.0f)), optimize, "where(x, 1, -0)");
       same(where(x, tensor(-1.0f), tensor(-0.0f)), optimize, "where(x, -1, -0)");
@@ -410,6 +448,8 @@ public:
     const auto zbase = zrows - sum(zrows, {1}, true);
     same(where(zbase, zbase, where(less(zrows, tensor(0.0f)), zrows, tensor(0.0f))), true,
          "row stage where(less(x, +0), x, +0)", row);
+    same(where(zbase, zbase, where(minimum(less(zrows, tensor(0.0f)), tensor(2.0f)), zrows, tensor(0.0f))),
+         true, "row stage where(minimum(less(x, +0), 2), x, +0)", row);
     std::cout << "CUDA NaN and signed-zero comparisons: " << checks << " checks passed\n";
   }
 };
