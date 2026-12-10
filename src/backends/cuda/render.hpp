@@ -10,7 +10,9 @@ struct CudaCode {
 };
 
 CudaCode generate_cuda(const KernelPlan &plan,
-                       const std::string &kernel_name = "kernel");
+                       const std::string &kernel_name = "kernel",
+                       Precision precision = Precision::Strict,
+                       int cuda_arch = 0);
 std::vector<KernelLaunch> cuda_launches(const KernelPlan &plan, const std::string &kernel_name);
 
 #endif

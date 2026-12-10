@@ -26,14 +26,39 @@ Host CUDA calls upload only
 run. The explicit synchronous resident API does
 not change that host behavior.
 
-No mode runs matmuls on Tensor Cores or enables FMA. Measured on
-`Default`'s plans, FMA made CUDA matmuls at most 6.5% faster and no C or LLVM
-kernel more than 3.6% faster
-([benchmarks/studies/2026-11-15-fma.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-15-fma.md)).
-TF32 Tensor Cores in the 64x64 tile made 1024^3 and 2048^3 matmuls about 1.5
-times faster but attention's `QK^T` only 1.2 times, and its largest error,
-relative to the sum of the absolute products, was 135 to 600 times today's
-([benchmarks/studies/2026-11-16-tensor-cores.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-16-tensor-cores.md)).
+By default (`Precision::Strict`), no mode runs matmuls on Tensor Cores or
+enables FMA. Qualifying CUDA matmuls use double-buffered `DEFINE_SHARED` operand
+tiles (`16 KiB` for the 64x64x16 tile, within the 48 KiB per-block limit without
+`cuFuncSetAttribute`) that overlap chunk `c + 1` global loads with chunk `c`
+compute and reduce two `__syncthreads()` barriers per chunk to one, using
+asynchronous `cp.async` copies on `sm_80+` and register-prefetched double
+buffering on older targets while keeping `Baseline`'s exact float32 rounding.
+
+An explicit opt-in `GenerateOptions::precision` (also available on
+`GraphCompileOptions::precision`, defaulting to `Precision::Strict`) unlocks
+fast-precision execution on CUDA:
+
+- `Precision::FMA`: contracts multiply-adds into `__fmaf_rn` and compiles with
+  `--fmad=true` over the double-buffered FP32 tiles.
+- `Precision::TF32`: runs headerless inline-PTX `mma.sync` (`m16n8k8` TF32 with
+  float32 accumulation) inside the double-buffered 64x64x16 tile on `sm_80+`,
+  preserving fused matmul epilogues such as `relu(matmul + bias)` in one stage.
+- `Precision::FP16` and `Precision::BF16`: run headerless inline-PTX `mma.sync`
+  (`m16n8k16` with float32 accumulation) inside the double-buffered 64x64x16
+  tile on `sm_80+`, preserving fused matmul epilogues.
+
+On targets below `sm_80` (such as `sm_75`), Tensor Core modes and `cp.async` are
+gated off before NVRTC compilation and fall back cleanly to double-buffered FMA
+FP32 without emitting unsupported PTX. PTX disk cache keys include the NVRTC
+compiler flags (`--fmad=false` vs `--fmad=true`) and source text, keeping strict
+and fast-precision cache entries separate. Because PTX `mma.sync` accumulation
+order and subnormal handling are hardware-defined, fast-precision modes trade
+bit-exactness for throughput and are validated against float64 references using
+error bounds relative to `sum_k |a b|` rather than bit-for-bit equality (see
+the earlier unoverlapped studies in
+[benchmarks/studies/2026-11-15-fma.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-15-fma.md)
+and
+[benchmarks/studies/2026-11-16-tensor-cores.md](https://github.com/KrispWaffle/intellect/blob/main/benchmarks/studies/2026-11-16-tensor-cores.md)).
 `Default` picks matmul tiles of
 16x16, 32x32 and 64x64 outputs and the [reduction tile](#explicit-cuda-reduction-schedules)
 of 64 outputs by 32 terms; other tiles are explicit plans or

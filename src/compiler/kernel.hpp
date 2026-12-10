@@ -9,12 +9,38 @@
 #include <string>
 #include <vector>
 
+// Numerical precision contract for generated kernels. Strict keeps exact
+// float32 rounding without FMA or Tensor Cores. Fast-precision modes opt in
+// to FMA and, on sm_80+ CUDA GPUs, inline-PTX mma.sync Tensor Core loops with
+// float32 accumulation (falling back to double-buffered FMA FP32 on older
+// targets or shapes outside the 64x64x16 tile).
+enum class Precision {
+  Strict,
+  FMA,
+  TF32,
+  FP16,
+  BF16,
+};
+
+inline bool fast_precision(Precision precision) noexcept {
+  return precision != Precision::Strict;
+}
+
+inline bool tensor_core_precision(Precision precision) noexcept {
+  return precision == Precision::TF32 || precision == Precision::FP16 ||
+         precision == Precision::BF16;
+}
+
 struct GenerateOptions {
   genType backend = genType::C;
   std::string kernel_name = "kernel";
   bool optimize = true;
   X86ABI x86_abi = native_x86_abi; // used by genType::ASM only
   ScheduleMode schedule = ScheduleMode::Default;
+  Precision precision = Precision::Strict;
+  // Optional CUDA compute capability target (e.g. 80 for sm_80, 75 for sm_75).
+  // 0 emits __CUDA_ARCH__-guarded source that adapts at NVRTC compile time.
+  int cuda_arch = 0;
 };
 
 struct BufferBinding {
@@ -98,6 +124,7 @@ struct GeneratedKernel {
   // The mode the plan was made under. It tells search_schedule whether another
   // plan may add this kernel's sums in another order.
   ScheduleMode schedule = ScheduleMode::Baseline;
+  Precision precision = Precision::Strict;
   std::uint64_t viz_id = 0; // its entry in the viz trace; 0 when not traced
 };
 

@@ -186,6 +186,14 @@ GeneratedKernel generate(const std::shared_ptr<Tensor> &output,
     throw std::invalid_argument(
         "unsupported x86 ABI X86ABI(" +
         std::to_string(static_cast<int>(options.x86_abi)) + ")");
+  if (options.precision != Precision::Strict && options.precision != Precision::FMA &&
+      options.precision != Precision::TF32 && options.precision != Precision::FP16 &&
+      options.precision != Precision::BF16)
+    throw std::invalid_argument(
+        "unsupported precision Precision(" +
+        std::to_string(static_cast<int>(options.precision)) + ")");
+  if (options.cuda_arch < 0)
+    throw std::invalid_argument("cuda_arch must be nonnegative");
   if (!output)
     throw std::invalid_argument("cannot generate a kernel for a null Tensor");
 
@@ -217,6 +225,7 @@ GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
   kernel.backend = options.backend;
   kernel.x86_abi = options.x86_abi;
   kernel.schedule = options.schedule;
+  kernel.precision = options.precision;
   for (const auto &spec : plan.buffer_specs) {
     std::shared_ptr<const Tensor> input;
     if (spec.role == BufferRole::Input) {
@@ -237,7 +246,7 @@ GeneratedKernel kernel_detail::render_plan(KernelPlan plan,
 
   switch (options.backend) {
   case genType::CUDA: {
-    auto code = generate_cuda(plan, options.kernel_name);
+    auto code = generate_cuda(plan, options.kernel_name, options.precision, options.cuda_arch);
     kernel.source = std::move(code.source);
     kernel.launches = std::move(code.launches);
     break;

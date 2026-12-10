@@ -954,7 +954,7 @@ static void shared_tiles(bool reuse) {
   using T = TransformKind;
   struct Free { const char *name; std::vector<int> a, b; std::vector<Transform> transforms; uint32_t grid, block, shared; };
   const Free free_blocks[] = {
-    {"blocks of two rows", {64, 40}, {40, 128}, {{T::Local, 0, 256}, {T::Share, 2, 16}}, 32, 256, 4 * (32 + 2048)},
+    {"blocks of two rows", {64, 40}, {40, 128}, {{T::Local, 0, 256}, {T::Share, 2, 16}}, 32, 256, 2 * 4 * (32 + 2048)},
     {"blocks across row ends", {48, 40}, {40, 100}, {{T::Local, 0, 16}}, 300, 16, 0},
     {"padded blocks of 16 columns", {48, 40}, {40, 100}, {{T::Split, 0, 100}, {T::Pad, 1, 16}, {T::Local, 1, 16}},
      336, 16, 0},
@@ -962,7 +962,7 @@ static void shared_tiles(bool reuse) {
     {"a pad alone", {5, 7}, {7, 6}, {{T::Pad, 0, 256}}, 1, 256, 0},
     {"a shared chunk with lanes along padded columns", {32, 40}, {40, 50},
      {{T::Split, 0, 50}, {T::Pad, 1, 32}, {T::Local, 0, 16}, {T::Local, 2, 16}, {T::Unroll, 2, 2}, {T::Share, 5, 16}},
-     4, 256, 4 * (256 + 512)},
+     4, 256, 2 * 4 * (256 + 512)},
   };
   for (const auto &c : free_blocks) {
     auto x = std::make_shared<Tensor>(c.a, random(c.a).values), y = std::make_shared<Tensor>(c.b, random(c.b).values);
@@ -1106,6 +1106,88 @@ static void shared_tiles(bool reuse) {
           "a block-local stage launches a thread per output");
     equal_bits(CudaJitKernel::compile(generated, shared_options(reuse)).run(),
                CudaJitKernel::compile(scalar, shared_options(reuse)).run(), "block-local stage without shared tiles");
+  }
+}
+static void fast_precision_matmuls(bool reuse) {
+  HostRandom rng(409);
+  struct FastCase {
+    const char *name;
+    int m, k, n;
+    bool epilogue;
+  };
+  const FastCase cases[] = {
+    {"64x64x64 matmul", 64, 64, 64, false},
+    {"128x96x128 matmul", 128, 96, 128, false},
+    {"ragged 70x50x81 matmul", 70, 50, 81, false},
+    {"64x48x64 fused bias relu", 64, 48, 64, true},
+    {"ragged 65x37x70 fused bias relu", 65, 37, 70, true},
+  };
+  const std::pair<Precision, double> modes[] = {
+    {Precision::FMA, 1e-5},
+    {Precision::TF32, 2e-3},
+    {Precision::FP16, 2e-3},
+    {Precision::BF16, 2e-2},
+  };
+  for (const auto &c : cases) {
+    const HostTensor a = host_random(rng, {c.m, c.k});
+    const HostTensor b = host_random(rng, {c.k, c.n});
+    const HostTensor bias = host_random(rng, {c.n});
+    auto x = std::make_shared<Tensor>(a.shape, a.values);
+    auto y = std::make_shared<Tensor>(b.shape, b.values);
+    TensorPtr out = matmul(x, y);
+    if (c.epilogue)
+      out = relu(out + std::make_shared<Tensor>(bias.shape, bias.values));
+    std::vector<double> ref(static_cast<size_t>(c.m) * c.n, 0.0);
+    std::vector<double> abs_sum(static_cast<size_t>(c.m) * c.n, 0.0);
+    for (int i = 0; i < c.m; ++i)
+      for (int j = 0; j < c.n; ++j) {
+        double acc = 0.0, mag = 0.0;
+        for (int p = 0; p < c.k; ++p) {
+          const double av = a.values[static_cast<size_t>(i) * c.k + p];
+          const double bv = b.values[static_cast<size_t>(p) * c.n + j];
+          acc += av * bv;
+          mag += std::fabs(av * bv);
+        }
+        if (c.epilogue) {
+          acc += static_cast<double>(bias.values[j]);
+          mag += std::fabs(static_cast<double>(bias.values[j]));
+          if (acc < 0.0) acc = 0.0;
+        }
+        ref[static_cast<size_t>(i) * c.n + j] = acc;
+        abs_sum[static_cast<size_t>(i) * c.n + j] = mag;
+      }
+    GenerateOptions strict_opt{genType::CUDA};
+    strict_opt.schedule = ScheduleMode::Default;
+    strict_opt.precision = Precision::Strict;
+    auto strict_gen = generate(out, strict_opt);
+    auto baseline_gen = generate(out, scalar_cuda);
+    strict_gen.plan.stages.at(0).schedule = shared_tile(strict_gen.plan.stages[0], 4, 16);
+    render_test_plan(strict_gen);
+    equal_bits(CudaJitKernel::compile(strict_gen, shared_options(reuse)).run(),
+               CudaJitKernel::compile(baseline_gen, shared_options(reuse)).run(),
+               std::string(c.name) + " strict double-buffered");
+    for (const auto &[prec, rel_tol] : modes) {
+      GenerateOptions fast_opt{genType::CUDA};
+      fast_opt.schedule = ScheduleMode::Default;
+      fast_opt.precision = prec;
+      auto fast_gen = generate(out, fast_opt);
+      fast_gen.plan.stages.at(0).schedule = shared_tile(fast_gen.plan.stages[0], 4, 16);
+      auto rendered = generate_cuda(fast_gen.plan, fast_gen.kernel_name, prec);
+      fast_gen.source = std::move(rendered.source);
+      fast_gen.launches = std::move(rendered.launches);
+      fast_gen.precision = prec;
+      const auto actual = CudaJitKernel::compile(fast_gen, shared_options(reuse)).run();
+      check(actual.size() == ref.size(), std::string(c.name) + " fast precision size");
+      for (size_t idx = 0; idx < actual.size(); ++idx) {
+        const double bound = rel_tol * abs_sum[idx] + 1e-5;
+        const double diff = std::fabs(static_cast<double>(actual[idx]) - ref[idx]);
+        if (!(diff <= bound))
+          throw std::runtime_error(std::string(c.name) + " precision=" + std::to_string(static_cast<int>(prec)) +
+                                   " element " + std::to_string(idx) + " diff=" + std::to_string(diff) +
+                                   " bound=" + std::to_string(bound));
+      }
+      ++checks;
+    }
   }
 }
 static void padded_tile_lanes(bool reuse) {
@@ -2143,6 +2225,7 @@ int main(int argc,char **argv) {
       automatic_output_blocks(reuse);
       tree_sum_order(reuse);
       shared_tiles(reuse);
+      fast_precision_matmuls(reuse);
       padded_tile_lanes(reuse);
       tree_epilogues(reuse);
       reduction_contexts(reuse);

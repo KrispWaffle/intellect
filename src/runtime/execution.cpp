@@ -263,6 +263,7 @@ Kernel Kernel::compile(const std::shared_ptr<Tensor> &output,
   generate_options.optimize = graph.optimize;
   generate_options.x86_abi = graph.x86_abi;
   generate_options.schedule = graph.schedule;
+  generate_options.precision = graph.precision;
   GeneratedKernel generated = generate(output, generate_options);
   CompileOptions compile = options;
   compile.device = device;

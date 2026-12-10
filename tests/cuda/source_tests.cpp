@@ -117,7 +117,9 @@ static void scheduled_sources() {
       for (const auto &launch : generated.launches) {
         if (!tiled_schedule(launch.schedule)) continue;
         ++tiles;
-        check(launch.block_x == 256 && launch.shared_bytes == 2 * 16 * 16 * sizeof(float),
+        check(launch.block_x == 256 &&
+                  (launch.shared_bytes == 2 * 16 * 16 * sizeof(float) ||
+                   launch.shared_bytes == 4 * 16 * 16 * sizeof(float)),
               c.numeric.name + " tile resources");
       }
       check(tiles == c.tiled_stages, c.numeric.name + " expected tiled path");
@@ -644,6 +646,119 @@ static void cuda_op_gradients() {
   check(jvp(sum(smooth), {x}, {w})->shape.empty(), "jvp through a cuda_op whose gradient has a gradient");
 }
 
+static void double_buffered_and_fast_precision_sources() {
+  auto make_mat = [](std::vector<int> shape) {
+    std::vector<float> values(checked_numel(shape), 0.25f);
+    return tensor(std::move(shape), std::move(values));
+  };
+  auto a = make_mat({512, 64});
+  auto b = make_mat({64, 512});
+  auto bias = make_mat({512});
+  auto mm = matmul(a, b);
+  auto fused = relu(mm + bias);
+
+  // Strict default: double-buffered 64x64x16 (16 KiB), cp.async guarded by
+  // __CUDA_ARCH__ >= 800, register-prefetched fallback in #else, no FMA, no mma.
+  GenerateOptions strict_opts{genType::CUDA};
+  strict_opts.schedule = ScheduleMode::Default;
+  auto strict = generate(mm, strict_opts);
+  check(strict.precision == Precision::Strict, "default precision is Strict");
+  check(strict.launches.size() == 1 && strict.launches[0].block_x == 256 &&
+            strict.launches[0].shared_bytes == 16384,
+        "strict 64x64x16 matmul uses 16 KiB double-buffered shared memory");
+  check(strict.source.find("cp.async.ca.shared.global") != std::string::npos &&
+            strict.source.find("cp.async.commit_group") != std::string::npos &&
+            strict.source.find("cp.async.wait_group 0") != std::string::npos,
+        "strict double-buffered matmul emits cp.async helpers");
+  check(strict.source.find("#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800") != std::string::npos &&
+            strict.source.find("#else") != std::string::npos,
+        "strict double-buffered matmul guards cp.async for sm_80+ with register-prefetched fallback");
+  check(strict.source.find("__fmaf_rn") == std::string::npos &&
+            strict.source.find("mma.sync") == std::string::npos,
+        "strict mode never emits FMA or mma.sync");
+  check(strict.source.find("#include") == std::string::npos,
+        "generated CUDA source stays headerless");
+
+  // Pre-Ampere target (cuda_arch = 75): no cp.async or mma.sync at all.
+  GenerateOptions sm75_strict = strict_opts;
+  sm75_strict.cuda_arch = 75;
+  auto strict_75 = generate(mm, sm75_strict);
+  check(strict_75.source.find("cp.async") == std::string::npos &&
+            strict_75.source.find("mma.sync") == std::string::npos &&
+            strict_75.source.find("__syncthreads();") != std::string::npos,
+        "sm_75 strict target omits cp.async and uses register-prefetched double buffering");
+
+  // FMA mode: emits __fmaf_rn, no mma.sync.
+  GenerateOptions fma_opts = strict_opts;
+  fma_opts.precision = Precision::FMA;
+  auto fma_k = generate(mm, fma_opts);
+  check(fma_k.precision == Precision::FMA, "FMA precision recorded on GeneratedKernel");
+  check(fma_k.source.find("__fmaf_rn(") != std::string::npos &&
+            fma_k.source.find("mma.sync") == std::string::npos,
+        "FMA mode emits __fmaf_rn without mma.sync");
+
+  // TF32 Tensor Core mode: headerless m16n8k8 mma.sync + cvt.rna.tf32.f32 + cp.async.
+  GenerateOptions tf32_opts = strict_opts;
+  tf32_opts.precision = Precision::TF32;
+  auto tf32_k = generate(mm, tf32_opts);
+  check(tf32_k.launches.size() == 1 && tf32_k.launches[0].shared_bytes == 16384,
+        "TF32 64x64x16 matmul fits in 16 KiB double-buffered shared memory");
+  check(tf32_k.source.find("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32") != std::string::npos &&
+            tf32_k.source.find("cvt.rna.tf32.f32") != std::string::npos &&
+            tf32_k.source.find("cp.async.ca.shared.global") != std::string::npos &&
+            tf32_k.source.find("#include") == std::string::npos,
+        "TF32 mode emits headerless inline-PTX m16n8k8 mma.sync with cp.async");
+  check(tf32_k.source.find("#else") != std::string::npos &&
+            tf32_k.source.find("__fmaf_rn(") != std::string::npos,
+        "target-neutral TF32 source includes double-buffered FMA fallback for pre-Ampere");
+
+  // TF32 on sm_75 target: cleanly falls back to double-buffered FMA FP32, no mma.sync or cp.async.
+  GenerateOptions tf32_75_opts = tf32_opts;
+  tf32_75_opts.cuda_arch = 75;
+  auto tf32_75 = generate(mm, tf32_75_opts);
+  check(tf32_75.source.find("mma.sync") == std::string::npos &&
+            tf32_75.source.find("cp.async") == std::string::npos &&
+            tf32_75.source.find("__fmaf_rn(") != std::string::npos,
+        "TF32 on sm_75 emits double-buffered FMA FP32 with no sm_80 PTX");
+
+  // FP16 and BF16 Tensor Core modes: headerless m16n8k16 mma.sync.
+  GenerateOptions fp16_opts = strict_opts;
+  fp16_opts.precision = Precision::FP16;
+  auto fp16_k = generate(mm, fp16_opts);
+  check(fp16_k.source.find("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32") != std::string::npos &&
+            fp16_k.source.find("cvt.rn.f16x2.f32") != std::string::npos &&
+            fp16_k.source.find("#include") == std::string::npos,
+        "FP16 mode emits headerless inline-PTX m16n8k16 mma.sync");
+
+  GenerateOptions bf16_opts = strict_opts;
+  bf16_opts.precision = Precision::BF16;
+  auto bf16_k = generate(mm, bf16_opts);
+  check(bf16_k.source.find("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32") != std::string::npos &&
+            bf16_k.source.find("cvt.rn.bf16x2.f32") != std::string::npos &&
+            bf16_k.source.find("#include") == std::string::npos,
+        "BF16 mode emits headerless inline-PTX m16n8k16 mma.sync");
+
+  // Fused epilogue relu(matmul + bias) remains a single stage in all precision modes.
+  for (Precision p : {Precision::Strict, Precision::FMA, Precision::TF32, Precision::FP16, Precision::BF16}) {
+    GenerateOptions ep_opts = strict_opts;
+    ep_opts.precision = p;
+    auto ep = generate(fused, ep_opts);
+    check(ep.launches.size() == 1, "relu(matmul + bias) stays a single stage under all precisions");
+    if (tensor_core_precision(p))
+      check(ep.source.find("mma.sync") != std::string::npos,
+            "fused matmul epilogue still uses Tensor Core mma.sync");
+  }
+
+  // Batched transposed QK^T attention shape (12x512x64 @ 12x64x512) uses Tensor Cores.
+  auto q = make_mat({12, 512, 64});
+  auto k = make_mat({12, 512, 64});
+  auto qkt = matmul(q, transpose(k, 1, 2));
+  auto qkt_tf32 = generate(qkt, tf32_opts);
+  check(qkt_tf32.launches.size() == 1 &&
+            qkt_tf32.source.find("mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32") != std::string::npos,
+        "batched transposed QK^T uses Tensor Core mma.sync in a single stage");
+}
+
 int main() {
   try {
     source_descriptions();
@@ -717,6 +832,7 @@ int main() {
     row_sources();
     row_elementwise_ops();
     narrow_sources();
+    double_buffered_and_fast_precision_sources();
     std::cout << "CUDA source: " << checks << " checks passed\n"; return 0;
   } catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

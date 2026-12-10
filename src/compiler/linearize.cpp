@@ -803,7 +803,7 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
   } else {
     emit_shared({a, b}, k, share, [&](size_t l, const std::vector<IOpPtr> &terms) {
       add_product(l, terms[0], terms[1]);
-    });
+    }, true);
   }
   for (auto &acc : accs)
     acc = read_acc(acc);
@@ -811,14 +811,16 @@ std::vector<IOpPtr> Linearizer::emit_matmul(const IOpPtr &node, std::vector<Inde
 }
 
 void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int steps, int share,
-                             const std::function<void(size_t, const std::vector<IOpPtr> &)> &body) {
+                             const std::function<void(size_t, const std::vector<IOpPtr> &)> &body,
+                             bool double_buffer) {
   constexpr int lane_var = -1, step_var = -2;
   struct Coordinate {
     long long coef;
     int extent, var, stride;
   };
   struct Tile {
-    IOpPtr shared;
+    IOpPtr shared[2];
+    int size = 0;
     Index invariant;
     std::vector<Coordinate> layout;
     std::vector<int> lane;
@@ -900,8 +902,7 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
     }
     if (size > std::numeric_limits<int>::max())
       throw std::invalid_argument("shared tile exceeds the int index range");
-    tile.shared = emit(Op::DEFINE_SHARED, Dtype::FLOAT, static_cast<int>(size));
-    stage_shared += static_cast<size_t>(size);
+    tile.size = static_cast<int>(size);
     if (operand.padded == operand.real)
       return tile;
     const size_t first = static_cast<size_t>(std::find(tile.lane.begin(), tile.lane.end(), 0) -
@@ -937,13 +938,37 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
     return (source->op == Op::ARRAY ? cache : stage_global).count(source.get()) != 0;
   };
   std::vector<std::optional<Tile>> tiles;
-  for (const SharedOperand &operand : operands)
-    tiles.push_back(stored(operand.source) ? std::optional<Tile>(tile_of(operand)) : std::nullopt);
-  auto fill = [&](const Tile &tile, const IOpPtr &source, const Index &first_step,
-                  long long step_coef, int steps) {
+  size_t single_floats = 0;
+  for (const SharedOperand &operand : operands) {
+    if (stored(operand.source)) {
+      Tile tile = tile_of(operand);
+      single_floats += static_cast<size_t>(tile.size);
+      tiles.push_back(std::move(tile));
+    } else {
+      tiles.push_back(std::nullopt);
+    }
+  }
+  const int chunks = steps / share, rest = steps % share;
+  const int total_chunks = chunks + (rest > 0 ? 1 : 0);
+  const bool use_double = double_buffer && total_chunks >= 2 && single_floats > 0 &&
+                          stage_shared + 2 * single_floats <= max_shared_floats;
+  for (auto &tile : tiles) {
+    if (!tile)
+      continue;
+    tile->shared[0] = emit(Op::DEFINE_SHARED, Dtype::FLOAT, tile->size);
+    stage_shared += static_cast<size_t>(tile->size);
+    if (use_double) {
+      tile->shared[1] = emit(Op::DEFINE_SHARED, Dtype::FLOAT, tile->size);
+      stage_shared += static_cast<size_t>(tile->size);
+    } else {
+      tile->shared[1] = tile->shared[0];
+    }
+  }
+  auto fill = [&](const Tile &tile, int buf, const IOpPtr &source, const Index &first_step,
+                  long long step_coef, int chunk_steps) {
     long long count = 1, whole = 1;
     for (const Coordinate &c : tile.layout) {
-      count *= c.var == step_var ? steps : c.extent;
+      count *= c.var == step_var ? chunk_steps : c.extent;
       whole *= c.extent;
     }
     const bool uncut =
@@ -957,15 +982,15 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
       long long compact = 1;
       for (size_t k = tile.layout.size(); k-- > 0;) {
         const Coordinate &c = tile.layout[k];
-        const int extent = c.var == step_var && !uncut ? steps : c.extent;
+        const int extent = c.var == step_var && !uncut ? chunk_steps : c.extent;
         values[k] = mod(div(element, compact), extent);
         if (tile.crop && tile.crop->weight[k]) {
           digit = add(digit, times(values[k], tile.crop->weight[k]));
         } else if (c.var == step_var && uncut) {
           const IOpPtr step = lower(values[k]), zero = iconst(0);
-          auto select = emit(Op::INDEX, Dtype::INT, steps);
+          auto select = emit(Op::INDEX, Dtype::INT, chunk_steps);
           select->src = {step, zero};
-          from = add(from, times(opaque(select, steps), c.coef));
+          from = add(from, times(opaque(select, chunk_steps), c.coef));
         } else {
           from = add(from, times(values[k], c.coef));
         }
@@ -980,7 +1005,7 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
       const Index to = count == whole && tile.inner < 0 ? element : slot(tile, values);
       const IOpPtr at = lower(to), value = read(source, lower(from));
       auto store = emit(Op::STORE, Dtype::FLOAT);
-      store->src = {tile.shared, at, value};
+      store->src = {tile.shared[buf], at, value};
     };
     if (count % block_threads == 0 && count / block_threads <= max_thread_copies) {
       for (long long first = 0; first < count; first += block_threads)
@@ -992,14 +1017,15 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
     copy(digit(f, 1, static_cast<int>(count)));
     close_nest(f);
   };
-  auto chunk = [&](const Index &first_step, int steps) {
+  auto fill_all = [&](int buf, const Index &first_step, int chunk_steps) {
     for (size_t o = 0; o < operands.size(); o++)
       if (tiles[o])
-        fill(*tiles[o], operands[o].source, first_step, operands[o].step, steps);
-    emit(Op::BARRIER, Dtype::FLOAT);
-    const int p = open_nest(steps);
+        fill(*tiles[o], buf, operands[o].source, first_step, operands[o].step, chunk_steps);
+  };
+  auto compute = [&](int buf, const Index &first_step, int chunk_steps) {
+    const int p = open_nest(chunk_steps);
     stage_shared_steps.push_back(vars[static_cast<size_t>(p)].nest[0]);
-    const Index step = digit(p, 1, steps);
+    const Index step = digit(p, 1, chunk_steps);
     std::vector<std::map<int, IOpPtr>> loaded(operands.size());
     auto term = [&](size_t o, size_t l) {
       const SharedOperand &operand = operands[o];
@@ -1017,7 +1043,7 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
                                              : digit(c.var, c.stride, c.extent));
       const IOpPtr index = lower(slot(tile, values));
       load = emit(Op::LOAD, Dtype::FLOAT);
-      load->src = {tile.shared, index};
+      load->src = {tile.shared[buf], index};
       return load;
     };
     for (size_t l = 0; l < operands[0].at.size(); l++) {
@@ -1027,16 +1053,57 @@ void Linearizer::emit_shared(const std::vector<SharedOperand> &operands, int ste
       body(l, terms);
     }
     close_nest(p);
-    emit(Op::BARRIER, Dtype::FLOAT);
   };
-  const int chunks = steps / share, rest = steps % share;
-  if (chunks) {
-    const int c = open_nest(chunks);
-    chunk(times(digit(c, 1, chunks), share), share);
-    close_nest(c);
+  if (!use_double) {
+    auto chunk = [&](const Index &first_step, int chunk_steps) {
+      fill_all(0, first_step, chunk_steps);
+      emit(Op::BARRIER, Dtype::FLOAT);
+      compute(0, first_step, chunk_steps);
+      emit(Op::BARRIER, Dtype::FLOAT);
+    };
+    if (chunks) {
+      const int c = open_nest(chunks);
+      chunk(times(digit(c, 1, chunks), share), share);
+      close_nest(c);
+    }
+    if (rest)
+      chunk(Index{{}, static_cast<long long>(chunks) * share}, rest);
+    return;
   }
-  if (rest)
-    chunk(Index{{}, static_cast<long long>(chunks) * share}, rest);
+  // Double-buffered pipeline: prefetch chunk c+1 into the alternate buffer
+  // while computing chunk c, reducing two barriers per chunk to one.
+  fill_all(0, Index{{}, 0}, share);
+  emit(Op::BARRIER, Dtype::FLOAT);
+  const int full_pairs = (chunks - 1) / 2;
+  if (full_pairs > 0) {
+    const int p = open_nest(full_pairs);
+    const Index base = times(digit(p, 1, full_pairs), 2 * share);
+    fill_all(1, add(base, Index{{}, share}), share);
+    compute(0, base, share);
+    emit(Op::BARRIER, Dtype::FLOAT);
+    fill_all(0, add(base, Index{{}, 2 * share}), share);
+    compute(1, add(base, Index{{}, share}), share);
+    emit(Op::BARRIER, Dtype::FLOAT);
+    close_nest(p);
+  }
+  int cur = 0;
+  if (chunks % 2 == 0) {
+    const long long prev_step = static_cast<long long>(chunks - 2) * share;
+    const long long last_step = static_cast<long long>(chunks - 1) * share;
+    fill_all(1, Index{{}, last_step}, share);
+    compute(0, Index{{}, prev_step}, share);
+    emit(Op::BARRIER, Dtype::FLOAT);
+    cur = 1;
+  }
+  const long long last_full = static_cast<long long>(chunks - 1) * share;
+  if (rest > 0) {
+    fill_all(1 - cur, Index{{}, static_cast<long long>(chunks) * share}, rest);
+    compute(cur, Index{{}, last_full}, share);
+    emit(Op::BARRIER, Dtype::FLOAT);
+    compute(1 - cur, Index{{}, static_cast<long long>(chunks) * share}, rest);
+  } else {
+    compute(cur, Index{{}, last_full}, share);
+  }
 }
 
 std::vector<IOpPtr> Linearizer::emit_shared_reduce(const IOpPtr &node,

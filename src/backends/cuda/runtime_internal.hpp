@@ -102,7 +102,10 @@ bool fault(FaultPoint) noexcept;
 RetainedRelease release_fault(FaultPoint, uint64_t) noexcept;
 }
 
-std::vector<std::string> nvrtc_options(int compute_target);
+bool supports_sm80_ptx(int compute_target) noexcept;
+Precision effective_cuda_precision(Precision requested, int compute_target) noexcept;
+std::vector<std::string> nvrtc_options(int compute_target,
+                                       Precision precision = Precision::Strict);
 
 #if INTELLECT_ENABLE_CUDA
 int nvrtc_compute_target(int capability);

@@ -220,7 +220,8 @@ private:
     int real, padded;
   };
   void emit_shared(const std::vector<SharedOperand> &operands, int steps, int share,
-                   const std::function<void(size_t, const std::vector<IOpPtr> &)> &body);
+                   const std::function<void(size_t, const std::vector<IOpPtr> &)> &body,
+                   bool double_buffer = false);
   Index crop(const Index &at, const LoopNest &nest, std::vector<IOpPtr> &inside);
   std::map<std::pair<int, int>, std::pair<IOpPtr, Index>> stage_selects;
   std::unordered_set<int> block_vars;

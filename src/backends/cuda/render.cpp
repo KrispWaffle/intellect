@@ -304,10 +304,92 @@ void tree_combine(const std::string &acc, const std::string &at, Op op, int lane
   emit("if (lane == 0u) ", entry, "_done[tid] = 0u;");
 }
 
-void scalar_stage(const Linearizer &lin, const KernelInfo &info,
-                   const StageDescriptor &stage,
-                   const std::string &entry_name, CudaText &out,
-                   const StageSchedule &schedule = {}) {
+const char *cuda_cp_async_helpers =
+    "__device__ __forceinline__ void intellect_cp_async_f32(float *dst, const float *src) {\n"
+    "  unsigned smem_addr;\n"
+    "  asm volatile(\"{\\n\"\n"
+    "               \"  .reg .u64 smem64;\\n\"\n"
+    "               \"  cvta.to.shared.u64 smem64, %1;\\n\"\n"
+    "               \"  cvt.u32.u64 %0, smem64;\\n\"\n"
+    "               \"}\\n\"\n"
+    "               : \"=r\"(smem_addr) : \"l\"(dst));\n"
+    "  asm volatile(\"cp.async.ca.shared.global [%0], [%1], 4;\\n\"\n"
+    "               :: \"r\"(smem_addr), \"l\"(src) : \"memory\");\n"
+    "}\n"
+    "__device__ __forceinline__ void intellect_cp_async_commit() {\n"
+    "  asm volatile(\"cp.async.commit_group;\\n\" ::: \"memory\");\n"
+    "}\n"
+    "__device__ __forceinline__ void intellect_cp_async_wait() {\n"
+    "  asm volatile(\"cp.async.wait_group 0;\\n\" ::: \"memory\");\n"
+    "}\n";
+
+const char *cuda_mma_tf32_helpers =
+    "__device__ __forceinline__ unsigned intellect_to_tf32(float x) {\n"
+    "  unsigned r;\n"
+    "  asm(\"cvt.rna.tf32.f32 %0, %1;\" : \"=r\"(r) : \"f\"(x));\n"
+    "  return r;\n"
+    "}\n"
+    "__device__ __forceinline__ void intellect_mma_tf32(\n"
+    "    float &d0, float &d1, float &d2, float &d3,\n"
+    "    unsigned a0, unsigned a1, unsigned a2, unsigned a3,\n"
+    "    unsigned b0, unsigned b1) {\n"
+    "  asm volatile(\n"
+    "      \"mma.sync.aligned.m16n8k8.row.col.f32.tf32.tf32.f32 \"\n"
+    "      \"{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%10, %11, %12, %13};\\n\"\n"
+    "      : \"=f\"(d0), \"=f\"(d1), \"=f\"(d2), \"=f\"(d3)\n"
+    "      : \"r\"(a0), \"r\"(a1), \"r\"(a2), \"r\"(a3), \"r\"(b0), \"r\"(b1),\n"
+    "        \"f\"(d0), \"f\"(d1), \"f\"(d2), \"f\"(d3));\n"
+    "}\n";
+
+const char *cuda_mma_f16_helpers =
+    "__device__ __forceinline__ unsigned intellect_pack_f16x2(float lo, float hi) {\n"
+    "  unsigned r;\n"
+    "  asm(\"cvt.rn.f16x2.f32 %0, %1, %2;\" : \"=r\"(r) : \"f\"(hi), \"f\"(lo));\n"
+    "  return r;\n"
+    "}\n"
+    "__device__ __forceinline__ void intellect_mma_f16(\n"
+    "    float &d0, float &d1, float &d2, float &d3,\n"
+    "    unsigned a0, unsigned a1, unsigned a2, unsigned a3,\n"
+    "    unsigned b0, unsigned b1) {\n"
+    "  asm volatile(\n"
+    "      \"mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 \"\n"
+    "      \"{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%10, %11, %12, %13};\\n\"\n"
+    "      : \"=f\"(d0), \"=f\"(d1), \"=f\"(d2), \"=f\"(d3)\n"
+    "      : \"r\"(a0), \"r\"(a1), \"r\"(a2), \"r\"(a3), \"r\"(b0), \"r\"(b1),\n"
+    "        \"f\"(d0), \"f\"(d1), \"f\"(d2), \"f\"(d3));\n"
+    "}\n";
+
+const char *cuda_mma_bf16_helpers =
+    "__device__ __forceinline__ unsigned intellect_pack_bf16x2(float lo, float hi) {\n"
+    "  unsigned r;\n"
+    "  asm(\"cvt.rn.bf16x2.f32 %0, %1, %2;\" : \"=r\"(r) : \"f\"(hi), \"f\"(lo));\n"
+    "  return r;\n"
+    "}\n"
+    "__device__ __forceinline__ void intellect_mma_bf16(\n"
+    "    float &d0, float &d1, float &d2, float &d3,\n"
+    "    unsigned a0, unsigned a1, unsigned a2, unsigned a3,\n"
+    "    unsigned b0, unsigned b1) {\n"
+    "  asm volatile(\n"
+    "      \"mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 \"\n"
+    "      \"{%0, %1, %2, %3}, {%4, %5, %6, %7}, {%8, %9}, {%10, %11, %12, %13};\\n\"\n"
+    "      : \"=f\"(d0), \"=f\"(d1), \"=f\"(d2), \"=f\"(d3)\n"
+    "      : \"r\"(a0), \"r\"(a1), \"r\"(a2), \"r\"(a3), \"r\"(b0), \"r\"(b1),\n"
+    "        \"f\"(d0), \"f\"(d1), \"f\"(d2), \"f\"(d3));\n"
+    "}\n";
+
+struct PtxHelpersUsed {
+  bool cp_async = false;
+  bool mma_tf32 = false;
+  bool mma_f16 = false;
+  bool mma_bf16 = false;
+};
+
+void scalar_stage_body(const Linearizer &lin, const KernelInfo &info,
+                       const StageDescriptor &stage,
+                       const std::string &entry_name, CudaText &out,
+                       const StageSchedule &schedule,
+                       Precision precision, int cuda_arch,
+                       PtxHelpersUsed &helpers) {
   size_t indent_level = 1;
   auto emit = [&](const auto &...parts) {
     out.spaces(indent_level * 2);
@@ -326,18 +408,6 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   const int split = tree ? shape->blocks : 1;
   std::string at;
 
-  if (split > 1) {
-    uint64_t slots = static_cast<uint64_t>(stage.output_numel) * split;
-    out << "__device__ float " << entry_name << "_value[" << slots << "];\n";
-    if (tree_op != Op::ADD)
-      out << "__device__ int " << entry_name << "_at[" << slots << "];\n";
-    out << "__device__ unsigned " << entry_name << "_done[" << stage.output_numel
-        << "];\n";
-  }
-  out << "extern \"C\" __global__ void "
-      << entry_name << "(";
-  parameters(info, out);
-  out << ") {\n";
   uint64_t block_threads = 1;
   for (size_t k = stage.loops.size() - stage.local; k < stage.loops.size(); k++)
     block_threads *= static_cast<uint64_t>(std::get<int>(stage.loops[k]->src[0]->arg));
@@ -366,8 +436,90 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   auto val = [&](const IOpPtr &u) -> const std::string & { return val_map.at(u->id); };
   const auto arms = arms_inside_selects(lin, stage);
 
+  // Pre-scan stage instructions for FMA contraction (fast-precision only) and
+  // overlapped global-to-shared prefetch copies in double-buffered tiles.
+  std::unordered_map<const IOp *, size_t> uses;
+  for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++)
+    for (const auto &s : lin.iops[pos]->src)
+      uses[s.get()]++;
+
+  struct FmaPair {
+    const IOp *mul;
+    const IOp *other;
+  };
+  std::unordered_map<const IOp *, FmaPair> fma_add;
+  std::unordered_set<const IOp *> fma_skipped_mul;
+  if (fast_precision(precision)) {
+    for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
+      const auto &u = lin.iops[pos];
+      if (u->op != Op::ADD || arms.count(u.get()))
+        continue;
+      if (u->src[1]->op == Op::MUL && uses[u->src[1].get()] == 1 && !arms.count(u->src[1].get())) {
+        fma_add[u.get()] = {u->src[1].get(), u->src[0].get()};
+        fma_skipped_mul.insert(u->src[1].get());
+      } else if (u->src[0]->op == Op::MUL && uses[u->src[0].get()] == 1 &&
+                 !arms.count(u->src[0].get())) {
+        fma_add[u.get()] = {u->src[0].get(), u->src[1].get()};
+        fma_skipped_mul.insert(u->src[0].get());
+      }
+    }
+  }
+
+  auto is_shared_step = [&](const IOpPtr &loop) {
+    return std::find(stage.shared_steps.begin(), stage.shared_steps.end(), loop) !=
+           stage.shared_steps.end();
+  };
+  auto is_dealt = [&](const IOpPtr &loop) {
+    return std::find(stage.dealt.begin(), stage.dealt.end(), loop) != stage.dealt.end();
+  };
+
+  std::unordered_map<const IOp *, const IOp *> prefetch_store;
+  std::unordered_set<const IOp *> prefetch_load;
+  if (stage.shared_floats) {
+    size_t dealt_depth = 0;
+    for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
+      const auto &u = lin.iops[pos];
+      if (u->op == Op::LOOP && is_dealt(u)) {
+        dealt_depth++;
+      } else if (u->op == Op::ENDLOOP && is_dealt(u->src[0])) {
+        dealt_depth--;
+      } else if (dealt_depth == 0 && u->op == Op::STORE && u->src[0]->op == Op::DEFINE_SHARED &&
+                 u->src[2]->op == Op::LOAD && u->src[2]->src[0]->op == Op::DEFINE_GLOBAL &&
+                 uses[u->src[2].get()] == 1) {
+        // Overlap only copies that precede a shared_steps compute loop before
+        // the next BARRIER.
+        bool has_compute_before_barrier = false;
+        for (size_t j = pos + 1; j < stage.instruction_end; j++) {
+          if (lin.iops[j]->op == Op::BARRIER)
+            break;
+          if (lin.iops[j]->op == Op::LOOP && is_shared_step(lin.iops[j])) {
+            has_compute_before_barrier = true;
+            break;
+          }
+        }
+        if (has_compute_before_barrier) {
+          prefetch_store[u.get()] = u->src[2].get();
+          prefetch_load.insert(u->src[2].get());
+        }
+      }
+    }
+  }
+
+  const bool sm80_allowed = (cuda_arch == 0 || cuda_arch >= 80);
+  const bool sm80_guarded = (cuda_arch == 0);
+  struct PendingGlobalRead {
+    size_t buffer;
+    std::string index;
+  };
+  std::unordered_map<const IOp *, PendingGlobalRead> pending_reads;
+  bool cp_async_in_flight = false;
+  std::vector<std::string> deferred_fallback_stores;
+  std::vector<std::string> deferred_always_stores;
+
   for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
     const auto &u = lin.iops[pos];
+    if (fma_skipped_mul.count(u.get()))
+      continue;
     if (arms.count(u.get())) {
       val_map[u->id] = elementwise_expression(*u, {val(u->src[0]), val(u->src[1])});
       continue;
@@ -393,13 +545,19 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
           digit = (inner == 1 ? digit : "(" + digit + ")") + " % " +
                   std::to_string(std::get<int>(u->src[0]->arg)) + "ull";
         emit("int ", index, " = (int)", inner == 1 && own == first ? digit : "(" + digit + ")", ";");
-      } else if (std::find(stage.dealt.begin(), stage.dealt.end(), u) != stage.dealt.end()) {
+      } else if (is_dealt(u)) {
         emit("#pragma unroll");
         emit("for (int ", index, " = (int)lid; ", index, " < ", val(u->src[0]), "; ", index,
              " += ", block_threads, ") {");
         indent_level++;
-      } else if (std::find(stage.shared_steps.begin(), stage.shared_steps.end(), u) !=
-                 stage.shared_steps.end()) {
+      } else if (is_shared_step(u)) {
+        if (cp_async_in_flight) {
+          if (sm80_guarded)
+            out << "#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n";
+          emit("intellect_cp_async_commit();");
+          if (sm80_guarded)
+            out << "#endif\n";
+        }
         emit("#pragma unroll 16");
         emit("for (int ", index, " = ", int_literal(std::get<int>(u->arg)), "; ", index, " < ",
              val(u->src[0]), "; ", index, "++) {");
@@ -431,6 +589,33 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       }
       break;
     case Op::STORE: {
+      if (auto pref = prefetch_store.find(u.get()); pref != prefetch_store.end()) {
+        const IOp *load = pref->second;
+        if (auto pr = pending_reads.find(load); pr != pending_reads.end()) {
+          helpers.cp_async = true;
+          cp_async_in_flight = true;
+          const std::string dst_ptr = val(u->src[0]) + " + " + val(u->src[1]);
+          const std::string src_ptr =
+              param_name(info, pr->second.buffer) + " + " + pr->second.index;
+          if (sm80_guarded) {
+            out << "#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n";
+            emit("intellect_cp_async_f32(", dst_ptr, ", ", src_ptr, ");");
+            out << "#else\n";
+            emit("float v", load->id, " = ",
+                 global_read(info, pr->second.buffer, pr->second.index), ";");
+            out << "#endif\n";
+            deferred_fallback_stores.push_back(val(u->src[0]) + "[" + val(u->src[1]) + "] = v" +
+                                               std::to_string(load->id) + ";");
+          } else {
+            emit("intellect_cp_async_f32(", dst_ptr, ", ", src_ptr, ");");
+          }
+          pending_reads.erase(pr);
+          break;
+        }
+        deferred_always_stores.push_back(val(u->src[0]) + "[" + val(u->src[1]) + "] = " +
+                                         val(u->src[2]) + ";");
+        break;
+      }
       std::string when = tree ? "lane == 0u" : "";
       for (size_t k = 3; k < u->src.size(); k++)
         when += (when.empty() ? "" : " && ") + val(u->src[k]->src[0]) + " < " +
@@ -441,9 +626,14 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     }
     case Op::LOAD:
       if (u->src[0]->op == Op::DEFINE_GLOBAL) {
-        emit("float ", name, " = ",
-             global_read(info, static_cast<size_t>(std::get<int>(u->src[0]->arg)), val(u->src[1])), ";");
-        val_map[u->id] = name;
+        const size_t buf = static_cast<size_t>(std::get<int>(u->src[0]->arg));
+        if (prefetch_load.count(u.get()) && sm80_allowed && info.storage[buf] == StorageType::F32) {
+          pending_reads[u.get()] = {buf, val(u->src[1])};
+          val_map[u->id] = name;
+        } else {
+          emit("float ", name, " = ", global_read(info, buf, val(u->src[1])), ";");
+          val_map[u->id] = name;
+        }
       } else {
         emit_instruction(*u, val_map, emit);
       }
@@ -453,6 +643,27 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       shared_offset += static_cast<size_t>(std::get<int>(u->arg));
       break;
     case Op::BARRIER:
+      if (cp_async_in_flight) {
+        if (sm80_guarded) {
+          out << "#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n";
+          emit("intellect_cp_async_wait();");
+          if (!deferred_fallback_stores.empty()) {
+            out << "#else\n";
+            for (const auto &stmt : deferred_fallback_stores)
+              emit(stmt);
+          }
+          out << "#endif\n";
+        } else {
+          emit("intellect_cp_async_wait();");
+        }
+        cp_async_in_flight = false;
+        deferred_fallback_stores.clear();
+      }
+      if (!deferred_always_stores.empty()) {
+        for (const auto &stmt : deferred_always_stores)
+          emit(stmt);
+        deferred_always_stores.clear();
+      }
       emit("__syncthreads();");
       break;
     case Op::DEFINE_ACC:
@@ -471,6 +682,12 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
         emit("const bool ", name, "_keep = ", keeps_left(u->op, a, b), ";");
         emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
         emit("if (!", name, "_keep) ", at, " = ", val(r.loop), ";");
+        val_map[u->id] = name;
+        break;
+      }
+      if (auto it = fma_add.find(u.get()); it != fma_add.end()) {
+        emit("float ", name, " = __fmaf_rn(", val(it->second.mul->src[0]), ", ",
+             val(it->second.mul->src[1]), ", ", val_map.at(it->second.other->id), ");");
         val_map[u->id] = name;
         break;
       }
@@ -494,8 +711,36 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
       emit_instruction(*u, val_map, emit);
     }
   }
-  indent_level = 0;
-  emit("}");
+}
+
+void scalar_stage(const Linearizer &lin, const KernelInfo &info,
+                  const StageDescriptor &stage,
+                  const std::string &entry_name, CudaText &out,
+                  const StageSchedule &schedule,
+                  Precision precision, int cuda_arch,
+                  PtxHelpersUsed &helpers) {
+  const std::optional<CudaTree> shape = cuda_tree(schedule);
+  const bool tree = shape.has_value();
+  if (tree && !stage.reduction)
+    throw std::invalid_argument(
+        "CUDA: a grouped reduction needs one step loop that updates one accumulator");
+  const StageReduction r = tree ? *stage.reduction : StageReduction{};
+  const Op tree_op = r.update ? r.update->op : Op::ADD;
+  const int split = tree ? shape->blocks : 1;
+
+  if (split > 1) {
+    uint64_t slots = static_cast<uint64_t>(stage.output_numel) * split;
+    out << "__device__ float " << entry_name << "_value[" << slots << "];\n";
+    if (tree_op != Op::ADD)
+      out << "__device__ int " << entry_name << "_at[" << slots << "];\n";
+    out << "__device__ unsigned " << entry_name << "_done[" << stage.output_numel
+        << "];\n";
+  }
+  out << "extern \"C\" __global__ void " << entry_name << "(";
+  parameters(info, out);
+  out << ") {\n";
+  scalar_stage_body(lin, info, stage, entry_name, out, schedule, precision, cuda_arch, helpers);
+  out << "}\n";
 }
 
 size_t buffer_index(const KernelPlan &plan, const IOpPtr &node) {
@@ -853,7 +1098,459 @@ std::vector<KernelLaunch> stage_launches(const KernelPlan &plan, const Linearize
 }
 }
 
-CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
+bool has_buffer(const KernelPlan &plan, const IOpPtr &node) {
+  for (const auto &spec : plan.buffer_specs)
+    if (spec.source == node)
+      return true;
+  return false;
+}
+
+bool is_tensor_core_epilogue(const KernelPlan &plan, const StagePlan &stage,
+                             const std::unordered_set<const IOp *> &materialized) {
+  std::unordered_set<const IOp *> seen;
+  std::vector<IOpPtr> pending{stage.value};
+  while (!pending.empty()) {
+    IOpPtr node = std::move(pending.back());
+    pending.pop_back();
+    if (!seen.insert(node.get()).second)
+      continue;
+    if (node == stage.compute || node->op == Op::CONST || node->op == Op::ARRAY ||
+        (node != stage.value && materialized.count(node.get())))
+      continue;
+    if (node->op == Op::RESHAPE || node->op == Op::PERMUTE) {
+      const auto view = strided_view(node);
+      if (!view || !has_buffer(plan, view->source))
+        return false;
+      continue;
+    }
+    if (node->op == Op::EXPAND || node->op == Op::DETACH) {
+      pending.push_back(node->src[0]);
+      continue;
+    }
+    switch (node->op) {
+    case Op::ADD:
+    case Op::SUB:
+    case Op::MUL:
+    case Op::DIV:
+    case Op::MINIMUM:
+    case Op::MAXIMUM:
+    case Op::CMPLT:
+    case Op::CMPEQ:
+    case Op::WHERE:
+    case Op::EXP:
+    case Op::LOG:
+    case Op::SQRT:
+    case Op::ABS:
+    case Op::TANH:
+    case Op::ERF:
+    case Op::POW:
+    case Op::SIN:
+    case Op::COS:
+    case Op::RAND:
+      for (const auto &s : node->src)
+        pending.push_back(s);
+      break;
+    default:
+      return false;
+    }
+  }
+  return true;
+}
+
+bool can_use_tensor_cores(const KernelPlan &plan, const StagePlan &stage,
+                          const KernelLaunch &launch,
+                          const std::unordered_set<const IOp *> &materialized,
+                          Precision precision, int cuda_arch) {
+  if (!tensor_core_precision(precision))
+    return false;
+  if (cuda_arch > 0 && cuda_arch < 80)
+    return false;
+  if (!stage.compute || stage.compute->op != Op::MATMUL || launch.block_x != 256)
+    return false;
+  if (stage.compute->src[0]->shape.size() < 2 || stage.compute->src[1]->shape.size() < 2)
+    return false;
+  try {
+    if (stage.schedule != shared_tile(stage, 4, 16))
+      return false;
+  } catch (...) {
+    return false;
+  }
+  const auto lhs = strided_view(stage.compute->src[0]);
+  const auto rhs = strided_view(stage.compute->src[1]);
+  if (!lhs || !rhs || !has_buffer(plan, lhs->source) || !has_buffer(plan, rhs->source))
+    return false;
+  return is_tensor_core_epilogue(plan, stage, materialized);
+}
+
+void tensor_core_stage(const KernelPlan &plan, const Linearizer &lin, const KernelInfo &info,
+                       const StagePlan &stage, const StageDescriptor &scalar_spec,
+                       const std::unordered_set<const IOp *> &materialized,
+                       const KernelLaunch &launch, Precision precision, int cuda_arch,
+                       PtxHelpersUsed &helpers, CudaText &out) {
+  const bool sm80_guarded = (cuda_arch == 0);
+  const auto &sa = stage.compute->src[0]->shape;
+  const auto &sb = stage.compute->src[1]->shape;
+  const auto &out_shape = stage.compute->shape;
+  const int M = sa[sa.size() - 2];
+  const int K = sa[sa.size() - 1];
+  const int N = sb[sb.size() - 1];
+  const auto lhs = *strided_view(stage.compute->src[0]);
+  const auto rhs = *strided_view(stage.compute->src[1]);
+  const size_t buf_a = buffer_index(plan, lhs.source);
+  const size_t buf_b = buffer_index(plan, rhs.source);
+  const size_t buf_out = stage.destination_buffer;
+  const bool a_f32 = info.storage[buf_a] == StorageType::F32;
+  const bool b_f32 = info.storage[buf_b] == StorageType::F32;
+  const bool uses_cp_async = a_f32 || b_f32;
+  if (uses_cp_async)
+    helpers.cp_async = true;
+  if (precision == Precision::TF32)
+    helpers.mma_tf32 = true;
+  else if (precision == Precision::FP16)
+    helpers.mma_f16 = true;
+  else
+    helpers.mma_bf16 = true;
+
+  const size_t rank = out_shape.size();
+  const size_t batch_rank = rank - 2;
+  const int tiles_m = (M + 63) / 64;
+  const int tiles_n = (N + 63) / 64;
+  const int chunks = K / 16;
+  const int rest = K % 16;
+  const int total_chunks = chunks + (rest > 0 ? 1 : 0);
+  const bool db = total_chunks >= 2;
+  const int64_t a_stride_m = lhs.strides[sa.size() - 2];
+  const int64_t a_stride_k = lhs.strides[sa.size() - 1];
+  const int64_t b_stride_k = rhs.strides[sb.size() - 2];
+  const int64_t b_stride_n = rhs.strides[sb.size() - 1];
+  const bool a_coalesce_k = (a_stride_k == 1);
+  const bool b_coalesce_n = (b_stride_n == 1);
+
+  out << "extern \"C\" __global__ void " << launch.entry_name << "(";
+  parameters(info, out);
+  out << ") {\n";
+  if (sm80_guarded)
+    out << "#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n";
+
+  out << "  extern __shared__ float shared[];\n"
+      << "  const unsigned long long bid = blockIdx.x;\n"
+      << "  const unsigned lid = threadIdx.x;\n"
+      << "  const int bm = (int)((bid / " << tiles_n << "ull) % " << tiles_m << "ull);\n"
+      << "  const int bn = (int)(bid % " << tiles_n << "ull);\n"
+      << "  const int row_base = bm * 64;\n"
+      << "  const int col_base = bn * 64;\n";
+  if (batch_rank > 0) {
+    out << "  const unsigned long long batch_idx = bid / "
+        << static_cast<uint64_t>(tiles_m) * static_cast<uint64_t>(tiles_n) << "ull;\n";
+    for (size_t d = 0; d < batch_rank; d++) {
+      uint64_t inner = 1;
+      for (size_t j = d + 1; j < batch_rank; j++)
+        inner *= static_cast<uint64_t>(out_shape[j]);
+      std::string expr = inner == 1 ? "batch_idx" : "(batch_idx / " + std::to_string(inner) + "ull)";
+      if (d > 0)
+        expr = "(" + expr + " % " + std::to_string(out_shape[d]) + "ull)";
+      out << "  const int b" << d << " = (int)" << expr << ";\n";
+    }
+  }
+  auto batch_offset_expr = [&](const std::vector<int> &dims,
+                               const std::vector<int64_t> &strides) -> std::string {
+    const size_t own_batch = dims.size() - 2;
+    const size_t lead = batch_rank - own_batch;
+    std::string sum;
+    for (size_t j = 0; j < own_batch; j++) {
+      if (dims[j] != 1) {
+        std::string term = "(long long)b" + std::to_string(lead + j) + " * " +
+                           std::to_string(strides[j]) + "ll";
+        sum += (sum.empty() ? "" : " + ") + term;
+      }
+    }
+    return sum.empty() ? "0ll" : sum;
+  };
+  out << "  const long long a_batch_off = " << batch_offset_expr(sa, lhs.strides) << ";\n"
+      << "  const long long b_batch_off = " << batch_offset_expr(sb, rhs.strides) << ";\n";
+  if (batch_rank > 0)
+    out << "  const long long out_batch_off = (long long)batch_idx * "
+        << static_cast<int64_t>(M) * static_cast<int64_t>(N) << "ll;\n";
+  else
+    out << "  const long long out_batch_off = 0ll;\n";
+
+  out << "  float *As0 = shared;\n"
+      << "  float *Bs0 = shared + 1024;\n";
+  if (db) {
+    out << "  float *As1 = shared + 2048;\n"
+        << "  float *Bs1 = shared + 3072;\n";
+  }
+  out << "  const unsigned warp = lid >> 5;\n"
+      << "  const unsigned lane = lid & 31u;\n"
+      << "  const unsigned gid = lane >> 2;\n"
+      << "  const unsigned tid_g = lane & 3u;\n"
+      << "  const unsigned wm = (warp >> 1) * 16u;\n"
+      << "  const unsigned wn = (warp & 1u) * 32u;\n"
+      << "  float d0[4] = {0.0f, 0.0f, 0.0f, 0.0f};\n"
+      << "  float d1[4] = {0.0f, 0.0f, 0.0f, 0.0f};\n"
+      << "  float d2[4] = {0.0f, 0.0f, 0.0f, 0.0f};\n"
+      << "  float d3[4] = {0.0f, 0.0f, 0.0f, 0.0f};\n";
+
+  auto emit_load = [&](const std::string &As, const std::string &Bs,
+                       const std::string &k_base, bool check_k, const char *pad) {
+    out << pad << "{\n"
+        << pad << "  #pragma unroll\n"
+        << pad << "  for (int i = 0; i < 4; i++) {\n"
+        << pad << "    const int e = (int)lid + i * 256;\n";
+    if (a_coalesce_k)
+      out << pad << "    const int ar = e >> 4, ak = e & 15;\n";
+    else
+      out << pad << "    const int ar = e & 63, ak = e >> 6;\n";
+    out << pad << "    const int gr = row_base + ar, gk = " << k_base << " + ak;\n";
+    std::string a_cond;
+    if (M % 64 != 0)
+      a_cond += "gr < " + std::to_string(M);
+    if (check_k)
+      a_cond += (a_cond.empty() ? "" : " && ") + std::string("gk < ") + std::to_string(K);
+    const std::string a_idx = "a_batch_off + (long long)gr * " + std::to_string(a_stride_m) +
+                              "ll + (long long)gk * " + std::to_string(a_stride_k) + "ll";
+    if (a_f32) {
+      if (a_cond.empty()) {
+        out << pad << "    intellect_cp_async_f32(" << As << " + ar * 16 + ak, "
+            << param_name(info, buf_a) << " + (" << a_idx << "));\n";
+      } else {
+        out << pad << "    if (" << a_cond << ") intellect_cp_async_f32(" << As
+            << " + ar * 16 + ak, " << param_name(info, buf_a) << " + (" << a_idx << "));\n"
+            << pad << "    else " << As << "[ar * 16 + ak] = 0.0f;\n";
+      }
+    } else {
+      const std::string val_expr = global_read(info, buf_a, "(" + a_idx + ")");
+      if (a_cond.empty())
+        out << pad << "    " << As << "[ar * 16 + ak] = " << val_expr << ";\n";
+      else
+        out << pad << "    " << As << "[ar * 16 + ak] = (" << a_cond << ") ? " << val_expr
+            << " : 0.0f;\n";
+    }
+    if (b_coalesce_n)
+      out << pad << "    const int bk = e >> 6, bc = e & 63;\n";
+    else
+      out << pad << "    const int bk = e & 15, bc = e >> 4;\n";
+    out << pad << "    const int bkr = " << k_base << " + bk, gc = col_base + bc;\n";
+    std::string b_cond;
+    if (check_k)
+      b_cond += "bkr < " + std::to_string(K);
+    if (N % 64 != 0)
+      b_cond += (b_cond.empty() ? "" : " && ") + std::string("gc < ") + std::to_string(N);
+    const std::string b_idx = "b_batch_off + (long long)bkr * " + std::to_string(b_stride_k) +
+                              "ll + (long long)gc * " + std::to_string(b_stride_n) + "ll";
+    if (b_f32) {
+      if (b_cond.empty()) {
+        out << pad << "    intellect_cp_async_f32(" << Bs << " + bk * 64 + bc, "
+            << param_name(info, buf_b) << " + (" << b_idx << "));\n";
+      } else {
+        out << pad << "    if (" << b_cond << ") intellect_cp_async_f32(" << Bs
+            << " + bk * 64 + bc, " << param_name(info, buf_b) << " + (" << b_idx << "));\n"
+            << pad << "    else " << Bs << "[bk * 64 + bc] = 0.0f;\n";
+      }
+    } else {
+      const std::string val_expr = global_read(info, buf_b, "(" + b_idx + ")");
+      if (b_cond.empty())
+        out << pad << "    " << Bs << "[bk * 64 + bc] = " << val_expr << ";\n";
+      else
+        out << pad << "    " << Bs << "[bk * 64 + bc] = (" << b_cond << ") ? " << val_expr
+            << " : 0.0f;\n";
+    }
+    out << pad << "  }\n";
+    if (uses_cp_async)
+      out << pad << "  intellect_cp_async_commit();\n";
+    out << pad << "}\n";
+  };
+
+  auto emit_mma = [&](const std::string &As, const std::string &Bs, const char *pad) {
+    if (precision == Precision::TF32) {
+      for (int k_off : {0, 8}) {
+        out << pad << "{\n"
+            << pad << "  unsigned a0 = intellect_to_tf32(" << As << "[(wm + gid) * 16u + (" << k_off << "u + tid_g)]);\n"
+            << pad << "  unsigned a1 = intellect_to_tf32(" << As << "[(wm + gid + 8u) * 16u + (" << k_off << "u + tid_g)]);\n"
+            << pad << "  unsigned a2 = intellect_to_tf32(" << As << "[(wm + gid) * 16u + (" << k_off + 4 << "u + tid_g)]);\n"
+            << pad << "  unsigned a3 = intellect_to_tf32(" << As << "[(wm + gid + 8u) * 16u + (" << k_off + 4 << "u + tid_g)]);\n"
+            << pad << "  #pragma unroll\n"
+            << pad << "  for (int t = 0; t < 4; t++) {\n"
+            << pad << "    unsigned nc = wn + (unsigned)(t * 8) + gid;\n"
+            << pad << "    unsigned b0 = intellect_to_tf32(" << Bs << "[(" << k_off << "u + tid_g) * 64u + nc]);\n"
+            << pad << "    unsigned b1 = intellect_to_tf32(" << Bs << "[(" << k_off + 4 << "u + tid_g) * 64u + nc]);\n"
+            << pad << "    intellect_mma_tf32(d0[t], d1[t], d2[t], d3[t], a0, a1, a2, a3, b0, b1);\n"
+            << pad << "  }\n"
+            << pad << "}\n";
+      }
+    } else {
+      const char *pack = precision == Precision::FP16 ? "intellect_pack_f16x2" : "intellect_pack_bf16x2";
+      const char *mma = precision == Precision::FP16 ? "intellect_mma_f16" : "intellect_mma_bf16";
+      out << pad << "{\n"
+          << pad << "  unsigned a0 = " << pack << "(" << As << "[(wm + gid) * 16u + tid_g * 2u], " << As << "[(wm + gid) * 16u + tid_g * 2u + 1u]);\n"
+          << pad << "  unsigned a1 = " << pack << "(" << As << "[(wm + gid + 8u) * 16u + tid_g * 2u], " << As << "[(wm + gid + 8u) * 16u + tid_g * 2u + 1u]);\n"
+          << pad << "  unsigned a2 = " << pack << "(" << As << "[(wm + gid) * 16u + tid_g * 2u + 8u], " << As << "[(wm + gid) * 16u + tid_g * 2u + 9u]);\n"
+          << pad << "  unsigned a3 = " << pack << "(" << As << "[(wm + gid + 8u) * 16u + tid_g * 2u + 8u], " << As << "[(wm + gid + 8u) * 16u + tid_g * 2u + 9u]);\n"
+          << pad << "  #pragma unroll\n"
+          << pad << "  for (int t = 0; t < 4; t++) {\n"
+          << pad << "    unsigned nc = wn + (unsigned)(t * 8) + gid;\n"
+          << pad << "    unsigned b0 = " << pack << "(" << Bs << "[(tid_g * 2u) * 64u + nc], " << Bs << "[(tid_g * 2u + 1u) * 64u + nc]);\n"
+          << pad << "    unsigned b1 = " << pack << "(" << Bs << "[(tid_g * 2u + 8u) * 64u + nc], " << Bs << "[(tid_g * 2u + 9u) * 64u + nc]);\n"
+          << pad << "    " << mma << "(d0[t], d1[t], d2[t], d3[t], a0, a1, a2, a3, b0, b1);\n"
+          << pad << "  }\n"
+          << pad << "}\n";
+    }
+  };
+
+  if (!db) {
+    emit_load("As0", "Bs0", "0", rest > 0, "  ");
+    if (uses_cp_async)
+      out << "  intellect_cp_async_wait();\n";
+    out << "  __syncthreads();\n";
+    emit_mma("As0", "Bs0", "  ");
+  } else {
+    emit_load("As0", "Bs0", "0", false, "  ");
+    if (uses_cp_async)
+      out << "  intellect_cp_async_wait();\n";
+    out << "  __syncthreads();\n"
+        << "  for (int c = 0; c < " << total_chunks - 1 << "; c++) {\n"
+        << "    float *As_cur = (c & 1) ? As1 : As0;\n"
+        << "    float *Bs_cur = (c & 1) ? Bs1 : Bs0;\n"
+        << "    float *As_nxt = (c & 1) ? As0 : As1;\n"
+        << "    float *Bs_nxt = (c & 1) ? Bs0 : Bs1;\n"
+        << "    const int next_k = (c + 1) * 16;\n";
+    emit_load("As_nxt", "Bs_nxt", "next_k", rest > 0, "    ");
+    emit_mma("As_cur", "Bs_cur", "    ");
+    if (uses_cp_async)
+      out << "    intellect_cp_async_wait();\n";
+    out << "    __syncthreads();\n"
+        << "  }\n"
+        << "  {\n"
+        << "    float *As_last = " << (((total_chunks - 1) & 1) ? "As1" : "As0") << ";\n"
+        << "    float *Bs_last = " << (((total_chunks - 1) & 1) ? "Bs1" : "Bs0") << ";\n";
+    emit_mma("As_last", "Bs_last", "    ");
+    out << "  }\n";
+  }
+
+  // Emit store / fused epilogue for each of the 16 MMA outputs per thread.
+  auto coord_expr = [&](size_t dim, const std::string &r_var, const std::string &c_var) -> std::string {
+    if (dim == rank - 2)
+      return r_var;
+    if (dim == rank - 1)
+      return c_var;
+    return "b" + std::to_string(dim);
+  };
+  auto view_index_expr = [&](const std::vector<int> &dims, const std::vector<int64_t> &strides,
+                             const std::string &r_var, const std::string &c_var) -> std::string {
+    const size_t lead = rank - dims.size();
+    std::string sum;
+    for (size_t d = 0; d < dims.size(); d++) {
+      if (dims[d] == 1)
+        continue;
+      std::string term = "(long long)" + coord_expr(lead + d, r_var, c_var);
+      if (strides[d] != 1)
+        term += " * " + std::to_string(strides[d]) + "ll";
+      sum += (sum.empty() ? "" : " + ") + term;
+    }
+    return sum.empty() ? "0ll" : sum;
+  };
+  auto emit_epilogue_store = [&](const std::string &r_var, const std::string &c_var,
+                                 const std::string &acc_expr, const char *pad) {
+    const bool need_guard = (M % 64 != 0 || N % 64 != 0);
+    if (need_guard)
+      out << pad << "if (" << r_var << " < " << M << " && " << c_var << " < " << N << ") {\n";
+    std::string inner_pad = std::string(pad) + (need_guard ? "  " : "");
+    std::string final_val = acc_expr;
+    if (stage.value != stage.compute) {
+      std::unordered_map<const IOp *, std::string> names;
+      names[stage.compute.get()] = acc_expr;
+      size_t tmp_id = 0;
+      struct Frame {
+        IOpPtr node;
+        bool ready;
+      };
+      std::vector<Frame> pending{{stage.value, false}};
+      while (!pending.empty()) {
+        auto [node, ready] = std::move(pending.back());
+        pending.pop_back();
+        if (names.count(node.get()))
+          continue;
+        if (node->op == Op::CONST) {
+          names[node.get()] = float_literal(std::get<float>(node->arg));
+          continue;
+        }
+        const bool is_buf = node != stage.value &&
+                            (node->op == Op::ARRAY || node->op == Op::RESHAPE ||
+                             node->op == Op::PERMUTE || materialized.count(node.get()));
+        if (is_buf) {
+          const auto src = (materialized.count(node.get()) || node->op == Op::ARRAY)
+                               ? StridedView{node, contiguous_strides(node->shape)}
+                               : *strided_view(node);
+          const std::string vname = "e" + std::to_string(tmp_id++);
+          const std::string idx = view_index_expr(node->shape, src.strides, r_var, c_var);
+          out << inner_pad << "const float " << vname << " = "
+              << global_read(info, buffer_index(plan, src.source), idx) << ";\n";
+          names[node.get()] = vname;
+          continue;
+        }
+        if (node->op == Op::EXPAND || node->op == Op::DETACH) {
+          if (!ready) {
+            pending.push_back({node, true});
+            pending.push_back({node->src[0], false});
+            continue;
+          }
+          names[node.get()] = names.at(node->src[0].get());
+          continue;
+        }
+        if (!ready) {
+          pending.push_back({node, true});
+          for (auto it = node->src.rbegin(); it != node->src.rend(); ++it)
+            pending.push_back({*it, false});
+          continue;
+        }
+        std::vector<std::string> args;
+        for (const auto &operand : node->src)
+          args.push_back(names.at(operand.get()));
+        const std::string vname = "e" + std::to_string(tmp_id++);
+        if (node->op == Op::RAND) {
+          const std::string idx =
+              view_index_expr(node->shape, contiguous_strides(node->shape), r_var, c_var);
+          for (const auto &line : rand_hash(vname + "_h", args[0], idx, *node))
+            out << inner_pad << line << "\n";
+          out << inner_pad << "const float " << vname << " = " << rand_value(vname + "_h") << ";\n";
+        } else {
+          out << inner_pad << "const float " << vname << " = "
+              << elementwise_expression(*node, args) << ";\n";
+        }
+        names[node.get()] = vname;
+      }
+      final_val = names.at(stage.value.get());
+    }
+    out << inner_pad << param_name(info, buf_out) << "[out_batch_off + (long long)" << r_var
+        << " * " << N << "ll + " << c_var << "] = " << final_val << ";\n";
+    if (need_guard)
+      out << pad << "}\n";
+  };
+
+  out << "  #pragma unroll\n"
+      << "  for (int t = 0; t < 4; t++) {\n"
+      << "    const int r0 = row_base + (int)(wm + gid);\n"
+      << "    const int r1 = r0 + 8;\n"
+      << "    const int c0 = col_base + (int)(wn + (unsigned)(t * 8) + tid_g * 2u);\n"
+      << "    const int c1 = c0 + 1;\n";
+  emit_epilogue_store("r0", "c0", "d0[t]", "    ");
+  emit_epilogue_store("r0", "c1", "d1[t]", "    ");
+  emit_epilogue_store("r1", "c0", "d2[t]", "    ");
+  emit_epilogue_store("r1", "c1", "d3[t]", "    ");
+  out << "  }\n";
+
+  if (sm80_guarded) {
+    out << "#else\n";
+    PtxHelpersUsed fallback_helpers;
+    scalar_stage_body(lin, info, scalar_spec, launch.entry_name, out, stage.schedule,
+                      Precision::FMA, 75, fallback_helpers);
+    out << "#endif\n";
+  }
+  out << "}\n";
+}
+
+CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name,
+                       Precision precision, int cuda_arch) {
   validate_kernel_name(kernel_name);
   Linearizer lin;
   lin.linearize(plan, genType::CUDA);
@@ -864,24 +1561,45 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : plan.stages)
     materialized.insert(stage.value.get());
-  CudaText text;
-  for (const auto &w : cuda_widenings)
-    if (std::find(info.storage.begin(), info.storage.end(), w.storage) != info.storage.end())
-      text << w.definition;
+  CudaText bodies;
+  PtxHelpersUsed helpers;
   std::vector<std::string> sources;
   for (size_t emitted = 0; emitted < stages.size(); emitted++) {
     const auto &stage = *stages[emitted];
     const auto &launch = code.launches[emitted];
     if (stage.schedule.kind == ScheduleKind::CudaOp)
-      op_stage(plan, info, stage, launch, sources, text);
+      op_stage(plan, info, stage, launch, sources, bodies);
     else if (stage.schedule.kind == ScheduleKind::CudaTreeRow)
       row_stage(plan, info, stage, *groups[static_cast<size_t>(&stage - plan.stages.data())],
-                materialized, launch, text);
+                materialized, launch, bodies);
     else if (stage.schedule.kind == ScheduleKind::CudaScatter)
-      scatter_stage(plan, info, stage, launch, text);
+      scatter_stage(plan, info, stage, launch, bodies);
+    else if (can_use_tensor_cores(plan, stage, launch, materialized, precision, cuda_arch))
+      tensor_core_stage(plan, lin, info, stage, lin.stage_specs[emitted], materialized, launch,
+                        precision, cuda_arch, helpers, bodies);
     else
-      scalar_stage(lin, info, lin.stage_specs[emitted], launch.entry_name, text, stage.schedule);
+      scalar_stage(lin, info, lin.stage_specs[emitted], launch.entry_name, bodies, stage.schedule,
+                   precision, cuda_arch, helpers);
   }
+  CudaText text;
+  for (const auto &w : cuda_widenings)
+    if (std::find(info.storage.begin(), info.storage.end(), w.storage) != info.storage.end())
+      text << w.definition;
+  if (helpers.cp_async || helpers.mma_tf32 || helpers.mma_f16 || helpers.mma_bf16) {
+    if (cuda_arch == 0)
+      text << "#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800\n";
+    if (helpers.cp_async)
+      text << cuda_cp_async_helpers;
+    if (helpers.mma_tf32)
+      text << cuda_mma_tf32_helpers;
+    if (helpers.mma_f16)
+      text << cuda_mma_f16_helpers;
+    if (helpers.mma_bf16)
+      text << cuda_mma_bf16_helpers;
+    if (cuda_arch == 0)
+      text << "#endif\n";
+  }
+  text << bodies.take();
   code.source = text.take();
   return code;
 }

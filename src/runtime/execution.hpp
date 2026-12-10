@@ -25,6 +25,7 @@ struct GraphCompileOptions {
   bool optimize = true;
   X86ABI x86_abi = native_x86_abi;
   ScheduleMode schedule = ScheduleMode::Default;
+  Precision precision = Precision::Strict;
 };
 
 // No ordinal here: CompileOptions::device is the only device selector.

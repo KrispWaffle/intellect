@@ -458,9 +458,18 @@ const CudaJitKernel::Impl &CudaJitKernel::checked() const {
   if (!impl) throw std::logic_error("cuda jit: kernel was moved from");
   return *impl;
 }
-std::vector<std::string> cuda_detail::nvrtc_options(int compute_target) {
+bool cuda_detail::supports_sm80_ptx(int compute_target) noexcept {
+  return compute_target >= 80;
+}
+Precision cuda_detail::effective_cuda_precision(Precision requested, int compute_target) noexcept {
+  if (tensor_core_precision(requested) && !supports_sm80_ptx(compute_target))
+    return Precision::FMA;
+  return requested;
+}
+std::vector<std::string> cuda_detail::nvrtc_options(int compute_target, Precision precision) {
   return {"--gpu-architecture=compute_" + std::to_string(compute_target),
-          "--fmad=false", "--ftz=false", "--prec-div=true", "--std=c++11"};
+          fast_precision(precision) ? "--fmad=true" : "--fmad=false",
+          "--ftz=false", "--prec-div=true", "--std=c++11"};
 }
 #if INTELLECT_ENABLE_CUDA
 int cuda_detail::nvrtc_compute_target(int capability) {
@@ -620,7 +629,16 @@ CudaJitKernel CudaJitKernel::compile_impl(GeneratedKernel kernel, const CudaJitO
                std::min(attr(CU_DEVICE_ATTRIBUTE_MAX_BLOCK_DIM_X),
                         attr(CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK)),
                attr(CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK)};
-  p->compiler_options = cuda_detail::nvrtc_options(cuda_detail::nvrtc_compute_target(major * 10 + minor));
+  const int compute_target = cuda_detail::nvrtc_compute_target(major * 10 + minor);
+  const Precision effective =
+      cuda_detail::effective_cuda_precision(p->executable->kernel.precision, compute_target);
+  if (!cuda_detail::supports_sm80_ptx(compute_target) && p->executable->kernel.plan.root) {
+    auto rerendered = generate_cuda(p->executable->kernel.plan,
+                                    p->executable->kernel.kernel_name, effective, compute_target);
+    p->executable->kernel.source = std::move(rerendered.source);
+    p->executable->launches = std::move(rerendered.launches);
+  }
+  p->compiler_options = cuda_detail::nvrtc_options(compute_target, effective);
   if (load) p->compile_executable(op, *p->executable);
   else p->check_limits(*p->executable);
   if (standalone_resources) {
@@ -642,12 +660,19 @@ ProgramModule ProgramAccess::compile_program(std::vector<GeneratedKernel> kernel
   ProgramModule program;
   program.stages.reserve(kernels.size());
   std::vector<bool> merged;
+  std::optional<Precision> merged_precision;
   for (auto &kernel : kernels) {
     // A hand-written operation's source may hold constants, pragmas or C names
     // that add up or collide in one translation unit, so its stage keeps a
     // module of its own, as a kernel's module holds each such source once.
-    const bool own = std::any_of(kernel.plan.stages.begin(), kernel.plan.stages.end(),
-                                 [](const auto &stage) { return stage.schedule.kind == ScheduleKind::CudaOp; });
+    // Stages with different precision contracts also stay separate so --fmad
+    // flags never leak between strict and fast-precision stages.
+    const bool has_cuda_op =
+        std::any_of(kernel.plan.stages.begin(), kernel.plan.stages.end(),
+                    [](const auto &stage) { return stage.schedule.kind == ScheduleKind::CudaOp; });
+    const bool own = has_cuda_op || (merged_precision && *merged_precision != kernel.precision);
+    if (!own && !merged_precision)
+      merged_precision = kernel.precision;
     merged.push_back(!own);
     program.stages.push_back(CudaJitKernel::compile_impl(std::move(kernel), options, false, own));
     program.stages.back().impl->capture.id = source_capture::compiled(program.stages.back().generated());

@@ -1240,6 +1240,8 @@ KernelInfo validate_stages(const Linearizer &lin,
         if (!stage.local)
           fail(where(*u) + " needs a stage of GPU blocks");
         if (u->op == Op::DEFINE_SHARED) {
+          if (open_loops != nest)
+            fail(where(*u) + " must be declared at the stage's loop nest, not inside an inner loop");
           const size_t floats = static_cast<size_t>(std::get<int>(u->arg));
           if (floats > max_shared_floats - shared_floats)
             fail(where(*u) + " takes the stage's shared arrays past 48 KiB");

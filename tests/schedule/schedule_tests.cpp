@@ -2875,8 +2875,8 @@ static void shared_tile_plans() {
     rejects([&] { validate_plan(plan, backend); },
             "a shared tile on backend " + std::to_string(static_cast<int>(backend)));
   const auto launch = generate_cuda(plan, "tile").launches.at(0);
-  check(launch.grid_x == 2 && launch.block_x == 256 && launch.shared_bytes == 2 * 1024 * sizeof(float),
-        "a 64x64 tile launches a block per tile with both operand tiles shared");
+  check(launch.grid_x == 2 && launch.block_x == 256 && launch.shared_bytes == 4 * 1024 * sizeof(float),
+        "a 64x64 tile launches a block per tile with both double-buffered operand tiles shared");
 
   auto bound = [](const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); };
   auto count = [](const Linearizer &l, Op op) {
@@ -2900,22 +2900,22 @@ static void shared_tile_plans() {
     check(s.loops.size() == 3 && s.local == 2 && bound(s.loops[0]) == 2 && bound(s.loops[1]) == 16 &&
               bound(s.loops[2]) == 16 && s.iterations == 512 && s.output_numel == 64 * 128,
           "a tile's stage loops are its blocks and its two local digits");
-    check(s.dealt.empty() && shared_stores(whole) == 4 * 4 && count(whole, Op::INDEX) == 2 * 4 &&
-              s.shared_steps.size() == 2 && bound(s.shared_steps[0]) == 16 && bound(s.shared_steps[1]) == 5 &&
-              s.shared_floats == 2048 && count(whole, Op::DEFINE_SHARED) == 2 && count(whole, Op::BARRIER) == 4 &&
-              count(whole, Op::DEFINE_ACC) == 16 && !s.reduction,
-          "a tile copies each chunk's operand tiles, the last chunk's as a whole chunk's");
+    check(s.dealt.empty() && shared_stores(whole) == 3 * 8 && count(whole, Op::INDEX) == 2 * 4 &&
+              s.shared_steps.size() == 3 && bound(s.shared_steps[0]) == 16 && bound(s.shared_steps[1]) == 16 &&
+              bound(s.shared_steps[2]) == 5 && s.shared_floats == 4096 && count(whole, Op::DEFINE_SHARED) == 4 &&
+              count(whole, Op::BARRIER) == 3 && count(whole, Op::DEFINE_ACC) == 16 && !s.reduction,
+          "a double-buffered tile overlaps chunk loads with compute using one barrier per chunk");
   }
   stage.schedule = shared_tile(stage, 4, 10);
   Linearizer lin;
   lin.linearize(plan, genType::CUDA);
   validate_stages(lin, "tile");
   const auto &spec = lin.stage_specs.at(0);
-  check(spec.dealt.size() == 4 && bound(spec.dealt[0]) == 640 && bound(spec.dealt[1]) == 640 &&
-            bound(spec.dealt[2]) == 448 && bound(spec.dealt[3]) == 448 && shared_stores(lin) == 4 &&
-            count(lin, Op::INDEX) == 0 && spec.shared_steps.size() == 2 && bound(spec.shared_steps[0]) == 10 &&
-            bound(spec.shared_steps[1]) == 7 && spec.shared_floats == 1280 && count(lin, Op::BARRIER) == 4,
-        "threads that cannot split a tile evenly deal it in a loop, the last chunk's cut to its steps");
+  check(spec.dealt.size() == 8 && bound(spec.dealt[0]) == 640 && bound(spec.dealt[1]) == 640 &&
+            bound(spec.dealt[6]) == 448 && bound(spec.dealt[7]) == 448 && shared_stores(lin) == 8 &&
+            count(lin, Op::INDEX) == 0 && spec.shared_steps.size() == 4 && bound(spec.shared_steps[0]) == 10 &&
+            bound(spec.shared_steps[3]) == 7 && spec.shared_floats == 2560 && count(lin, Op::BARRIER) == 4,
+        "threads that cannot split a tile evenly deal it in a loop, double-buffered with one barrier per chunk");
   auto nth = [](Linearizer &l, Op op, size_t skip, bool shared_store = false) {
     for (auto &u : l.iops)
       if (u->op == op && (!shared_store || u->src[0]->op == Op::DEFINE_SHARED) && skip-- == 0)
@@ -2951,7 +2951,7 @@ static void shared_tile_plans() {
     insert(l, around ? *(std::find(l.iops.begin(), l.iops.end(), barrier) + 1) : barrier, {end});
   };
   auto dealt_index = [&](Linearizer &l, bool own) {
-    const IOpPtr f = l.stage_specs[0].dealt.at(2);
+    const IOpPtr f = l.stage_specs[0].dealt.at(6);
     IOpPtr copy;
     bool inside = false;
     for (auto &u : l.iops) {
@@ -3034,7 +3034,13 @@ static void shared_tile_plans() {
   const std::pair<const char *, Mutation> broken[] = {
       {"a shared array one float short", [&](Linearizer &l) { nth(l, Op::DEFINE_SHARED, 0)->arg = 639; }},
       {"no barrier between the copies and the steps", [&](Linearizer &l) { blank(nth(l, Op::BARRIER, 0)); }},
-      {"no barrier before the next chunk's copies", [&](Linearizer &l) { blank(nth(l, Op::BARRIER, 1)); }},
+      {"no barrier between double-buffered halves", [&](Linearizer &l) { blank(nth(l, Op::BARRIER, 1)); }},
+      {"no barrier before the next pair's copies", [&](Linearizer &l) { blank(nth(l, Op::BARRIER, 2)); }},
+      {"DEFINE_SHARED inside an inner loop", [&](Linearizer &l) {
+         auto inner = make(Op::DEFINE_SHARED, Dtype::FLOAT, {}, 16);
+         insert(l, nth(l, Op::BARRIER, 1), {inner});
+         l.stage_specs[0].shared_floats += 16;
+       }},
       {"a tile nobody copies", [&](Linearizer &l) { blank(nth(l, Op::STORE, 0, true)); }},
       {"a tile copied in part", [&](Linearizer &l) {
          auto fewer = make(Op::CONST, Dtype::INT, {}, 600);
@@ -3047,7 +3053,7 @@ static void shared_tile_plans() {
        [](Linearizer &l) { l.stage_specs[0].dealt.push_back(l.stage_specs[0].shared_steps[0]); }},
       {"a shared index that reads the loop over chunks", [&](Linearizer &l) {
          for (auto &u : l.iops)
-           if (u->op == Op::LOOP && std::get<int>(u->src[0]->arg) == 3) {
+           if (u->op == Op::LOOP && std::get<int>(u->src[0]->arg) == 1) {
              nth(l, Op::STORE, 0, true)->src[1] = u;
              return;
            }
@@ -3064,7 +3070,7 @@ static void shared_tile_plans() {
       {"more local loops than loops", [](Linearizer &l) { l.stage_specs[0].local = 4; }},
       {"a barrier inside a dealt loop", [&](Linearizer &l) {
          for (auto &u : l.iops)
-           if (u->op == Op::LOOP && std::get<int>(u->src[0]->arg) == 3) {
+           if (u->op == Op::LOOP && std::get<int>(u->src[0]->arg) == 1) {
              l.stage_specs[0].dealt.push_back(u);
              return;
            }
@@ -3166,8 +3172,8 @@ static void shared_tile_plans() {
     validate_stages(in_place, "tile");
     const auto viewed_launch = generate_cuda(viewed, "tile").launches.at(0);
     check(viewed_launch.grid_x == 2 && viewed_launch.block_x == 256 &&
-              viewed_launch.shared_bytes == 2 * 1024 * sizeof(float) &&
-              in_place.stage_specs.at(0).shared_floats == 2048,
+              viewed_launch.shared_bytes == 4 * 1024 * sizeof(float) &&
+              in_place.stage_specs.at(0).shared_floats == 4096,
           "a transposed operand's tile launches as the plain matmul's");
   }
   auto reduction = plan_of(sum(t({64, 40}), {1}), genType::CUDA);
@@ -3414,7 +3420,7 @@ static void padded_plans() {
     rejects([&] { validate_plan(plan, backend); },
             "a padded tile on backend " + std::to_string(static_cast<int>(backend)));
   const auto launch = generate_cuda(plan, "tile").launches.at(0);
-  check(launch.grid_x == 81 && launch.block_x == 256 && launch.shared_bytes == 2 * 1024 * sizeof(float) &&
+  check(launch.grid_x == 81 && launch.block_x == 256 && launch.shared_bytes == 4 * 1024 * sizeof(float) &&
             launch.output_numel == 520 * 517,
         "a padded tile launches a block per tile of the padded output");
   auto bound = [](const IOpPtr &loop) { return std::get<int>(loop->src[0]->arg); };
@@ -3458,9 +3464,9 @@ static void padded_plans() {
           "a padded tile's stage loops are the blocks of the padded output and two local digits");
     check(stores == 16 && masked && columns.size() == 4 && rows.size() == 4,
           "each lane's store is masked by its column's and its row's INDEX");
-    check(copies == 16 && selected && selects == 8 + 8 + 2 * 8 && spec.dealt.empty() &&
-              spec.shared_floats == 2048,
-          "each copy into a padded tile loads through an INDEX");
+    check(copies == 32 && selected && selects == 8 + 8 + 8 + 2 * 8 + 8 && spec.dealt.empty() &&
+              spec.shared_floats == 4096,
+          "each copy into a double-buffered padded tile loads through an INDEX");
   }
   {
     auto rows_only = plan_of(matmul(t({100, 40}), t({40, 64})), genType::CUDA);
@@ -3475,7 +3481,7 @@ static void padded_plans() {
       if (lin.iops[i]->op == Op::STORE && lin.iops[i]->src[0]->op == Op::DEFINE_GLOBAL)
         operands = lin.iops[i]->src.size();
     }
-    check(operands == 4 && selects == 1 + 1 + 2 + 1 && spec.dealt.empty() && spec.iterations == 7 * 4 * 256 && generate_cuda(rows_only, "tile").launches.at(0).grid_x == 28,
+    check(operands == 4 && selects == 1 + 1 + 3 + 1 && spec.dealt.empty() && spec.iterations == 7 * 4 * 256 && generate_cuda(rows_only, "tile").launches.at(0).grid_x == 28,
           "a tile padded along M selects rows only");
   }
   stage.schedule = {};

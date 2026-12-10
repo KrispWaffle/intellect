@@ -197,7 +197,7 @@ static void verification() {
     tile.plan.stages.at(0).schedule = shared_tile(tile.plan.stages[0],4);
     render_test_plan(tile);
     check(tile.launches.at(0).grid_x == 2 && tile.launches[0].block_x == 256 &&
-          tile.launches[0].shared_bytes == 8192 && prepare_cuda_access(tile,{.reuse_scratch = true})->verified_access(),
+          tile.launches[0].shared_bytes == 16384 && prepare_cuda_access(tile,{.reuse_scratch = true})->verified_access(),
           "a shared tile launch");
     using Mutation = std::function<void(GeneratedKernel &)>;
     const std::pair<const char *, Mutation> tampers[] = {
@@ -328,7 +328,7 @@ static void verification() {
   auto b = std::make_shared<Tensor>(std::vector<int>{17,17},std::vector<float>(289,2));
   auto tile = force_test_tiles(generate(matmul(a,b),{genType::CUDA}));
   check(tile.launches.size() == 1 && tile.launches[0].grid_x == 4 && tile.launches[0].block_x == 256 &&
-        tile.launches[0].shared_bytes == 2048 && tile.launches[0].output_numel == 289 &&
+        tile.launches[0].shared_bytes == 4096 && tile.launches[0].output_numel == 289 &&
         prepare_cuda_access(tile,{.reuse_scratch = true})->verified_access(), "verified padded tile source");
   for (int mutation = 0; mutation < 5; ++mutation) {
     auto bad = tile;

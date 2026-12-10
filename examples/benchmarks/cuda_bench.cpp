@@ -567,9 +567,13 @@ void launched_stages(Variant &v, const std::string &name) {
     if (tile.edge) {
       const auto &out = stage.value->shape;
       const uint64_t rows = out[out.size() - 2], columns = out.back(), edge = tile.edge;
+      const uint64_t single_floats = 2ull * tile.edge * tile.steps;
+      const uint64_t k = static_cast<uint64_t>(stage.compute->src[0]->shape.back());
+      const uint64_t total_chunks = (k + tile.steps - 1) / tile.steps;
+      const uint64_t buffers = (total_chunks >= 2 && 2 * single_floats <= 12288) ? 2 : 1;
       if (l.block_x != 256 ||
           l.grid_x != n / (rows * columns) * ((rows + edge - 1) / edge) * ((columns + edge - 1) / edge) ||
-          l.shared_bytes != 2ull * tile.edge * tile.steps * sizeof(float))
+          l.shared_bytes != buffers * single_floats * sizeof(float))
         throw std::runtime_error(name + ": tile launch geometry is not canonical");
     }
     if (s.kind == ScheduleKind::Scalar && !groups_steps(s) && !block_local(s) &&
