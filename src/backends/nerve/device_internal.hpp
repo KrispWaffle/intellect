@@ -79,7 +79,7 @@ struct Gpu {
   std::mutex mutex;
   std::uint32_t sass_version = 0;
   std::uint32_t stack_bytes = 0;
-  std::uint64_t compute_submissions = 0, copy_submissions = 0;
+  std::uint64_t compute_submissions = 0, copy_submissions = 0, cache_invalidations = 0;
   // Set when the host writes code, launch descriptors or constant buffers,
   // which the GPU may hold in its caches; the next launch drops them first.
   // Those writes go through write-combined mappings, and a fence empties only
@@ -103,6 +103,7 @@ struct Gpu {
   std::string warp_error(const Work &running, size_t stage);
   std::uint64_t finished_stages_signal() const;
   static constexpr std::uint64_t shared_window = 0x729400000000ull, stack_window = 0x729300000000ull;
+  static constexpr std::uint64_t staging_chunk_bytes = 8u << 20;
 
 private:
   struct Channel {
@@ -132,7 +133,7 @@ private:
   Control finished_stages;
   bool poisoned = false;
   std::string poison;
-  static constexpr std::uint32_t command_slots = 64;
+  static constexpr std::uint32_t command_slots = 64, copy_command_slots = 2;
   std::uint32_t submitted = 0, finished = 0, copies = 0;
   std::shared_ptr<const Work> submissions[command_slots];
 
@@ -155,7 +156,7 @@ private:
   void finish(std::uint32_t sequence);
   void drain_before_free() noexcept;
   void wait(unsigned slot, std::uint32_t sequence);
-  void copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes);
+  std::uint32_t queue_copy(std::uint64_t to, std::uint64_t from, std::uint32_t bytes, unsigned slot);
 };
 
 struct Unavailable : std::runtime_error {

@@ -5,18 +5,21 @@
 #include "backends/nerve/jit.hpp"
 #include <cstdint>
 #include <memory>
+#include <source_location>
 #include <span>
 #include <string>
 #include <vector>
 
 namespace nerve_detail {
 struct ProgramAccess {
+  static NerveKernel compile(GeneratedKernel, const NerveOptions &, bool dual_chains,
+                             std::source_location where = std::source_location::current());
   static std::shared_ptr<Gpu> state(const NerveContext &);
   static bool has_launches(const NerveKernel &);
   static const std::vector<Work::Stage> &stages(const NerveKernel &);
   static void link(NerveKernel &, std::uint32_t offset, const NerveKernel *next);
-  static void rewrite(NerveKernel &, size_t argument, std::uint64_t address);
-  static void run(const NerveKernel &first, const std::shared_ptr<const Work> &work);
+  static void bind(NerveKernel &, unsigned chain, size_t argument, std::uint64_t address);
+  static void run(const NerveKernel &first, const std::shared_ptr<const Work> &work, unsigned chain = 0);
   static void clear_stamps(const NerveKernel &);
   static std::uint64_t start_ns(const NerveKernel &);
   // Returns the last launch's end.

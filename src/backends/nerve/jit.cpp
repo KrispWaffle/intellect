@@ -187,6 +187,7 @@ struct NerveKernel::Impl {
   Memory stamps;
   NerveTimings timings;
   std::uint64_t blocks_at = 0, stride = 0;
+  unsigned chains = 1;
   struct Arguments {
     std::uint64_t at;
     std::vector<std::uint32_t> offsets;
@@ -258,7 +259,9 @@ struct NerveKernel::Impl {
     own_inputs_and_output = true;
   }
 
-  void load(const Cubin &cubin, bool timed) {
+  std::uint64_t chain_offset(unsigned chain) const { return blocks_at + chain * stride * launches.size(); }
+
+  void load(const Cubin &cubin, bool timed, bool dual_chains) {
     const auto &bindings = kernel.bindings;
     const Generation &generation = *state->generation;
     const qmd::Format &format = *generation.descriptor;
@@ -297,8 +300,10 @@ struct NerveKernel::Impl {
     stride = 0;
     for (const KernelLaunch *launch : active)
       stride = std::max(stride, qmd_bytes + round_up(cubin.kernels.at(launch->entry_name).constant0.size(), 256));
+    chains = dual_chains ? 2u : 1u;
     blocks_at = cubin.image.size();
-    control = state->take_control(blocks_at + stride * active.size(), 4096);
+    const std::uint64_t chain_bytes = stride * active.size();
+    control = state->take_control(blocks_at + chain_bytes * chains, 4096);
     if (timed && !active.empty()) stamps = state->allocate_pinned(sizeof(Stamp) * (active.size() + 1));
     std::memcpy(control.host, cubin.image.data(), cubin.image.size());
     cubin.relocate(control.host, control.address);
@@ -309,17 +314,18 @@ struct NerveKernel::Impl {
     }
     work = std::make_shared<const Work>(std::move(runs));
 
-    std::vector<std::uint8_t> blocks(stride * active.size(), 0);
+    std::vector<std::uint8_t> blocks(chain_bytes * chains, 0);
     for (size_t i = 0; i < active.size(); ++i) {
       const KernelLaunch &launch = *active[i];
       const CubinKernel &k = cubin.kernels.at(launch.entry_name);
-      const std::uint64_t descriptor_address = control.address + blocks_at + i * stride;
-      const std::uint64_t constants_address = descriptor_address + qmd_bytes, code = control.address + k.text_offset;
+      const std::uint64_t code = control.address + k.text_offset;
       std::uint8_t *constants = blocks.data() + i * stride + qmd_bytes;
       std::memcpy(constants, k.constant0.data(), k.constant0.size());
       write_driver_parameters(constants, generation.parameters, launch);
       for (size_t a = 0; a < bindings.size(); ++a)
         std::memcpy(constants + k.argument_base + k.argument_offsets[a], &bound[a], 8);
+      for (unsigned c = 1; c < chains; ++c)
+        std::memcpy(constants + c * chain_bytes, constants, k.constant0.size());
       launches.push_back({qmd_bytes + k.argument_base, k.argument_offsets, k.constant0.size()});
 
       const std::uint64_t shared = round_up(std::uint64_t(shared_reserved_bytes) + k.static_shared_bytes + launch.shared_bytes, 128);
@@ -350,15 +356,11 @@ struct NerveKernel::Impl {
           fail(launch.entry_name + " uses constant buffer " + std::to_string(index));
         bind_constants(q.data(), format, index, address, bytes);
       };
-      constant_buffer(0, constants_address, k.constant0.size());
       for (const auto *list : {&cubin.constants, &k.constants})
         for (const CubinConstants &c : *list) constant_buffer(c.index, control.address + c.offset, c.bytes);
       write_when_finished(q.data(), format.release0, state->finished_stages_signal(), static_cast<std::uint32_t>(i + 1),
                           qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
-      if (i + 1 < active.size()) {
-        start_next(q.data(), format, descriptor_address + stride, descriptor_address + stride + qmd_bytes,
-                   cubin.kernels.at(active[i + 1]->entry_name).constant0.size());
-      } else {
+      if (i + 1 == active.size()) {
         const std::uint32_t once_the_host_sees_its_writes = qmd::CWD_MEMBAR_TYPE_L1_SYSMEMBAR;
         set(q.data(), format.cwd_membar_type, once_the_host_sees_its_writes);
       }
@@ -366,22 +368,35 @@ struct NerveKernel::Impl {
       if (stamps.address)
         write_when_finished(q.data(), format.release1, stamps.address + (i + 1) * sizeof(Stamp), end_payload(i),
                             qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_FOUR_WORDS);
-      std::memcpy(blocks.data() + i * stride, q.data(), qmd_bytes);
+      for (unsigned c = 0; c < chains; ++c) {
+        const std::uint64_t at = c * chain_bytes + i * stride, descriptor_address = control.address + blocks_at + at;
+        constant_buffer(0, descriptor_address + qmd_bytes, k.constant0.size());
+        if (i + 1 < active.size())
+          start_next(q.data(), format, descriptor_address + stride, descriptor_address + stride + qmd_bytes,
+                     cubin.kernels.at(active[i + 1]->entry_name).constant0.size());
+        std::memcpy(blocks.data() + at, q.data(), qmd_bytes);
+      }
     }
     if (!blocks.empty()) std::memcpy(control.host + blocks_at, blocks.data(), blocks.size());
     _mm_sfence();
     state->caches_stale = true;
   }
 
+  void bind(unsigned chain, size_t a, std::uint64_t address) {
+    if (chain >= chains) fail("binds chain " + std::to_string(chain) + " of a kernel with " + std::to_string(chains));
+    for (size_t i = 0; i < launches.size(); ++i)
+      std::memcpy(control.host + chain_offset(chain) + i * stride + launches[i].at + launches[i].offsets[a], &address, 8);
+  }
   void rewrite(size_t a, std::uint64_t address) {
     if (address == bound[a]) return;
     state->drain();
-    for (size_t i = 0; i < launches.size(); ++i)
-      std::memcpy(control.host + blocks_at + i * stride + launches[i].at + launches[i].offsets[a], &address, 8);
+    bind(0, a, address);
     bound[a] = address;
     state->caches_stale = true;
   }
-  void start(const std::shared_ptr<const Work> &runs) const { state->launch(control.address + blocks_at, runs, stamps.address); }
+  void start(const std::shared_ptr<const Work> &runs, unsigned chain = 0) const {
+    state->launch(control.address + chain_offset(chain), runs, stamps.address);
+  }
   void clear_stamps() const {
     if (stamps.host) std::memset(stamps.host, 0, sizeof(Stamp) * (launches.size() + 1));
   }
@@ -426,10 +441,15 @@ const NerveKernel::Impl &NerveKernel::checked() const {
 }
 
 NerveKernel NerveKernel::compile(GeneratedKernel kernel, const NerveOptions &options, std::source_location where) {
+  return ProgramAccess::compile(std::move(kernel), options, false, where);
+}
+
+NerveKernel nerve_detail::ProgramAccess::compile(GeneratedKernel kernel, const NerveOptions &options, bool dual_chains,
+                                                 std::source_location where) {
   source_capture::Site site(where);
   if (kernel.backend != genType::CUDA) reject("NerveKernel needs a CUDA kernel");
   if (kernel.bindings.empty() || kernel.bindings.back().role != BufferRole::Output) reject("kernel has no output binding");
-  auto impl = std::make_unique<Impl>();
+  auto impl = std::make_unique<NerveKernel::Impl>();
   impl->state = options.context ? options.context->checked() : NerveContext::create(options.device).checked();
   impl->kernel = std::move(kernel);
   impl->replacements.resize(impl->kernel.bindings.size());
@@ -439,7 +459,7 @@ NerveKernel NerveKernel::compile(GeneratedKernel kernel, const NerveOptions &opt
   {
     std::lock_guard lock(impl->state->mutex);
     impl->state->throw_if_poisoned();
-    impl->load(cubin, options.stage_timing);
+    impl->load(cubin, options.stage_timing, dual_chains);
   }
   impl->capture.id = source_capture::compiled(impl->kernel);
   return NerveKernel(std::move(impl));
@@ -570,29 +590,35 @@ const std::vector<Work::Stage> &ProgramAccess::stages(const NerveKernel &kernel)
 
 void ProgramAccess::link(NerveKernel &kernel, std::uint32_t offset, const NerveKernel *next) {
   NerveKernel::Impl &k = *kernel.impl;
+  if (next && next->impl->chains != k.chains) fail("links kernels with different numbers of launch chains");
   const qmd::Format &format = *k.state->generation->descriptor;
   std::vector<std::uint32_t> q(format.words);
-  for (size_t i = 0; i < k.launches.size(); ++i) {
-    std::uint8_t *descriptor = k.control.host + k.blocks_at + i * k.stride;
-    std::memcpy(q.data(), descriptor, q.size() * 4);
-    if (next && i + 1 == k.launches.size()) {
-      const NerveKernel::Impl &n = *next->impl;
-      const std::uint64_t first = n.control.address + n.blocks_at;
-      start_next(q.data(), format, first, first + descriptor_bytes(format), n.launches.front().constant_bytes);
+  for (unsigned c = 0; c < k.chains; ++c)
+    for (size_t i = 0; i < k.launches.size(); ++i) {
+      std::uint8_t *descriptor = k.control.host + k.chain_offset(c) + i * k.stride;
+      std::memcpy(q.data(), descriptor, q.size() * 4);
+      if (next && i + 1 == k.launches.size()) {
+        const NerveKernel::Impl &n = *next->impl;
+        const std::uint64_t first = n.control.address + n.chain_offset(c);
+        start_next(q.data(), format, first, first + descriptor_bytes(format), n.launches.front().constant_bytes);
+      }
+      write_when_finished(q.data(), format.release0, k.state->finished_stages_signal(), static_cast<std::uint32_t>(offset + i + 1),
+                          qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
+      std::memcpy(descriptor, q.data(), q.size() * 4);
     }
-    write_when_finished(q.data(), format.release0, k.state->finished_stages_signal(), static_cast<std::uint32_t>(offset + i + 1),
-                        qmd::RELEASE_STRUCTURE_SIZE_SEMAPHORE_ONE_WORD);
-    std::memcpy(descriptor, q.data(), q.size() * 4);
-  }
   _mm_sfence();
   k.state->caches_stale = true;
 }
 
-void ProgramAccess::rewrite(NerveKernel &kernel, size_t argument, std::uint64_t address) {
-  kernel.impl->rewrite(argument, address);
+void ProgramAccess::bind(NerveKernel &kernel, unsigned chain, size_t argument, std::uint64_t address) {
+  kernel.impl->bind(chain, argument, address);
+  _mm_sfence();
+  kernel.impl->state->caches_stale = true;
 }
 
-void ProgramAccess::run(const NerveKernel &first, const std::shared_ptr<const Work> &work) { first.impl->start(work); }
+void ProgramAccess::run(const NerveKernel &first, const std::shared_ptr<const Work> &work, unsigned chain) {
+  first.impl->start(work, chain);
+}
 
 void ProgramAccess::clear_stamps(const NerveKernel &kernel) { kernel.impl->clear_stamps(); }
 

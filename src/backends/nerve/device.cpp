@@ -10,6 +10,7 @@ namespace {
 #if INTELLECT_ENABLE_NERVE
 #include "backends/nerve/abi.hpp"
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdlib>
@@ -46,7 +47,7 @@ constexpr Generation generations[] = {
 };
 
 constexpr std::uint64_t page = 4096, huge_page = 2u << 20;
-constexpr std::uint64_t slab_bytes = 2u << 20, staging_bytes = 8u << 20;
+constexpr std::uint64_t slab_bytes = 2u << 20;
 constexpr std::uint32_t ring_entries = 1024, command_slot_bytes = 128;
 // Channel semaphores only reach 40 bit addresses, so everything stays below that.
 constexpr std::uint64_t address_base = 0x1000000000ull, address_bytes = (1ull << 40) - address_base;
@@ -599,7 +600,7 @@ void Gpu::bring_up() {
   share = rm_alloc(group, FERMI_CONTEXT_SHARE_A, &share_params, "creating a context share");
 
   open_channel(compute, generation->compute, command_slots);
-  open_channel(copy, generation->copy, 1);
+  open_channel(copy, generation->copy, copy_command_slots);
   NV83DE_ALLOC_PARAMETERS attach{0, root, compute.object};
   debugger = rm_alloc(device, GT200_DEBUGGER, &attach, "attaching a debugger");
   NVA06C_CTRL_GPFIFO_SCHEDULE_PARAMS schedule{};
@@ -609,7 +610,7 @@ void Gpu::bring_up() {
   signal = allocate_pinned(page);
   finished_stages = take_control(64, 64);
   std::memset(finished_stages.host, 0, 64);
-  staging = allocate_pinned(staging_bytes);
+  staging = allocate_pinned(2 * staging_chunk_bytes);
 }
 
 void Gpu::close() noexcept {
@@ -674,12 +675,12 @@ void Gpu::submit(Channel &c, std::uint64_t address, std::uint32_t words) {
 }
 
 void Gpu::wait(unsigned slot, std::uint32_t sequence) {
-  const volatile std::uint32_t *signals = reinterpret_cast<const volatile std::uint32_t *>(signal.host);
+  auto *signals = reinterpret_cast<std::uint32_t *>(signal.host);
   constexpr std::uint32_t spins_per_error_check = 1024;
   constexpr auto spin_before_yielding = std::chrono::milliseconds(1);
   std::chrono::steady_clock::time_point yield_from;
   for (std::uint32_t spins = 1;; ++spins) {
-    if (static_cast<std::int32_t>(signals[slot] - sequence) >= 0) return;
+    if (static_cast<std::int32_t>(std::atomic_ref<std::uint32_t>(signals[slot]).load(std::memory_order_acquire) - sequence) >= 0) return;
     _mm_pause();
     if (spins % spins_per_error_check) continue;
     for (const Channel *c : {&compute, &copy}) {
@@ -688,7 +689,7 @@ void Gpu::wait(unsigned slot, std::uint32_t sequence) {
       if (!error.status) continue;
       poisoned = true;
       // The channel stops at a fault, so the oldest unfinished submission faulted.
-      const std::uint32_t oldest = signals[compute_slot] + 1;
+      const std::uint32_t oldest = std::atomic_ref<std::uint32_t>(signals[compute_slot]).load(std::memory_order_relaxed) + 1;
       const bool queued = c == &compute && static_cast<std::int32_t>(submitted - oldest) >= 0;
       const Work none{c == &compute ? "computing" : "copying", {}};
       const Work &running = queued ? *submissions[oldest % command_slots] : none;
@@ -787,10 +788,12 @@ void Gpu::queue(const Commands &body, const std::shared_ptr<const Work> &work, b
 
 void Gpu::launch(std::uint64_t descriptor, const std::shared_ptr<const Work> &work, std::uint64_t start_stamp) {
   Commands c;
-  if (caches_stale)
+  if (caches_stale) {
+    ++cache_invalidations;
     c.add(SUBCHANNEL_COMPUTE, NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI,
           {NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_INSTRUCTION | NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_GLOBAL_DATA |
            NVC6C0_INVALIDATE_SHADER_CACHES_NO_WFI_CONSTANT});
+  }
   if (start_stamp)
     c.add(SUBCHANNEL_HOST, NVC56F_SEM_ADDR_LO,
           {low(start_stamp), high(start_stamp), start_stamp_payload, 0,
@@ -828,7 +831,7 @@ void Gpu::drain_before_free() noexcept {
 
 std::uint64_t Gpu::finished_stages_signal() const { return finished_stages.address; }
 
-void Gpu::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes) {
+std::uint32_t Gpu::queue_copy(std::uint64_t to, std::uint64_t from, std::uint32_t bytes, unsigned slot) {
   const std::uint64_t released = signal.address + copy_slot * 4;
   const std::uint32_t sequence = ++copies;
   Commands c;
@@ -840,27 +843,48 @@ void Gpu::copy_bytes(std::uint64_t to, std::uint64_t from, std::uint32_t bytes) 
         {NVC6B5_LAUNCH_DMA_DATA_TRANSFER_TYPE_NON_PIPELINED | NVC6B5_LAUNCH_DMA_FLUSH_ENABLE |
          NVC6B5_LAUNCH_DMA_SEMAPHORE_TYPE_RELEASE_ONE_WORD | NVC6B5_LAUNCH_DMA_SRC_MEMORY_LAYOUT_PITCH |
          NVC6B5_LAUNCH_DMA_DST_MEMORY_LAYOUT_PITCH});
-  std::memcpy(copy.commands.host, c.words, c.count * 4);
-  submit(copy, copy.commands.address, c.count);
+  const std::uint64_t at = slot * command_slot_bytes;
+  std::memcpy(copy.commands.host + at, c.words, c.count * 4);
+  submit(copy, copy.commands.address + at, c.count);
   copy.bound = true;
   ++copy_submissions;
-  wait(copy_slot, sequence);
+  return sequence;
 }
 
 void Gpu::upload(std::uint64_t address, const void *data, std::uint64_t bytes) {
   drain();
-  for (std::uint64_t done = 0; done < bytes; done += staging.bytes) {
-    const std::uint64_t part = std::min(staging.bytes, bytes - done);
-    std::memcpy(staging.host, static_cast<const std::uint8_t *>(data) + done, part);
-    copy_bytes(address + done, staging.address, static_cast<std::uint32_t>(part));
+  if (!bytes) return;
+  const auto *from = static_cast<const std::uint8_t *>(data);
+  std::uint32_t queued[2] = {};
+  std::uint64_t k = 0;
+  for (std::uint64_t done = 0; done < bytes; done += staging_chunk_bytes, ++k) {
+    const unsigned half = k % 2;
+    const std::uint64_t part = std::min(staging_chunk_bytes, bytes - done);
+    if (k >= 2) wait(copy_slot, queued[half]);
+    std::memcpy(staging.host + half * staging_chunk_bytes, from + done, part);
+    queued[half] = queue_copy(address + done, staging.address + half * staging_chunk_bytes, static_cast<std::uint32_t>(part), half);
   }
+  wait(copy_slot, copies);
 }
+
 void Gpu::download(void *data, std::uint64_t address, std::uint64_t bytes) {
   drain();
-  for (std::uint64_t done = 0; done < bytes; done += staging.bytes) {
-    const std::uint64_t part = std::min(staging.bytes, bytes - done);
-    copy_bytes(staging.address, address + done, static_cast<std::uint32_t>(part));
-    std::memcpy(static_cast<std::uint8_t *>(data) + done, staging.host, part);
+  if (!bytes) return;
+  auto *to = static_cast<std::uint8_t *>(data);
+  const std::uint64_t chunks = (bytes - 1) / staging_chunk_bytes + 1;
+  std::uint32_t queued[2] = {};
+  auto part = [&](std::uint64_t k) { return std::min(staging_chunk_bytes, bytes - k * staging_chunk_bytes); };
+  auto queue = [&](std::uint64_t k) {
+    const unsigned half = k % 2;
+    queued[half] = queue_copy(staging.address + half * staging_chunk_bytes, address + k * staging_chunk_bytes,
+                              static_cast<std::uint32_t>(part(k)), half);
+  };
+  for (std::uint64_t k = 0; k < std::min<std::uint64_t>(chunks, 2); ++k) queue(k);
+  for (std::uint64_t k = 0; k < chunks; ++k) {
+    const unsigned half = k % 2;
+    wait(copy_slot, queued[half]);
+    std::memcpy(to + k * staging_chunk_bytes, staging.host + half * staging_chunk_bytes, part(k));
+    if (k + 2 < chunks) queue(k + 2);
   }
 }
 

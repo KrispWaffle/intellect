@@ -5,6 +5,7 @@
 #include "backends/nerve/program_internal.hpp"
 #include "runtime/capture_hooks.hpp"
 #include "runtime/program.hpp"
+#include "runtime/program_storage.hpp"
 #include "support/check.hpp"
 #include "support/cuda_ops.hpp"
 #include "support/cuda_poison.hpp"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -166,20 +168,21 @@ static void many_pointer_arguments() {
 
 static void transfers() {
   NerveContext &context = shared_context();
-  const size_t staging = (8u << 20) / sizeof(float);
-  for (size_t count : {size_t(1), size_t(1023), size_t(1025), staging - 1, staging, staging + 1, 3 * staging + 17}) {
+  const size_t staging = nerve_detail::Gpu::staging_chunk_bytes / sizeof(float);
+  for (size_t count : {size_t(1), size_t(1023), size_t(1025), staging - 1, staging, staging + 1, 2 * staging - 1, 2 * staging,
+                       2 * staging + 1, 3 * staging + 17, 4 * staging + 3}) {
     const std::string name = "a buffer of " + std::to_string(count);
     auto buffer = context.allocate({static_cast<int>(count)});
     check(!buffer.initialized() && buffer.numel() == count && buffer.byte_size() == count * 4, name + " starts uninitialized");
     rejects_exactly<std::logic_error>([&] { std::vector<float> out(count); buffer.download(out); }, name + " download before upload",
                                       "nerve: ");
     std::vector<float> values(count), back(count, -1.0f);
-    for (size_t i = 0; i < count; ++i) values[i] = static_cast<float>(i % 65521) * 0.25f + 1.0f;
+    for (size_t i = 0; i < count; ++i) values[i] = std::bit_cast<float>(0x3f800000u + static_cast<std::uint32_t>(i));
     buffer.upload(values);
     check(buffer.initialized(), name + " is initialized by upload");
     buffer.download(back);
     check(values == back, name + " comes back intact");
-    for (float &v : values) v = -v;
+    for (size_t i = 0; i < count; ++i) values[i] = std::bit_cast<float>(0xc0000000u + static_cast<std::uint32_t>(i) * 3u);
     buffer.upload(values);
     buffer.download(back);
     check(values == back, name + " comes back intact after an overwrite");
@@ -1034,6 +1037,57 @@ extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *ou
   check(error.find("bump") == std::string::npos, "the error names no kernel queued around it: " + error);
 }
 
+static void narrow_transfers() {
+  const size_t count = 2 * nerve_detail::Gpu::staging_chunk_bytes + 3;
+  std::vector<std::uint8_t> bytes(count);
+  for (size_t i = 0; i < count; ++i)
+    bytes[i] = static_cast<std::uint8_t>((static_cast<std::uint32_t>(i) * 2654435761u) >> 24 ^ (i >> 16));
+  auto x = packed({static_cast<int>(count)}, StorageType::U8, bytes);
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = shared_context();
+  auto kernel = Kernel::compile(x * tensor(2.0f), options);
+  const auto got = kernel.run();
+  check(got.size() == count, "a u8 multi-chunk input's result size");
+  size_t wrong = 0;
+  for (size_t i = 0; i < count; ++i) wrong += got[i] != 2.0f * bytes[i];
+  check(wrong == 0, std::to_string(wrong) + " elements of a u8 input of 16 MiB and 3 bytes came back wrong");
+}
+
+static void transfers_after_queued_fault() {
+  const size_t count = 2 * nerve_detail::Gpu::staging_chunk_bytes / sizeof(float) + 5;
+  for (bool upload : {false, true}) {
+    NerveContext context = NerveContext::create();
+    NerveOptions options;
+    options.context = context;
+    auto bad = NerveKernel::compile(two_stages(R"(extern "C" __global__ void kernel_stage_0(const float *in, float *mid, float *out) {
+  mid[0] = in[0];
+}
+extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *out) {
+  volatile float *nowhere = (volatile float *)0x7f0000000000ull;
+  nowhere[threadIdx.x] = mid[0];
+  out[0] = 1.0f;
+})"), options);
+    auto buffer = context.allocate({static_cast<int>(count)});
+    std::vector<float> values(count);
+    for (size_t i = 0; i < count; ++i) values[i] = static_cast<float>(i);
+    buffer.upload(values);
+    auto one = context.allocate({1}), bad_out = context.allocate({1});
+    one.upload(std::vector<float>{1.0f});
+    NerveDeviceInput bad_in[] = {{0, &one}};
+    bad.run_device(bad_in, bad_out);
+    const std::string what = upload ? "an upload of over 16 MiB after a queued fault" : "a download of over 16 MiB after a queued fault";
+    std::vector<float> back(count, std::bit_cast<float>(first_poison));
+    const std::string error = rejects_exactly<std::runtime_error>(
+        [&] { upload ? buffer.upload(values) : buffer.download(back); }, what, "nerve: ");
+    check(error.find("stage kernel_stage_1 faulted writing the page at 0x7f0000000000") != std::string::npos,
+          what + " reports the queued fault: " + error);
+    check(std::all_of(back.begin(), back.end(), [](float v) { return std::bit_cast<std::uint32_t>(v) == first_poison; }),
+          what + " leaves the caller's span untouched");
+    const std::string after = rejects_exactly<std::runtime_error>([&] { downloaded(one); }, what + ", then a download", "nerve: ");
+    check(after.find("unusable") != std::string::npos, "the context is unusable after " + what + ": " + after);
+  }
+}
+
 static TensorList half_and_center(const TensorList &in) {
   TensorPtr y = in.at(0);
   for (int step = 0; step < 3; ++step) y = y * tensor(0.5f) + mean(y, {0}, true) - mean(y, {1}, true);
@@ -1194,6 +1248,300 @@ static void program_fault(bool timed) {
     if (other != 4)
       check(error.find(plan.stages[other].kernel.launches.front().entry_name) == std::string::npos,
             "the error names no other stage: " + error);
+}
+
+static bool poisoned_bits(float v) { return std::bit_cast<std::uint32_t>(v) == first_poison; }
+
+static void written(const std::vector<float> &values, const std::string &name) {
+  check(std::none_of(values.begin(), values.end(), poisoned_bits), name + " was written");
+}
+
+static program_detail::ValueId value_of(const program_detail::ProgramPlan &plan, const TensorPtr &input) {
+  for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+    if (plan.values[id].input == input) return id;
+  throw std::runtime_error("the program does not read that tensor");
+}
+
+static std::vector<program_detail::ProgramUpload> every_input(const program_detail::ProgramPlan &plan) {
+  std::vector<program_detail::ProgramUpload> inputs;
+  for (program_detail::ValueId id = 0; id < plan.values.size(); ++id)
+    if (plan.values[id].input) inputs.push_back({id, plan.values[id].input->bytes()});
+  return inputs;
+}
+
+static void swapped_resident_steps() {
+  NerveContext context = NerveContext::create();
+  const auto &device = *nerve_detail::ProgramAccess::state(context);
+  CompileOptions nerve{Device::nerve()};
+  nerve.nerve.context = context;
+  auto adam = [&](const CompileOptions &options) {
+    const bool on_nerve = options.device->kind() == Device::Kind::Nerve;
+    auto w = tensor({3}, {1, 2, 3}), x = tensor({3}, {0.5f, -1, 2});
+    nn::Adam optimizer({w}, 0.1f);
+    auto step = nn::compile_resident(optimizer, sum(w * w * x), options);
+    std::vector<float> seen;
+    std::uint64_t invalidations = 0;
+    for (int i = 0; i < 7; ++i) {
+      x->values()[1] = static_cast<float>(i);
+      seen.push_back(step());
+      if (i == 0) invalidations = device.cache_invalidations;
+    }
+    if (on_nerve)
+      check(device.cache_invalidations == invalidations,
+            "Adam steps after the first drop no GPU cache: " + std::to_string(device.cache_invalidations - invalidations));
+    step.download_state();
+    seen.insert(seen.end(), w->values().begin(), w->values().end());
+    return seen;
+  };
+  equal_bits(adam(nerve), adam(Device::cuda()), "seven Adam steps on alternating launch chains and the parameters after them");
+
+  auto scattering = [&](const CompileOptions &compile, bool in_place_only) {
+    const bool on_nerve = compile.device->kind() == Device::Kind::Nerve;
+    std::vector<float> start(64);
+    for (int i = 0; i < 64; ++i) start[i] = 0.125f * static_cast<float>(i % 11) - 0.5f;
+    auto w = tensor({64}, start), m = zeros({64}), cache = zeros({8, 64});
+    FunctionOptions options(compile);
+    options.resident = true;
+    options.in_place_states = true;
+    options.write_back = in_place_only ? TensorList{cache} : TensorList{w, m, cache};
+    auto step = jit([=](const TensorList &in) -> TensorList {
+      auto x = in.at(0), h = w * x;
+      auto loss = sum(h, {-1}, true) + mean(h * h, {-1}, true);
+      auto next_cache = scatter(cache, in.at(1), reshape(h - mean(h, {-1}, true), {1, 64}));
+      if (in_place_only) return {loss, next_cache};
+      return {loss, w - x * tensor(0.125f), m * tensor(0.5f) + h, next_cache};
+    }, options);
+    auto x = tensor({64}, std::vector<float>(64, 1.0f)), at = tensor({1}, {0});
+    std::vector<float> seen;
+    std::uint64_t invalidations = 0;
+    for (int call = 0; call < 6; ++call) {
+      for (int i = 0; i < 64; ++i) x->values()[i] = 0.25f * static_cast<float>((i + call) % 7) - 0.75f;
+      at->values()[0] = static_cast<float>(call % 8);
+      const auto loss = flat(step({x, at})[0]);
+      seen.insert(seen.end(), loss.begin(), loss.end());
+      if (call == 0) invalidations = device.cache_invalidations;
+    }
+    if (on_nerve) {
+      const auto *plan = FunctionAccess::plan(step, {{64}, {1}});
+      check(plan && plan->stages.size() > 2, "the scattering step has several stages");
+      check(std::any_of(plan->stages.begin(), plan->stages.end(),
+                        [](const auto &stage) { return stage.updates != program_detail::no_value; }),
+            "the scattering step updates its cache in place");
+      check(device.cache_invalidations == invalidations, "scattering steps after the first drop no GPU cache");
+    }
+    step.download_state();
+    for (const auto &state : {w, m, cache}) seen.insert(seen.end(), state->values().begin(), state->values().end());
+    return seen;
+  };
+  CompileOptions cuda{Device::cuda()};
+  for (bool in_place_only : {false, true})
+    equal_bits(scattering(nerve, in_place_only), scattering(cuda, in_place_only),
+               in_place_only ? "six steps whose only state is updated in place"
+                             : "six steps with swapped states and a state updated in place");
+}
+
+static void swapped_program_parities(bool timed) {
+  using program_detail::ProgramDownload, program_detail::ProgramUpload, program_detail::ValueId;
+  CompileOptions nerve{Device::nerve()}, cuda{Device::cuda()};
+  nerve.nerve.context = shared_context();
+  nerve.nerve.stage_timing = timed;
+  const auto &device = *nerve_detail::ProgramAccess::state(shared_context());
+  constexpr int n = 4096, rows = 16, width = 32;
+  std::vector<float> w0(n), x0(n);
+  for (int i = 0; i < n; ++i) {
+    w0[i] = 0.25f * static_cast<float>(i % 97) - 3.0f;
+    x0[i] = 0.5f * static_cast<float>(i % 13) - 2.0f;
+  }
+  auto w = tensor({n}, w0), m = zeros({n}), x = tensor({n}, x0), cache = zeros({rows, width}), at = tensor({1}, {0}),
+       row = zeros({1, width});
+  auto plan = program_detail::plan_program({sum(w * x, {-1}, true), w * tensor(3.0f) + m, w * tensor(0.5f) + x,
+                                            m * tensor(0.75f) + w * x, scatter(cache, at, row + sum(x, {-1}, true))},
+                                           program_detail::generate_options(nerve));
+  const ValueId total = plan.results[0], scaled = plan.results[1];
+  const ValueId w_id = value_of(plan, w), m_id = value_of(plan, m), cache_id = value_of(plan, cache);
+  const ValueId x_id = value_of(plan, x), at_id = value_of(plan, at), row_id = value_of(plan, row);
+  const std::vector<std::pair<ValueId, ValueId>> swaps{{w_id, plan.results[2]}, {m_id, plan.results[3]}, {cache_id, plan.results[4]}};
+  plan.results.resize(2);
+  program_detail::scatter_states_in_place(plan, swaps);
+  check(std::any_of(plan.stages.begin(), plan.stages.end(), [&](const auto &stage) { return stage.updates == cache_id; }),
+        "the program updates its cache in place");
+  program_detail::ProgramExecutor on_nv(plan, nerve, swaps), on_cuda(plan, cuda, swaps);
+  for (auto *program : {&on_nv, &on_cuda}) program->upload_inputs(every_input(plan));
+  const std::string kind = timed ? "timed swapped program" : "swapped program";
+  std::uint64_t invalidations = 0, submissions = 0;
+  constexpr int steps = 6;
+  for (int step = 0; step < steps; ++step) {
+    const std::string name = kind + ", step " + std::to_string(step) + " on parity " + std::to_string(step % 2);
+    for (int i = 0; i < n; ++i) x0[i] = 0.5f * static_cast<float>((i + 3 * step) % 13) - 2.0f;
+    std::vector<float> where{static_cast<float>((5 * step) % rows)}, values(width, static_cast<float>(step) - 1.5f);
+    const ProgramUpload changed[] = {{x_id, std::as_bytes(std::span(x0))},
+                                     {at_id, std::as_bytes(std::span(where))},
+                                     {row_id, std::as_bytes(std::span(values))}};
+    for (auto *program : {&on_nv, &on_cuda}) {
+      program->upload_inputs(changed);
+      program->run();
+    }
+    if (timed) {
+      const auto &ms = on_nv.nerve_timings().stage_ms;
+      check(ms.size() == launch_count(plan), name + " records a time for each launch");
+      check(std::all_of(ms.begin(), ms.end(), [](double each) { return each >= 0; }) &&
+                std::accumulate(ms.begin(), ms.end(), 0.0) > 0,
+            name + "'s launches take time and none is negative");
+    }
+    auto download = [](const program_detail::ProgramExecutor &program, std::vector<ValueId> ids,
+                       const std::vector<size_t> &sizes) {
+      std::vector<std::vector<float>> out;
+      for (size_t size : sizes) out.emplace_back(size, std::bit_cast<float>(first_poison));
+      std::vector<ProgramDownload> batch;
+      for (size_t i = 0; i < ids.size(); ++i) batch.push_back({ids[i], out[i]});
+      program.download(batch);
+      return out;
+    };
+    const auto got = download(on_nv, {total, scaled}, {1, n}), want = download(on_cuda, {total, scaled}, {1, n});
+    for (size_t i = 0; i < got.size(); ++i) {
+      written(got[i], name + " result " + std::to_string(i));
+      equal_bits(got[i], want[i], name + " result " + std::to_string(i));
+    }
+    on_nv.commit();
+    on_cuda.commit();
+    const std::vector<size_t> state_sizes{n, n, rows * width};
+    const auto state = download(on_nv, {w_id, m_id, cache_id}, state_sizes);
+    const auto expected = download(on_cuda, {w_id, m_id, cache_id}, state_sizes);
+    for (size_t i = 0; i < state.size(); ++i) {
+      written(state[i], name + " state " + std::to_string(i));
+      equal_bits(state[i], expected[i], name + " state " + std::to_string(i));
+    }
+    if (step == 0) {
+      invalidations = device.cache_invalidations;
+      submissions = device.compute_submissions;
+    }
+  }
+  check(device.cache_invalidations == invalidations, kind + " steps after the first drop no GPU cache");
+  check(device.compute_submissions - submissions == std::uint64_t(steps - 1), kind + " steps are one submission each");
+}
+
+static std::string parameter_name(const GeneratedKernel &kernel, size_t argument) {
+  const std::string entry = kernel.launches.front().entry_name;
+  const size_t open = kernel.source.find("void " + entry + "(");
+  check(open != std::string::npos, "the stage's entry point is in its source");
+  const size_t start = kernel.source.find('(', open) + 1, end = kernel.source.find(')', start);
+  std::string list = kernel.source.substr(start, end - start);
+  for (size_t i = 0; i < argument; ++i) list = list.substr(list.find(',') + 1);
+  list = list.substr(0, list.find(','));
+  while (!list.empty() && !(std::isalnum(static_cast<unsigned char>(list.back())) || list.back() == '_')) list.pop_back();
+  size_t from = list.size();
+  while (from && (std::isalnum(static_cast<unsigned char>(list[from - 1])) || list[from - 1] == '_')) --from;
+  check(from < list.size(), "the stage's source names argument " + std::to_string(argument));
+  return list.substr(from);
+}
+
+static void swapped_program_fault(bool timed) {
+  using program_detail::ValueId;
+  auto w = zeros({256});
+  CompileOptions options{Device::nerve()};
+  options.nerve.context = NerveContext::create();
+  options.nerve.stage_timing = timed;
+  auto plan = program_detail::plan_program({w * tensor(2.0f), w + tensor(1.0f)}, program_detail::generate_options(options));
+  const ValueId w_id = value_of(plan, w), doubled = plan.results[0], next = plan.results[1];
+  plan.results.resize(1);
+  size_t writer = plan.stages.size();
+  for (size_t i = 0; i < plan.stages.size(); ++i)
+    if (program_detail::stage_output(plan.stages[i]) == next) writer = i;
+  check(writer < plan.stages.size(), "a stage writes w's next value");
+  auto &faulty = plan.stages[writer];
+  size_t reads = faulty.binding_values.size();
+  for (const auto &b : faulty.kernel.bindings)
+    if (b.role == BufferRole::Input && faulty.binding_values[b.argument_index] == w_id) reads = b.argument_index;
+  check(reads < faulty.binding_values.size(), "the stage writing w's next value reads w");
+  const std::string entry = faulty.kernel.launches.front().entry_name;
+  const size_t body = faulty.kernel.source.find('{', faulty.kernel.source.find("void " + entry + "("));
+  faulty.kernel.source.insert(body + 1, "\n  if (threadIdx.x == 0 && blockIdx.x == 0 && " + parameter_name(faulty.kernel, reads) +
+                                            "[0] > 0.5f) *(volatile float *)0x7f0000000000ull = 0.0f;\n");
+  program_detail::ProgramExecutor program(plan, options, {{w_id, next}});
+  program.upload_inputs(every_input(plan));
+  program.run();
+  std::vector<float> out(256, std::bit_cast<float>(first_poison));
+  const program_detail::ProgramDownload result[] = {{doubled, out}};
+  program.download(result);
+  check(out == std::vector<float>(256, 0.0f), "parity 0 runs before w is positive");
+  program.commit();
+  const std::string error = rejects_exactly<std::runtime_error>([&] { program.run(); }, "parity 1 of a faulting program", "nerve: ");
+  std::cout << "nerve fault on parity 1 of a" << (timed ? " timed" : "") << " swapped program: " << error << '\n';
+  check(error.find("while running a program of " + std::to_string(plan.stages.size()) + " stages") != std::string::npos &&
+            error.find("stage " + entry + " faulted writing the page at 0x7f0000000000") != std::string::npos,
+        "the error names the program and the stage that faulted on parity 1: " + error);
+  for (size_t other = 0; other < plan.stages.size(); ++other)
+    if (other != writer)
+      check(error.find(plan.stages[other].kernel.launches.front().entry_name) == std::string::npos,
+            "the error names no other stage: " + error);
+  check(program.nerve_timings().stage_ms.empty(), "a faulting run on parity 1 records no stage times");
+  std::fill(out.begin(), out.end(), std::bit_cast<float>(first_poison));
+  const program_detail::ProgramDownload state[] = {{w_id, out}};
+  const std::string after = rejects_exactly<std::runtime_error>([&] { program.download(state); }, "a download after the fault", "nerve: ");
+  check(after.find("unusable") != std::string::npos && std::all_of(out.begin(), out.end(), poisoned_bits),
+        "the context is unusable and the download writes nothing: " + after);
+  rejects_exactly<std::runtime_error>([&] { program.run(); }, "a run after the fault", "nerve: ");
+}
+
+static void program_downloads() {
+  using program_detail::ProgramDownload, program_detail::ValueId;
+  const size_t chunk = nerve_detail::Gpu::staging_chunk_bytes / sizeof(float);
+  const size_t sizes[] = {chunk + chunk / 2, 2 * chunk + 5};
+  for (bool faulting : {false, true}) {
+    NerveContext context = faulting ? NerveContext::create() : shared_context();
+    CompileOptions options{Device::nerve()};
+    options.nerve.context = context;
+    std::vector<float> a(sizes[0]), b(sizes[1]);
+    std::iota(a.begin(), a.end(), 0.0f);
+    std::iota(b.begin(), b.end(), 0.0f);
+    auto big = tensor({static_cast<int>(sizes[0])}, a), bigger = tensor({static_cast<int>(sizes[1])}, b);
+    auto plan = program_detail::plan_program({big * tensor(2.0f), sum(tensor({4}, {1, 2, 3, 4}), {-1}, true),
+                                              bigger * tensor(2.0f) + tensor(1.0f), tensor({0, 4}, std::vector<float>{}) * tensor(2.0f)},
+                                             program_detail::generate_options(options));
+    const auto results = plan.results;
+    program_detail::ProgramExecutor program(plan, options);
+    program.upload_inputs(every_input(plan));
+    program.run();
+    const auto poison = std::bit_cast<float>(first_poison);
+    std::vector<float> first(sizes[0], poison), small(1, poison), second(sizes[1], poison), none;
+    const ProgramDownload batch[] = {{results[0], first}, {results[1], small}, {results[2], second}, {results[3], none}};
+    if (faulting) {
+      auto bad = NerveKernel::compile(two_stages(R"(extern "C" __global__ void kernel_stage_0(const float *in, float *mid, float *out) {
+  mid[0] = in[0];
+}
+extern "C" __global__ void kernel_stage_1(const float *in, float *mid, float *out) {
+  volatile float *nowhere = (volatile float *)0x7f0000000000ull;
+  nowhere[threadIdx.x] = mid[0];
+  out[0] = 1.0f;
+})"), NerveOptions{0, context});
+      auto one = context.allocate({1}), bad_out = context.allocate({1});
+      one.upload(std::vector<float>{1.0f});
+      NerveDeviceInput bad_in[] = {{0, &one}};
+      bad.run_device(bad_in, bad_out);
+      const std::string error = rejects_exactly<std::runtime_error>([&] { program.download(batch); }, "a download after a queued fault", "nerve: ");
+      check(error.find("stage kernel_stage_1 faulted writing the page at 0x7f0000000000") != std::string::npos,
+            "the download reports the queued fault: " + error);
+      for (const auto *span : {&first, &small, &second})
+        check(std::all_of(span->begin(), span->end(), poisoned_bits), "a download that meets a queued fault writes no result");
+      const ProgramDownload empty[] = {{results[3], none}};
+      const std::string after = rejects_exactly<std::runtime_error>([&] { program.download(empty); }, "an empty download after the fault", "nerve: ");
+      check(after.find("unusable") != std::string::npos, "an empty download on a faulted context throws: " + after);
+      continue;
+    }
+    program.download(batch);
+    size_t wrong = small[0] != 10.0f;
+    for (size_t i = 0; i < sizes[0]; ++i) wrong += first[i] != 2.0f * a[i];
+    for (size_t i = 0; i < sizes[1]; ++i) wrong += second[i] != 2.0f * b[i] + 1.0f;
+    check(wrong == 0, std::to_string(wrong) + " elements of a batch of pinned, 12 MiB, 16 MiB and empty results came back wrong");
+
+    std::fill(first.begin(), first.end(), poison);
+    small[0] = poison;
+    std::vector<float> short_span(sizes[1] - 1);
+    const ProgramDownload rejected[] = {{results[0], first}, {results[1], small}, {results[2], short_span}};
+    rejects<std::invalid_argument>([&] { program.download(rejected); }, "a batch with a span of the wrong size");
+    check(std::all_of(first.begin(), first.end(), poisoned_bits) && poisoned_bits(small[0]),
+          "a rejected batch writes none of its spans");
+  }
 }
 
 using Layout = std::vector<std::vector<std::uint32_t>>;
@@ -1545,12 +1893,16 @@ int main(int argc, char **argv) {
     compile_cache(work);
     program_cache(work);
     transfers();
+    narrow_transfers();
+    transfers_after_queued_fault();
     input_updates();
     resident();
     address_reuse();
     traced_function();
     resident_programs();
     resident_uploads();
+    swapped_resident_steps();
+    program_downloads();
     host_visible_values();
     chained_stages_see_previous_stage_writes();
     numeric_corpus();
@@ -1565,11 +1917,13 @@ int main(int argc, char **argv) {
     stage_timing();
     timed_runs();
     timed_programs();
+    for (bool timed : {false, true}) swapped_program_parities(timed);
     size_t warp_failures = 0;
     for (bool timed : {false, true}) {
       fault(timed);
       queued_fault(timed);
       program_fault(timed);
+      swapped_program_fault(timed);
       launch_faults(timed);
       warp_failures += warp_faults(timed);
     }
