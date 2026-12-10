@@ -273,6 +273,15 @@ def run_case(args, config):
     return report
 
 
+def check_docs():
+    docs = (Path(__file__).resolve().parents[2] / "docs" / "api.md").read_text(encoding="utf-8")
+    for function in (flatten_optimizer, unflatten_optimizer):
+        if inspect.getsource(function) not in docs:
+            print(f"FAIL: docs/api.md does not show the {function.__name__} this test runs")
+            return 1
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, required=True, help="intellect_module_tests executable")
@@ -286,11 +295,8 @@ def main(argv=None):
         print(f"skipped: torch {torch.__version__} is older than 2.3, the first whose SGD takes fused=False")
         return 77
     configure()
-    docs = (Path(__file__).resolve().parents[2] / "docs" / "api.md").read_text()
-    for function in (flatten_optimizer, unflatten_optimizer):
-        if inspect.getsource(function) not in docs:
-            print(f"FAIL: docs/api.md does not show the {function.__name__} this test runs")
-            return 1
+    if check_docs():
+        return 1
     for problem in (converter_rejects_unsupported_options(), compare_rejects_nonfinite_references()):
         if problem:
             print(f"FAIL: {problem}")

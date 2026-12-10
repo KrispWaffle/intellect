@@ -1141,7 +1141,14 @@ properties.
   rejection cases in `tests/examples/test_cuda_bench.py` on synthetic CPU and
   CUDA artifacts, without an executable or GPU, so it runs with examples off.
   `tools.build_detection` configures small projects to check automatic
-  toolchain and CUDA selection.
+  toolchain and CUDA selection. `tools.classify_ci_changes` checks
+  `tests/tools/classify_ci_changes.py` in temporary git repositories (including
+  synthetic pull-request merge commits) so documentation-only changes get
+  `docs` mode and code, workflow, build, `docs/testing.md`, verify-skill,
+  invalid `benchmarks/`, and moved-file changes get `full` mode.
+  `tools.clean_actions_caches` checks `tests/tools/clean_actions_caches.py`'s
+  cache-pruning rules against branch, closed-PR, and superseded open-PR cache
+  entries.
 
 Assembly routing inspects a compiled object header. It does not assume the C
 compiler targets the same platform as the C++ compiler:
@@ -1821,7 +1828,9 @@ It needs GCC or Clang on Linux or macOS with the sanitizer runtime installed;
 anything else, including Windows, MSVC and MinGW, is a configuration error
 rather than a silently unsanitized build. UBSan is built with
 `-fno-sanitize-recover=all`, so any report fails the test. The `sanitize` and
-`ci-sanitize` test presets also set `abort_on_error=1` in `ASAN_OPTIONS` and
+`ci-sanitize` configure presets compile `Debug` with `-g -O1` (keeping
+assertions and stack traces without `-O0` sanitizer overhead), and their test
+presets set `abort_on_error=1` in `ASAN_OPTIONS` and
 `UBSAN_OPTIONS`, so a report ends the process with SIGABRT rather than exit
 code 1, plus initialization-order checks and stack traces; LeakSanitizer stays
 at its platform default, which is on for Linux. Some CLI checks expect exit
@@ -1847,27 +1856,40 @@ there. Hosted CI has no Dawn, so its sanitizer job skips those tests.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs only when manually dispatched, on Ubuntu 24.04
-without a CUDA toolkit or GPU. In GitHub, open **Actions > CI > Run workflow**,
-select the branch, and start the run. Pushes and pull requests do not trigger
-it. The manual trigger must be present on the default branch for GitHub to
-show the Run workflow button.
+`.github/workflows/ci.yml` runs on Ubuntu 24.04 without a CUDA toolkit or GPU
+on every pull request targeting `main`, once a week on `main` (Monday 06:00
+UTC) to keep `main`'s ccache entries warm, and on manual dispatch (**Actions >
+CI > Run workflow**). Pushes to `main` do not re-run the suite after a pull
+request merges.
 
-Nothing gates a pull request automatically. No workflow runs on a pull
-request, none runs tests on a push (`docs.yml` only builds and publishes these
-docs from `main`), the repository has no required checks or branch protection, and
-every hosted job since 2026-11-09 has stopped within seconds on the account's
-failed billing, so the matrix below costs nothing until someone dispatches it.
-A pull request is ready to merge when two things hold on its final head: the
-full local suite passes, configured with every prerequisite the machine has
-and its `REQUIRE` switches on, and the pull request's Verification section
-records it as `Full suite on <sha>: N tests, 0 failed` with the machine and
-each skipped test (`.claude/skills/verify/SKILL.md` has the commands); and an
-independent review of the final diff by another model, the `sol-loop` skill,
-has no open finding. Before a set of pull requests merges, the developer runs
-the full suite on them merged together. That gate is kept by people, not by a
-tool: nothing stops a pull request that skips it, and nothing runs the suite
-on Windows, macOS, MSVC or a GPU other than the developer's two.
+Each run starts two lightweight jobs in parallel:
+
+- **Classify changes** (`changes`) checks out the pull request's merge commit
+  (`fetch-depth: 2`) and runs `tests/tools/classify_ci_changes.py` to decide
+  between `docs` and `full` mode (scheduled and manual runs always use `full`).
+  A pull request that changes only documentation pages or assets under `docs/`
+  (except `docs/testing.md`, which `tools.suite_policy` validates against the
+  configured CTest inventory), root-level Markdown files, `zensical.toml`,
+  `requirements-docs.txt`, `benchmarks/README.md`, or top-level
+  `benchmarks/studies/*.md` gets `docs` mode and skips the C++ test matrix.
+  Any other change — including code, tests, build files, workflows, scripts,
+  `.claude/`, invalid paths under `benchmarks/`, scripts under `docs/`, files
+  moved out of code into `docs/`, empty diffs, or git/shallow-checkout
+  fallbacks — runs the full C++ matrix.
+- **Check documentation** (`docs`) runs on every pull request and validates the
+  site with `python -m zensical build --clean --strict`, plus
+  `test_pytorch_state.check_docs()` so edits to `docs/api.md` cannot drift from
+  the optimizer converter snippets tested by `nn.pytorch_state`.
+
+When the mode is `full`, the **test** matrix runs on Ubuntu 24.04 across three
+configurations (two shards each). Hosted CI covers Linux CPU, ASan/UBSan, and
+documentation checks; nothing in hosted CI runs on Windows, macOS, MSVC, or a
+GPU. For code changes touching GPU or local-only paths, the developer also runs
+the full local suite with every prerequisite the machine has and its `REQUIRE`
+switches on (recording `Full suite on <sha>: N tests, 0 failed`, the machine,
+and any skipped tests in the pull request's Verification section;
+`.claude/skills/verify/SKILL.md` has the commands), along with an independent
+review of the final diff.
 
 | Configuration | Preset | C++ compiler | JIT and test compiler |
 |---|---|---|---|
@@ -1880,18 +1902,24 @@ suite, including `deep.*`, the examples, the CUDA source checks and the viewer's
 Node.js tests (the job fails if Node.js is not found). CUDA hardware and NVRTC tests are not
 registered without `INTELLECT_ENABLE_CUDA`, and `asm-windows` skips on Linux;
 the [CUDA CI](#local-gpu-runner) workflow runs both. `clang-18-release` installs
-CPU PyTorch 2.15 and safetensors 0.8 in a virtual environment and configures
+CPU PyTorch 2.15, safetensors 0.8 and NumPy 2.5 in a virtual environment and configures
 with `INTELLECT_REQUIRE_TORCH=ON`, so the `nn.pytorch*` tests run there and
 cannot skip.
 Test presets print output on failure and fail when no tests match.
 
 The build compiles through ccache. Each job restores the newest
-`ccache-<configuration>-*` cache from its branch or `main`. Shard 2 saves a
+`ccache-<configuration>-*` cache from its pull request or `main`. Shard 2 saves a
 new one after a successful build, even if tests fail later. The Build step's
-log ends with the hit rate. Saved caches measured 5 to 36 MB, and
-`CCACHE_MAXSIZE` caps each at 200 MB. Only the library and test programs go
-through ccache. The tests compile generated kernels without it, and every
-numerical check runs.
+log ends with the hit rate. `CCACHE_MAXSIZE` caps each cache at 200 MB. Only the
+library and test programs go through ccache. The tests compile generated kernels
+without it, and every numerical check runs.
+
+`.github/workflows/clean-caches.yml` runs `tests/tools/clean_actions_caches.py`
+every six hours (and as a dry run on pull requests that modify it) to delete
+Actions cache entries belonging to closed or merged pull requests and older
+superseded `ccache-<configuration>-<sha>` entries on open pull requests, while
+keeping branch caches such as `main`'s so they are not evicted under GitHub's
+10 GB repository cache limit.
 
 Each backend group (`c`, `llvm`, `asm-*`, and their `schedule.` versions)
 compiles its kernels as one joined source file, so the compiler starts once

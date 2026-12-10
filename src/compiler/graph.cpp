@@ -602,15 +602,18 @@ static IOpPtr const_fold(const IOpPtr &n) {
   return folded;
 }
 
-static const std::vector<OptimizationRule> optimization_rules = {
-    {"const_fold", const_fold,
-     "ADD, SUB, MUL or DIV of two float CONSTs -> the CONST of their result"},
-};
+static const std::vector<OptimizationRule> &optimization_rules() {
+  static const std::vector<OptimizationRule> rules = {
+      {"const_fold", const_fold,
+       "ADD, SUB, MUL or DIV of two float CONSTs -> the CONST of their result"},
+  };
+  return rules;
+}
 void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
   if (!root)
     throw std::invalid_argument("cannot optimize a null IOp");
   auto shape = root->shape;
-  root = apply_optimizations(root, optimization_rules, observer);
+  root = apply_optimizations(root, optimization_rules(), observer);
   if (root->shape != shape)
     throw std::logic_error("optimizer changed output shape from " +
                            shape_to_str(shape) + " to " +
@@ -618,7 +621,7 @@ void ComputationGraph::optimize(IOpPtr &root, const RewriteObserver &observer) {
 }
 void ComputationGraph::optimize_forest(std::vector<IOpPtr> &roots,
                                       const RewriteObserver &observer) {
-  auto optimized = apply_optimizations_forest(roots, optimization_rules, observer);
+  auto optimized = apply_optimizations_forest(roots, optimization_rules(), observer);
   for (size_t i = 0; i < roots.size(); ++i)
     if (optimized[i]->shape != roots[i]->shape)
       throw std::logic_error("optimizer changed output shape from " +

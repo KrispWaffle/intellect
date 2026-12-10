@@ -542,6 +542,13 @@ def main():
                 ("only the power by 1.5 may come from libm's powf", cc, result.stdout)
             rejected = run([cc, "-ffast-math", "-I", out, "-c", out / "infer.c", "-o", skipped / "fast.o"], code=None)
             assert rejected.returncode != 0 and "-ffast-math" in rejected.stderr, (cc, rejected.stderr[-2000:])
+            for method in ("16", "32"):
+                run([cc, "-Wno-builtin-macro-redefined", "-U__FLT_EVAL_METHOD__", f"-D__FLT_EVAL_METHOD__={method}",
+                     "-I", out, "-c", out / "infer.c", "-o", skipped / f"eval_{method}.o"])
+            bad_eval = run([cc, "-Wno-builtin-macro-redefined", "-U__FLT_EVAL_METHOD__", "-D__FLT_EVAL_METHOD__=2",
+                            "-I", out, "-c", out / "infer.c", "-o", skipped / "eval_2.o"], code=None)
+            assert bad_eval.returncode != 0 and "float arithmetic must round to float" in bad_eval.stderr, (
+                cc, bad_eval.stderr[-2000:])
         print(f"compiled with {', '.join(used)}")
 
 

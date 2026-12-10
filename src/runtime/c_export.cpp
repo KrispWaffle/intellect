@@ -170,7 +170,10 @@ const char *source_preamble = R"(#if defined(__FAST_MATH__) || (defined(__FINITE
     defined(__ASSOCIATIVE_MATH__) || defined(__RECIPROCAL_MATH__) || defined(__NO_SIGNED_ZEROS__)
 #error "build this file without -ffast-math or its parts: they change results"
 #endif
-#if defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ != 0
+/* 0, 16 and 32 (ISO C23 / TS 18661-3) evaluate float as float; GCC sets 16 on
+ * x86-64 with AVX-512 FP16 (-march=native on Sapphire Rapids and newer). */
+#if defined(__FLT_EVAL_METHOD__) && __FLT_EVAL_METHOD__ != 0 && \
+    __FLT_EVAL_METHOD__ != 16 && __FLT_EVAL_METHOD__ != 32
 #error "float arithmetic must round to float: on 32-bit x86, build with -msse2 -mfpmath=sse"
 #endif
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__
