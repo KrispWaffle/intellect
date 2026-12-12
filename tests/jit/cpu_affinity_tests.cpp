@@ -112,13 +112,17 @@ int main(int argc, char **argv) {
     set_cpu_threads(1);
     const auto serial = kernel.run();
 
-    const auto before = threads_of_process();
+    std::set<int> before, after;
     std::vector<float> split;
     std::thread caller([&] {
       auto pinned = only({cpus[0]});
       if (sched_setaffinity(0, sizeof pinned, &pinned) != 0) return;
       set_cpu_threads(2);
+      // /proc/self/task can still list the pinned caller after join(). Include it
+      // in both snapshots so only threads started by the kernel count as workers.
+      before = threads_of_process();
       split = kernel.run();
+      after = threads_of_process();
     });
     caller.join();
     check(split.size() == serial.size(), "the pinned caller ran the kernel");
@@ -126,7 +130,7 @@ int main(int argc, char **argv) {
       check(std::bit_cast<std::uint32_t>(split[i]) == std::bit_cast<std::uint32_t>(serial[i]),
             "output " + std::to_string(i) + " matches one thread");
     size_t workers = 0;
-    for (int id : threads_of_process()) {
+    for (int id : after) {
       if (before.count(id)) continue;
       ++workers;
       cpu_set_t mask;
