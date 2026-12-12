@@ -53,16 +53,129 @@ std::string keeps_left(Op op, const std::string &a, const std::string &b) {
   return "(" + a + (op == Op::MINIMUM ? " < " : " > ") + b + " || " + a + " != " + a + ")";
 }
 
-// ptxas folds add.rn.f32 and sub.rn.f32 of two constants and rounds an exact
-// tie of an effective subtraction toward zero. NVRTC makes constants of more
-// than CONST nodes (maximum(a, a), x < x, a hash of a constant seed), so an add
-// or subtract whose operands may both fold flips the left operand's bits by
-// blockIdx.y >= gridDim.y (never constrained by any kernel's tid check, and 0
-// in every launched block), forcing hardware FADD to round to nearest even.
+// ptxas folds PTX abs.f32 into ordered setp comparisons assuming |x| >= 0
+// without accounting for |NaN| = NaN; clear the sign bit via inline PTX so
+// neither NVRTC nor ptxas lifts it back to abs.f32.
+const char *const cuda_abs_definition =
+    "__device__ __forceinline__ float intellect_abs(float x) {\n"
+    "  unsigned bits;\n"
+    "  asm(\"and.b32 %0, %1, 0x7fffffff;\" : \"=r\"(bits) : \"r\"(__float_as_uint(x)));\n"
+    "  return __uint_as_float(bits);\n"
+    "}\n";
+
+// NVRTC lowers non-NaN max(x, -0.0f) and where(x < +-0.0f, x, +0.0f) to
+// max.f32/min.f32 (picking the wrong signed zero on +-0 ties), and ptxas folds
+// selp.f32(+-1.0f, -0.0f) into FSET.BF or SEL+I2FP (dropping the sign of -0.0f);
+// selp.b32 preserves exact bits.
+const char *const cuda_select_definition =
+    "__device__ __forceinline__ float intellect_select(bool take_a, float a, float b) {\n"
+    "  unsigned bits;\n"
+    "  asm(\"{ .reg .pred p; setp.ne.u32 p, %3, 0; selp.b32 %0, %1, %2, p; }\"\n"
+    "      : \"=r\"(bits)\n"
+    "      : \"r\"(__float_as_uint(a)), \"r\"(__float_as_uint(b)), \"r\"((unsigned)take_a));\n"
+    "  return __uint_as_float(bits);\n"
+    "}\n";
+
+struct HelperUsage {
+  bool abs = false;
+  bool select = false;
+};
+
+constexpr uint8_t const_none = 0;
+constexpr uint8_t const_pos_zero = 1u << 0;
+constexpr uint8_t const_neg_zero = 1u << 1;
+constexpr uint8_t const_unit = 1u << 2;
+constexpr uint8_t const_zero_cmp = 1u << 3;
+constexpr uint8_t const_neg = 1u << 4;
+constexpr uint8_t const_non_neg_zero = 1u << 5;
+constexpr uint8_t const_narrow_int = 1u << 6;
+constexpr uint8_t const_zero = const_pos_zero | const_neg_zero;
+constexpr uint8_t const_any = const_zero | const_unit | const_neg;
+
+uint8_t literal_const_bits(const IOp &node) {
+  if (node.op != Op::CONST || node.dtype != Dtype::FLOAT)
+    return const_none;
+  const uint32_t bits = float_bits(std::get<float>(node.arg));
+  const uint8_t neg = (bits & 0x80000000u) ? const_neg : const_none;
+  if (bits == 0x00000000u)
+    return const_pos_zero | const_non_neg_zero;
+  if (bits == 0x80000000u)
+    return const_neg_zero | const_neg;
+  if (bits == 0x3f800000u || bits == 0xbf800000u)
+    return const_unit | neg | const_non_neg_zero;
+  return neg | const_non_neg_zero;
+}
+
+template <class NodeBits, class InWhereArm>
+bool needs_bitwise_select(const IOp &node, NodeBits &&bits_of, InWhereArm &&in_arm) {
+  auto fset_bf_risk = [&](const IOpPtr &a, const IOpPtr &b) {
+    const uint8_t ba = bits_of(a), bb = bits_of(b);
+    auto may_be_unit = [&](const IOpPtr &arm, uint8_t b_arm) {
+      if ((b_arm & const_unit) != 0 || in_arm(node))
+        return true;
+      if (arm->op == Op::CONST)
+        return false;
+      if (arm->op == Op::LOAD || arm->op == Op::ARRAY || arm->op == Op::RESHAPE ||
+          arm->op == Op::PERMUTE || arm->op == Op::EXPAND)
+        return (b_arm & const_narrow_int) != 0;
+      if (arm->op == Op::MAXIMUM && arm->src.size() == 2 && arm->src[1]->op == Op::CONST &&
+          (bits_of(arm->src[1]) & const_pos_zero) != 0 && (b_arm & const_narrow_int) == 0)
+        return false;
+      return true;
+    };
+    return ((ba & const_neg_zero) && may_be_unit(b, bb)) ||
+           ((bb & const_neg_zero) && may_be_unit(a, ba));
+  };
+  if (node.op == Op::WHERE) {
+    const IOpPtr &cond = node.src[0], &a = node.src[1], &b = node.src[2];
+    if (fset_bf_risk(a, b))
+      return true;
+    const uint8_t ba = bits_of(a), bb = bits_of(b);
+    if ((ba & const_non_neg_zero) && (bb & const_non_neg_zero) && !in_arm(node))
+      return false;
+    if (((ba | bb) & const_zero) == 0 && !in_arm(node))
+      return false;
+    return (bits_of(cond) & const_zero_cmp) != 0;
+  }
+  if (node.op == Op::MINIMUM || node.op == Op::MAXIMUM) {
+    const IOpPtr &a = node.src[0], &b = node.src[1];
+    if (fset_bf_risk(a, b))
+      return true;
+    const uint8_t ba = bits_of(a), bb = bits_of(b);
+    const bool b_is_pos_zero = b->op == Op::CONST && (bb & const_pos_zero) != 0;
+    const bool b_is_neg_zero = b->op == Op::CONST && (bb & const_neg_zero) != 0;
+    if (node.op == Op::MINIMUM)
+      return ((ba & const_neg_zero) != 0 && !b_is_neg_zero) || (bb & const_pos_zero) != 0;
+    return ((ba & const_pos_zero) != 0 && !b_is_pos_zero) || (bb & const_neg_zero) != 0;
+  }
+  return false;
+}
+
+template <class NodeBits, class IsConst>
+bool needs_arithmetic_shield(const IOp &node, NodeBits &&bits_of, IsConst &&arg_const,
+                             bool constant, bool in_arm) {
+  if (node.op == Op::ADD || node.op == Op::SUB)
+    return constant || in_arm;
+  if (node.op == Op::MUL || node.op == Op::DIV) {
+    const uint8_t both = bits_of(node.src[0]) | bits_of(node.src[1]);
+    return (arg_const(0) && arg_const(1) && (both & const_neg) != 0) ||
+           (in_arm && (both & const_zero) != 0);
+  }
+  return false;
+}
+
+// ptxas folds add.rn.f32 and sub.rn.f32 of two constants (rounding exact
+// subtraction ties toward zero) and compute_86 NVVM distributes mul/div of a
+// {0, c} select by a negative constant into selp.f32(+-1, -0) -> SEL+I2FP
+// (dropping -0). Flipping an operand's bits by blockIdx.y >= gridDim.y (0 in
+// every launched block) prevents constant folding while preserving exact bits.
+std::string shield_bits(const std::string &operand) {
+  return "__uint_as_float(__float_as_uint(" + operand + ") ^ (unsigned)(blockIdx.y >= gridDim.y))";
+}
+
 std::string safe_add_sub(Op op, const std::string &lhs, const std::string &rhs) {
-  const std::string shielded =
-      "__uint_as_float(__float_as_uint(" + lhs + ") ^ (unsigned)(blockIdx.y >= gridDim.y))";
-  return std::string(op == Op::ADD ? "__fadd_rn(" : "__fsub_rn(") + shielded + ", " + rhs + ")";
+  return std::string(op == Op::ADD ? "__fadd_rn(" : "__fsub_rn(") + shield_bits(lhs) + ", " +
+         rhs + ")";
 }
 
 template <class IsConst>
@@ -101,6 +214,78 @@ bool result_may_be_constant(const IOp &node, IsConst &&arg_const) {
   }
 }
 
+template <class ArgBits, class IsConst>
+uint8_t result_const_bits(const IOp &node, ArgBits &&arg_bits, IsConst &&arg_const) {
+  uint8_t inherited = 0;
+  for (size_t i = 0; i < node.src.size(); ++i)
+    inherited |= arg_bits(i) & (const_zero_cmp | const_narrow_int);
+  auto with_inherited = [&](uint8_t b) -> uint8_t { return b | inherited; };
+  switch (node.op) {
+  case Op::CONST:
+    return literal_const_bits(node);
+  case Op::CMPLT: {
+    if (((arg_bits(0) & const_zero) && node.src[0]->op != Op::ITOF) ||
+        ((arg_bits(1) & const_zero) && node.src[1]->op != Op::ITOF))
+      inherited |= const_zero_cmp;
+    return with_inherited(const_pos_zero | const_unit | const_non_neg_zero);
+  }
+  case Op::CMPEQ:
+  case Op::ITOF:
+    return with_inherited(const_pos_zero | const_unit | const_non_neg_zero);
+  case Op::WHERE: {
+    const uint8_t b1 = arg_bits(1), b2 = arg_bits(2);
+    const uint8_t nnz = (b1 & b2 & const_non_neg_zero);
+    return with_inherited(((b1 | b2) & ~const_non_neg_zero) | nnz);
+  }
+  case Op::MINIMUM: {
+    const uint8_t b0 = arg_bits(0), b1 = arg_bits(1);
+    const uint8_t nnz = (b0 & b1 & const_non_neg_zero);
+    return with_inherited(((b0 | b1) & ~const_non_neg_zero) | nnz);
+  }
+  case Op::MAXIMUM: {
+    const uint8_t b0 = arg_bits(0), b1 = arg_bits(1);
+    // Compare the encodings from +0 through +inf so a signaling NaN cannot raise FE_INVALID.
+    const auto &rhs = node.src[1];
+    const bool rhs_non_neg = rhs->op == Op::CONST && rhs->dtype == Dtype::FLOAT &&
+                             float_bits(std::get<float>(rhs->arg)) <= 0x7f800000u;
+    const uint8_t nnz = ((b0 & b1 & const_non_neg_zero) || rhs_non_neg) ? const_non_neg_zero
+                                                                        : const_none;
+    return with_inherited(((b0 | b1) & ~const_non_neg_zero) | nnz);
+  }
+  case Op::DEFINE_ACC:
+  case Op::READ_ACC:
+    return arg_bits(0);
+  case Op::RAND:
+    return with_inherited((arg_const(0) ? const_pos_zero : const_none) | const_non_neg_zero);
+  case Op::ABS:
+  case Op::EXP:
+    return with_inherited((arg_const(0) ? (const_pos_zero | const_unit) : const_none) |
+                          const_non_neg_zero);
+  case Op::MUL:
+  case Op::DIV: {
+    if (!result_may_be_constant(node, arg_const))
+      return inherited;
+    const uint8_t neg = ((arg_bits(0) | arg_bits(1)) & const_neg) != 0
+                            ? (const_neg | const_neg_zero)
+                            : const_none;
+    // const_neg only tracks constants. A runtime operand such as minimum(x, 1) can still be -0.
+    return with_inherited(const_pos_zero | const_unit | neg);
+  }
+  case Op::POW:
+  case Op::LOG:
+  case Op::SQRT:
+  case Op::TANH:
+  case Op::ERF:
+  case Op::SIN:
+  case Op::COS:
+  case Op::ADD:
+  case Op::SUB:
+    return with_inherited(result_may_be_constant(node, arg_const) ? const_any : const_none);
+  default:
+    return inherited;
+  }
+}
+
 bool propagates_where_arm(Op op) {
   switch (op) {
   case Op::ADD:
@@ -130,7 +315,8 @@ bool propagates_where_arm(Op op) {
 }
 
 std::string elementwise_expression(const IOp &node, const std::vector<std::string> &args,
-                                   bool shield_add_sub = false) {
+                                   HelperUsage &used, bool shield_arithmetic = false,
+                                   bool bitwise_select = false) {
   auto call = [&](const char *function) {
     std::string text = std::string(function) + "(" + args[0];
     for (size_t i = 1; i < args.size(); i++)
@@ -140,23 +326,36 @@ std::string elementwise_expression(const IOp &node, const std::vector<std::strin
   switch (node.op) {
   case Op::ADD:
   case Op::SUB:
-    if (shield_add_sub)
+    if (shield_arithmetic)
       return safe_add_sub(node.op, args[0], args[1]);
     return call(node.op == Op::ADD ? "__fadd_rn" : "__fsub_rn");
   case Op::MUL:
+    if (shield_arithmetic)
+      return "__fmul_rn(" + shield_bits(args[0]) + ", " + args[1] + ")";
     return call("__fmul_rn");
-  case Op::DIV:
+  case Op::DIV: {
+    const std::string lhs = shield_arithmetic ? shield_bits(args[0]) : args[0];
     if (node.src[1]->op == Op::CONST)
-      return ConstantDivision::expression(args[0], std::get<float>(node.src[1]->arg));
-    return call("__fdiv_rn");
+      return ConstantDivision::expression(lhs, std::get<float>(node.src[1]->arg));
+    return "__fdiv_rn(" + lhs + ", " + args[1] + ")";
+  }
   case Op::MINIMUM:
   case Op::MAXIMUM:
+    if (bitwise_select) {
+      used.select = true;
+      return "intellect_select(" + keeps_left(node.op, args[0], args[1]) + ", " + args[0] + ", " +
+             args[1] + ")";
+    }
     return keeps_left(node.op, args[0], args[1]) + " ? " + args[0] + " : " + args[1];
   case Op::CMPLT:
   case Op::CMPEQ:
     return "(" + args[0] + (node.op == Op::CMPLT ? " < " : " == ") + args[1] +
            ") ? __uint_as_float(0x3f800000u) : __uint_as_float(0u)";
   case Op::WHERE:
+    if (bitwise_select) {
+      used.select = true;
+      return "intellect_select(" + args[0] + " != 0.0f, " + args[1] + ", " + args[2] + ")";
+    }
     return "(" + args[0] + " != 0.0f) ? " + args[1] + " : " + args[2];
   case Op::EXP:
     return call("expf");
@@ -165,7 +364,8 @@ std::string elementwise_expression(const IOp &node, const std::vector<std::strin
   case Op::SQRT:
     return call("__fsqrt_rn");
   case Op::ABS:
-    return call("fabsf");
+    used.abs = true;
+    return call("intellect_abs");
   case Op::TANH:
     return call("tanhf");
   case Op::ERF:
@@ -205,19 +405,37 @@ Names bind_externals(const Linearizer &lin, const KernelInfo &info,
 }
 
 using MaybeConst = std::unordered_set<int>;
+using KnownBits = std::unordered_map<int, uint8_t>;
 
 bool maybe_const(const MaybeConst &known, const IOpPtr &node) {
   return node->op == Op::CONST || known.count(node->id);
 }
 
+uint8_t known_bits(const KnownBits &bits, const IOpPtr &node) {
+  if (node->op == Op::CONST)
+    return literal_const_bits(*node);
+  if (auto found = bits.find(node->id); found != bits.end())
+    return found->second;
+  return const_none;
+}
+
 template <class Emit>
-void emit_instruction(const IOp &u, Names &names, MaybeConst &known, Emit &emit,
+void emit_instruction(const IOp &u, Names &names, MaybeConst &known, KnownBits &bits,
+                      const MaybeConst &in_where_arm, HelperUsage &used, Emit &emit,
                       bool force_shield = false) {
   auto val = [&](const IOpPtr &s) -> const std::string & { return names.at(s->id); };
   auto arg_const = [&](size_t i) { return maybe_const(known, u.src[i]); };
+  auto bits_of = [&](const IOpPtr &s) { return known_bits(bits, s); };
+  auto arg_bits = [&](size_t i) { return bits_of(u.src[i]); };
+  auto in_arm = [&](const IOp &n) { return in_where_arm.count(n.id) != 0; };
   const bool constant = result_may_be_constant(u, arg_const);
+  const uint8_t out_bits = result_const_bits(u, arg_bits, arg_const);
+  const bool bitwise = needs_bitwise_select(u, bits_of, in_arm);
+  const bool shield = needs_arithmetic_shield(u, bits_of, arg_const, constant, force_shield);
   if (constant)
     known.insert(u.id);
+  if (out_bits)
+    bits[u.id] = out_bits;
   const std::string name = "v" + std::to_string(u.id);
   switch (u.op) {
   case Op::CONST:
@@ -262,6 +480,10 @@ void emit_instruction(const IOp &u, Names &names, MaybeConst &known, Emit &emit,
       known.insert(u.src[0]->id);
     else
       known.erase(u.src[0]->id);
+    if (const uint8_t written = arg_bits(1))
+      bits[u.src[0]->id] = written;
+    else
+      bits.erase(u.src[0]->id);
     emit(val(u.src[0]), " = ", val(u.src[1]), ";");
     return;
   case Op::RAND:
@@ -273,7 +495,8 @@ void emit_instruction(const IOp &u, Names &names, MaybeConst &known, Emit &emit,
     std::vector<std::string> args;
     for (const auto &operand : u.src)
       args.push_back(val(operand));
-    emit("float ", name, " = ", elementwise_expression(u, args, constant || force_shield), ";");
+    emit("float ", name, " = ",
+         elementwise_expression(u, args, used, shield, bitwise), ";");
   }
   }
   names[u.id] = name;
@@ -400,7 +623,7 @@ void tree_combine(const std::string &acc, const std::string &at, Op op, int lane
 
 void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                    const StageDescriptor &stage,
-                   const std::string &entry_name, CudaText &out,
+                   const std::string &entry_name, HelperUsage &used, CudaText &out,
                    const StageSchedule &schedule = {}) {
   size_t indent_level = 1;
   auto emit = [&](const auto &...parts) {
@@ -460,6 +683,7 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   auto val = [&](const IOpPtr &u) -> const std::string & { return val_map.at(u->id); };
   const auto arms = arms_inside_selects(lin, stage);
   MaybeConst known, const_buffers, in_where_arm;
+  KnownBits bits, buffer_bits;
   for (size_t pos = stage.instruction_end; pos-- > stage.instruction_begin;) {
     const IOp &u = *lin.iops[pos];
     if (u.op == Op::WHERE) {
@@ -474,12 +698,18 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
   for (size_t pos = stage.instruction_begin; pos < stage.instruction_end; pos++) {
     const auto &u = lin.iops[pos];
     if (arms.count(u.get())) {
-      const bool constant =
-          result_may_be_constant(*u, [&](size_t i) { return maybe_const(known, u->src[i]); });
+      auto arg_const = [&](size_t i) { return maybe_const(known, u->src[i]); };
+      auto bits_of = [&](const IOpPtr &s) { return known_bits(bits, s); };
+      auto arg_bits = [&](size_t i) { return bits_of(u->src[i]); };
+      const bool in_arm = in_where_arm.count(u->id) != 0;
+      const bool constant = result_may_be_constant(*u, arg_const);
       if (constant)
         known.insert(u->id);
-      val_map[u->id] = elementwise_expression(*u, {val(u->src[0]), val(u->src[1])},
-                                              constant || in_where_arm.count(u->id) != 0);
+      if (const uint8_t out_bits = result_const_bits(*u, arg_bits, arg_const))
+        bits[u->id] = out_bits;
+      val_map[u->id] = elementwise_expression(
+          *u, {val(u->src[0]), val(u->src[1])}, used,
+          needs_arithmetic_shield(*u, bits_of, arg_const, constant, in_arm));
       continue;
     }
     std::string id = std::to_string(u->id);
@@ -548,20 +778,27 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
                 std::to_string(std::get<int>(u->src[k]->arg));
       emit(when.empty() ? "" : "if (" + when + ") ", val(u->src[0]), "[", val(u->src[1]),
            "] = ", val(u->src[2]), ";");
-      if (maybe_const(known, u->src[2]))
+      if (maybe_const(known, u->src[2])) {
         const_buffers.insert(u->src[0]->id);
+        buffer_bits[u->src[0]->id] |= known_bits(bits, u->src[2]) & ~const_non_neg_zero;
+      }
       break;
     }
     case Op::LOAD:
       if (u->src[0]->op == Op::DEFINE_GLOBAL) {
-        emit("float ", name, " = ",
-             global_read(info, static_cast<size_t>(std::get<int>(u->src[0]->arg)), val(u->src[1])), ";");
+        const size_t buf = static_cast<size_t>(std::get<int>(u->src[0]->arg));
+        emit("float ", name, " = ", global_read(info, buf, val(u->src[1])), ";");
         val_map[u->id] = name;
+        if (info.storage[buf] == StorageType::U8 || info.storage[buf] == StorageType::U4)
+          bits[u->id] = const_narrow_int | const_non_neg_zero;
       } else {
-        emit_instruction(*u, val_map, known, emit);
+        emit_instruction(*u, val_map, known, bits, in_where_arm, used, emit);
       }
-      if (const_buffers.count(u->src[0]->id))
+      if (const_buffers.count(u->src[0]->id)) {
         known.insert(u->id);
+        bits[u->id] |= buffer_bits[u->src[0]->id];
+        bits[u->id] &= ~const_non_neg_zero;
+      }
       break;
     case Op::DEFINE_SHARED:
       val_map[u->id] = "(shared + " + std::to_string(shared_offset) + ")";
@@ -570,10 +807,11 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::BARRIER:
       emit("__syncthreads();");
       const_buffers.clear();
+      buffer_bits.clear();
       break;
     case Op::DEFINE_ACC:
     case Op::READ_ACC:
-      emit_instruction(*u, val_map, known, emit);
+      emit_instruction(*u, val_map, known, bits, in_where_arm, used, emit);
       if (tree && u == r.acc && tree_op != Op::ADD) {
         at = name + "_at";
         emit("int ", at, " = 0;");
@@ -584,15 +822,28 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::MAXIMUM:
       if (!at.empty() && u == r.update) {
         const std::string a = val(u->src[0]), b = val(u->src[1]);
+        auto arg_const = [&](size_t i) { return maybe_const(known, u->src[i]); };
+        auto bits_of = [&](const IOpPtr &s) { return known_bits(bits, s); };
+        auto in_arm = [&](const IOp &n) { return in_where_arm.count(n.id) != 0; };
+        const bool bitwise = needs_bitwise_select(*u, bits_of, in_arm);
         emit("const bool ", name, "_keep = ", keeps_left(u->op, a, b), ";");
-        emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
+        if (bitwise) {
+          used.select = true;
+          emit("float ", name, " = intellect_select(", name, "_keep, ", a, ", ", b, ");");
+        } else {
+          emit("float ", name, " = ", name, "_keep ? ", a, " : ", b, ";");
+        }
         emit("if (!", name, "_keep) ", at, " = ", val(r.loop), ";");
-        if (result_may_be_constant(*u, [&](size_t i) { return maybe_const(known, u->src[i]); }))
+        if (result_may_be_constant(*u, arg_const))
           known.insert(u->id);
+        if (const uint8_t out_bits =
+                result_const_bits(*u, [&](size_t i) { return bits_of(u->src[i]); }, arg_const))
+          bits[u->id] = out_bits;
         val_map[u->id] = name;
         break;
       }
-      emit_instruction(*u, val_map, known, emit, in_where_arm.count(u->id) != 0);
+      emit_instruction(*u, val_map, known, bits, in_where_arm, used, emit,
+                       in_where_arm.count(u->id) != 0);
       break;
     case Op::DEFINE_GLOBAL:
     case Op::ARRAY:
@@ -609,7 +860,8 @@ void scalar_stage(const Linearizer &lin, const KernelInfo &info,
     case Op::PAD:
       throw std::runtime_error("CUDA: unsupported stage instruction");
     default:
-      emit_instruction(*u, val_map, known, emit, in_where_arm.count(u->id) != 0);
+      emit_instruction(*u, val_map, known, bits, in_where_arm, used, emit,
+                       in_where_arm.count(u->id) != 0);
     }
   }
   indent_level = 0;
@@ -644,6 +896,17 @@ void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePl
                     w = std::to_string(split.width) + "ull", n = std::to_string(count) + "ull",
                     j = std::to_string(split.per_lane);
   const std::string at = "column + 32ull * j", inside = "if (" + at + " < " + w + ")";
+  auto scatter_const_bits = [&](const IOpPtr &operand) {
+    if (!constant_operand(operand))
+      return const_none;
+    return literal_const_bits(operand->op == Op::CONST ? *operand : *operand->src[0]);
+  };
+  const uint8_t tb = scatter_const_bits(table), vb = scatter_const_bits(values);
+  const bool shield_scatter =
+      node.op != Op::SCATTER_ADD &&
+      (((tb & const_neg_zero) && (vb & const_unit)) ||
+       ((vb & const_neg_zero) && (tb & const_unit)));
+  const std::string init = scatter_operand(plan, info, table, "row * " + w + " + " + at);
   out << "extern \"C\" __global__ void " << launch.entry_name << "(";
   parameters(info, out);
   out << ") {\n"
@@ -656,7 +919,8 @@ void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePl
       << "#pragma unroll\n"
       << "  for (int j = 0; j < " << j << "; j++)\n"
       << "    " << inside << "\n"
-      << "      acc[j] = " << scatter_operand(plan, info, table, "row * " + w + " + " + at) << ";\n";
+      << "      acc[j] = " << (shield_scatter && (tb & const_neg_zero) ? shield_bits(init) : init)
+      << ";\n";
   if (count) {
     const std::string value = scatter_operand(plan, info, values, "(position + q) * " + w + " + " + at);
     out << "  const float k = __int2float_rn((int)(row % " << k << "));\n"
@@ -672,7 +936,8 @@ void scatter_stage(const KernelPlan &plan, const KernelInfo &info, const StagePl
         << "      for (int j = 0; j < " << j << "; j++)\n"
         << "        " << inside << "\n"
         << "          acc[j] = "
-        << (node.op != Op::SCATTER_ADD ? value
+        << (node.op != Op::SCATTER_ADD
+                ? (shield_scatter && (vb & const_neg_zero) ? shield_bits(value) : value)
             : constant_operand(table) && constant_operand(values)
                 ? safe_add_sub(Op::ADD, "acc[j]", value)
                 : "__fadd_rn(acc[j], " + value + ")")
@@ -719,7 +984,7 @@ void op_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &s
 
 void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &stage,
                const RowGroup &group, const std::unordered_set<const IOp *> &materialized,
-               const KernelLaunch &launch, CudaText &out) {
+               const KernelLaunch &launch, HelperUsage &used, CudaText &out) {
   const auto &shape = group.shape;
   const size_t rank = shape.size();
   auto per_row = shape;
@@ -778,6 +1043,7 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
   std::unordered_map<const IOp *, std::string> stats;
   std::unordered_map<const IOp *, std::string> names[2];
   std::unordered_set<const IOp *> constant[2];
+  std::unordered_map<const IOp *, uint8_t> const_bits[2];
   std::unordered_set<const IOp *> where_arm;
   std::vector<std::string> lines[2];
   size_t next = 0;
@@ -842,27 +1108,45 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
         const auto source = materialized.count(node.get()) || node->op == Op::ARRAY
                                 ? StridedView{node, contiguous_strides(node->shape)}
                                 : *strided_view(node);
-        value = global_read(info, buffer_index(plan, source.source),
-                            index(node->shape, source.strides, scope));
+        const size_t buf = buffer_index(plan, source.source);
+        value = global_read(info, buf, index(node->shape, source.strides, scope));
+        if (info.storage[buf] == StorageType::U8 || info.storage[buf] == StorageType::U4)
+          const_bits[scope][node.get()] = const_narrow_int | const_non_neg_zero;
       } else {
         std::vector<std::string> args;
         for (const auto &operand : node->src)
           args.push_back(*known(operand, scope_of(operand, scope)));
-        const bool maybe_constant = result_may_be_constant(*node, [&](size_t i) {
+        auto arg_const = [&](size_t i) {
           const IOpPtr &operand = node->src[i];
           return operand->op == Op::CONST ||
                  constant[scope_of(operand, scope)].count(operand.get()) != 0;
-        });
+        };
+        auto bits_of = [&](const IOpPtr &operand) -> uint8_t {
+          if (operand->op == Op::CONST)
+            return literal_const_bits(*operand);
+          const auto &table = const_bits[scope_of(operand, scope)];
+          if (auto found = table.find(operand.get()); found != table.end())
+            return found->second;
+          return const_none;
+        };
+        auto arg_bits = [&](size_t i) { return bits_of(node->src[i]); };
+        auto in_arm = [&](const IOp &n) { return where_arm.count(&n) != 0; };
+        const bool maybe_constant = result_may_be_constant(*node, arg_const);
+        const bool node_in_arm = in_arm(*node);
         if (maybe_constant)
           constant[scope].insert(node.get());
+        if (const uint8_t out_bits = result_const_bits(*node, arg_bits, arg_const))
+          const_bits[scope][node.get()] = out_bits;
         if (node->op == Op::RAND) {
           const auto at = index(node->shape, contiguous_strides(node->shape), scope);
           for (auto &line : rand_hash(name + "_h", args[0], at, *node))
             lines[scope].push_back(std::move(line));
           value = rand_value(name + "_h");
         } else {
-          value = elementwise_expression(*node, args,
-                                         maybe_constant || where_arm.count(node.get()) != 0);
+          value = elementwise_expression(
+              *node, args, used,
+              needs_arithmetic_shield(*node, bits_of, arg_const, maybe_constant, node_in_arm),
+              needs_bitwise_select(*node, bits_of, in_arm));
         }
       }
       lines[scope].push_back("const float " + name + " = " + value + ";");
@@ -874,6 +1158,7 @@ void row_stage(const KernelPlan &plan, const KernelInfo &info, const StagePlan &
     for (int scope : {0, 1}) {
       names[scope].clear();
       constant[scope].clear();
+      const_bits[scope].clear();
       lines[scope].clear();
     }
     where_arm.clear();
@@ -1022,24 +1307,31 @@ CudaCode generate_cuda(const KernelPlan &plan, const std::string &kernel_name) {
   std::unordered_set<const IOp *> materialized;
   for (const auto &stage : plan.stages)
     materialized.insert(stage.value.get());
-  CudaText text;
+  CudaText text, body;
   for (const auto &w : cuda_widenings)
     if (std::find(info.storage.begin(), info.storage.end(), w.storage) != info.storage.end())
       text << w.definition;
+  HelperUsage used;
   std::vector<std::string> sources;
   for (size_t emitted = 0; emitted < stages.size(); emitted++) {
     const auto &stage = *stages[emitted];
     const auto &launch = code.launches[emitted];
     if (stage.schedule.kind == ScheduleKind::CudaOp)
-      op_stage(plan, info, stage, launch, sources, text);
+      op_stage(plan, info, stage, launch, sources, body);
     else if (stage.schedule.kind == ScheduleKind::CudaTreeRow)
       row_stage(plan, info, stage, *groups[static_cast<size_t>(&stage - plan.stages.data())],
-                materialized, launch, text);
+                materialized, launch, used, body);
     else if (stage.schedule.kind == ScheduleKind::CudaScatter)
-      scatter_stage(plan, info, stage, launch, text);
+      scatter_stage(plan, info, stage, launch, body);
     else
-      scalar_stage(lin, info, lin.stage_specs[emitted], launch.entry_name, text, stage.schedule);
+      scalar_stage(lin, info, lin.stage_specs[emitted], launch.entry_name, used, body,
+                   stage.schedule);
   }
+  if (used.abs)
+    text << cuda_abs_definition;
+  if (used.select)
+    text << cuda_select_definition;
+  text << body.take();
   code.source = text.take();
   return code;
 }

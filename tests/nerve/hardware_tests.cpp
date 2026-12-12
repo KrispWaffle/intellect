@@ -84,6 +84,82 @@ static void numeric_corpus() {
   std::cout << "nerve numeric corpus: " << runs << " kernels, " << launches << " launches, " << reordered << " with reordered sums\n";
 }
 
+static void nan_and_signed_zero_comparisons() {
+  const float a = std::bit_cast<float>(0x3fd6e74au);
+  const float qnan = std::bit_cast<float>(0x7fc00000u);
+  const float nqnan = std::bit_cast<float>(0xffc00001u);
+  const float snan = std::bit_cast<float>(0x7f800001u);
+  const auto x = tensor({8}, {qnan, nqnan, snan, -0.0f, +0.0f, -1.0f, +1.0f, -5.0f});
+  const auto x4 = tensor({4}, {qnan, nqnan, +0.0f, -0.0f});
+  const auto finite_rows = tensor({2, 64}, std::vector<float>(128, 1.0f));
+  std::vector<float> nan_row_values(128, 2.0f);
+  nan_row_values[5] = qnan;
+  const auto nan_rows = tensor({2, 64}, nan_row_values);
+  const auto u8_rows = packed({2, 64}, StorageType::U8, std::vector<std::uint8_t>(128, 0));
+  const auto u8 = packed({8}, StorageType::U8, {0, 1, 2, 3, 0, 1, 2, 255});
+  const auto scatter_ids = tensor({8}, {0, 2, 4, 6, 8, 10, 12, 14});
+  const auto zero_rows = tensor({4, 8}, std::vector<float>(32, 0.0f));
+  const auto x_rows = tensor({4, 4}, {-1.0f, -2.0f, -3.0f, -4.0f, 1.0f, 2.0f, 3.0f, 4.0f,
+                                      -0.0f, +0.0f, -0.5f, 0.5f, qnan, -1.0f, 1.0f, 0.0f});
+  const auto k1 = maximum(tensor(1.0f), tensor(1.0f));
+  const auto doubled = minimum(x, tensor(1.0f)) * tensor(2.0f);
+  const auto halved = minimum(x, tensor(1.0f)) / tensor(2.0f);
+  const std::vector<std::pair<std::string, TensorPtr>> cases = {
+      {"minimum(-a, abs(x))", minimum(tensor(-a), abs(x))},
+      {"minimum(abs(x), +0)", minimum(abs(x), tensor(0.0f))},
+      {"less(-a, abs(x))", less(tensor(-a), abs(x))},
+      {"min(pad(abs(x), -a))", min(pad(abs(x4), {{1, 0}}, -a))},
+      {"row minimum(-a, abs(x))", (finite_rows - sum(finite_rows, {1}, true)) + minimum(tensor(-a), abs(nan_rows))},
+      {"row where(u8, u8 - sum, maximum(u8, -0))",
+       where(u8_rows, u8_rows - sum(u8_rows, {1}, true), maximum(u8_rows, tensor(-0.0f)))},
+      {"where(less(x, 0), 1, -0)", where(less(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f))},
+      {"where(less(x, +0), x, +0)", where(less(x, tensor(0.0f)), x, tensor(0.0f))},
+      {"where after minimum * 2", where(less(doubled, tensor(0.0f)), doubled, tensor(0.0f))},
+      {"reciprocal of where after minimum / 2",
+       tensor(1.0f) / where(less(halved, tensor(0.0f)), halved, tensor(0.0f))},
+      {"where(less(x, -0), x, +0)", where(less(x, tensor(-0.0f)), x, tensor(0.0f))},
+      {"where(less(x, less(x, x)), x, +0)", where(less(x, less(x, x)), x, tensor(0.0f))},
+      {"where(less(x, minimum(+0, u8)), x, +0)", where(less(x, minimum(tensor(0.0f), u8)), x, tensor(0.0f))},
+      {"where(less(minimum(u8, -0), x), x, -0)", where(less(minimum(u8, tensor(-0.0f)), x), x, tensor(-0.0f))},
+      {"where(less(x, relu(x)), x, +0)", where(less(x, relu(x)), x, tensor(0.0f))},
+      {"where(equal(u8, 2), u8 * -0.5, -0)", where(equal(u8, tensor(2.0f)), u8 * tensor(-0.5f), tensor(-0.0f))},
+      {"scatter(-0, ids, -1)", scatter(expand(tensor(-0.0f), {64, 64}), scatter_ids, expand(tensor(-1.0f), {8, 64}))},
+      {"where(minimum(less(x, +0), 2), x, +0)",
+       where(minimum(less(x, tensor(0.0f)), tensor(2.0f)), x, tensor(0.0f))},
+      {"where(where(1, less(x, +0), +0), x, +0)",
+       where(where(tensor(1.0f), less(x, tensor(0.0f)), tensor(0.0f)), x, tensor(0.0f))},
+      {"where(1 * -1, -less(x, +0), 0 * -1)",
+       where(tensor(1.0f) * tensor(-1.0f), -less(x, tensor(0.0f)), tensor(0.0f) * tensor(-1.0f))},
+      {"where(1 * -1, -equal(x, +0), 0 * -1)",
+       where(tensor(1.0f) * tensor(-1.0f), -equal(x, tensor(0.0f)), tensor(0.0f) * tensor(-1.0f))},
+      {"max(where(mask, 1, 1 * -0))", max(where(zero_rows, tensor(1.0f), tensor(1.0f) * tensor(-0.0f)), {1})},
+      {"max(1 / where(x < 0, k1 * -0, k1))",
+       max(tensor(1.0f) / where(less(x_rows, tensor(0.0f)), k1 * tensor(-0.0f), k1), {1})},
+      {"minimum(where(less(x, 0), -0, 5), 1)",
+       minimum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(5.0f)), tensor(1.0f))},
+  };
+  NerveOptions nerve;
+  nerve.context = shared_context();
+  for (const auto &[name, expr] : cases) {
+    for (bool optimize : {false, true}) {
+      CompileOptions c;
+      c.backend = Backend::C;
+      c.graph.emplace();
+      c.graph->optimize = optimize;
+      const auto reference = Kernel::compile(expr, c).run();
+      for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+        GenerateOptions go{genType::CUDA};
+        go.optimize = optimize;
+        go.schedule = mode;
+        const auto actual = NerveKernel::compile(generate(expr, go), nerve).run();
+        equal_bits(actual, reference,
+                   "nerve " + name + (optimize ? " opt" : " unopt") +
+                       (mode == ScheduleMode::Baseline ? " baseline" : " default"));
+      }
+    }
+  }
+}
+
 static void large_graphs_match_cuda() {
   HostRandom rng(20261116);
   auto input = [&](std::vector<int> shape) {
@@ -1906,6 +1982,7 @@ int main(int argc, char **argv) {
     host_visible_values();
     chained_stages_see_previous_stage_writes();
     numeric_corpus();
+    nan_and_signed_zero_comparisons();
     large_graphs_match_cuda();
     many_pointer_arguments();
     contexts_release();

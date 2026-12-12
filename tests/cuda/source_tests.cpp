@@ -12,6 +12,7 @@
 #include "support/cuda_ops.hpp"
 #include "support/schedule_cases.hpp"
 #include <bit>
+#include <cfenv>
 #include <climits>
 #include <functional>
 #include <iostream>
@@ -175,6 +176,142 @@ static void constant_tie_sources() {
   check(shielded(chain.source), "the stage chain shields constant arithmetic");
   check(cuda_detail::prepare_cuda_access(chain, {.reuse_scratch = true})->verified_access(),
         "shielded constant arithmetic keeps verified buffer access");
+}
+static void nan_and_signed_zero_sources() {
+  const auto x = tensor({2, 3}, {1, 2, 3, 4, 5, 6}), y = tensor({2, 3}, {6, 5, 4, 3, 2, 1});
+  const auto mask = tensor({2, 3}, {1, 0, 1, 0, 1, 0});
+  const auto u8 = packed({4}, StorageType::U8, {0, 1, 100, 255});
+  const auto rows = tensor({2, 64}, std::vector<float>(128, 1.0f));
+  const auto img = tensor({1, 2, 8, 8}, std::vector<float>(128, 0.5f));
+  const auto scatter_ids = tensor({4}, {0, 1, 2, 3});
+  const auto scatter_vals = tensor({4, 8}, std::vector<float>(32, 1.0f));
+  const auto a = tensor(std::bit_cast<float>(0x3fd6e74au));
+  const auto k1 = maximum(tensor(1.0f), tensor(1.0f));
+  const auto doubled = minimum(x, tensor(1.0f)) * tensor(2.0f);
+  const auto halved = minimum(x, tensor(1.0f)) / tensor(2.0f);
+
+#ifdef FE_INVALID
+  const auto with_snan = maximum(x, tensor(std::bit_cast<float>(0x7f800001u)));
+  std::feclearexcept(FE_INVALID);
+  const auto snan_source = generate(with_snan, {genType::CUDA}).source;
+  check(std::fetestexcept(FE_INVALID) == 0, "generating maximum(x, sNaN) must not raise FE_INVALID");
+  check(snan_source.find("0x7f800001u") != std::string::npos, "maximum preserves the signaling NaN literal");
+#endif
+
+  for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
+    GenerateOptions cuda{genType::CUDA};
+    cuda.schedule = mode;
+    for (const auto &[name, root] :
+         {std::pair{"minimum(-a, abs(x))", minimum(-a, abs(x))},
+          {"less(-a, abs(x))", less(-a, abs(x))},
+          {"row stage abs", (rows - sum(rows, {1}, true)) + minimum(-a, abs(rows))}}) {
+      const auto gen = generate(root, cuda);
+      check(gen.source.find("fabsf(") == std::string::npos &&
+                gen.source.find("intellect_abs(") != std::string::npos,
+            std::string(name) + " avoids PTX abs.f32");
+      check(gen.source.find("intellect_select(") == std::string::npos,
+            std::string(name) + " keeps direct select for non-zero constants");
+      check(cuda_detail::prepare_cuda_access(gen, {.reuse_scratch = true})->verified_access(),
+            std::string(name) + " keeps verified buffer access");
+    }
+    for (const auto &[name, root] :
+         {std::pair{"x + y", x + y},
+          {"relu(x)", relu(x)},
+          {"clamp(x, 0, 1)", minimum(maximum(x, tensor(0.0f)), tensor(1.0f))},
+          {"minimum(x, y)", minimum(x, y)},
+          {"where(mask, x, y)", where(mask, x, y)},
+          {"leaky_relu(x)", nn::leaky_relu(x)},
+          {"pad(x, +0)", pad(x, {{1, 1}, {0, 0}}, 0.0f)},
+          {"pad(x, -0)", pad(x, {{1, 1}, {0, 0}}, -0.0f)},
+          {"concat(x, y)", concat({x, y}, 0)},
+          {"cumsum(x)", cumsum(x, 0)},
+          {"max_pool2d(3,1,0)", nn::max_pool2d(img, 3, 1, 0)},
+          {"max_pool2d(3,1,1)", nn::max_pool2d(img, 3, 1, 1)},
+          {"max_pool2d(relu)", nn::max_pool2d(relu(img), 3, 1, 1)},
+          {"relu(max_pool2d)", relu(nn::max_pool2d(img, 3, 1, 1))},
+          {"relu(pad(x, +0))", relu(pad(x, {{1, 1}, {0, 0}}, 0.0f))},
+          {"argmax", argmax(rows, 1)},
+          {"walked scatter_add",
+           scatter_add(expand(tensor(0.0f), {8192, 8}), scatter_ids, scatter_vals)}}) {
+      const auto source = generate(root, cuda).source;
+      check(source.find("intellect_abs(") == std::string::npos &&
+                source.find("intellect_select(") == std::string::npos,
+            std::string(name) + " emits neither abs nor bitwise select helper");
+    }
+    auto deep_lt = less(x, tensor(0.0f));
+    for (int i = 0; i < 8; ++i)
+      deep_lt = equal(deep_lt, tensor(0.0f));
+    for (const auto &[name, root] :
+         {std::pair{"maximum(u8, -0)", maximum(u8, tensor(-0.0f))},
+          {"where(x, 1, -0)", where(x, tensor(1.0f), tensor(-0.0f))},
+          {"where(less(x, +0), x, +0)", where(less(x, tensor(0.0f)), x, tensor(0.0f))},
+          {"where after minimum * 2", where(less(doubled, tensor(0.0f)), doubled, tensor(0.0f))},
+          {"where after minimum / 2", where(less(halved, tensor(0.0f)), halved, tensor(0.0f))},
+          {"where(less(x, -0), x, +0)", where(less(x, tensor(-0.0f)), x, tensor(0.0f))},
+          {"where(!!less(x, +0), x, +0)",
+           where(equal(equal(less(x, tensor(0.0f)), tensor(0.0f)), tensor(0.0f)), x, tensor(0.0f))},
+          {"where(equal^8(less(x, +0), +0), x, +0)", where(deep_lt, x, tensor(0.0f))},
+          {"where(minimum(less(x, +0), 2), x, +0)",
+           where(minimum(less(x, tensor(0.0f)), tensor(2.0f)), x, tensor(0.0f))},
+          {"where(where(1, less(x, +0), +0), x, +0)",
+           where(where(tensor(1.0f), less(x, tensor(0.0f)), tensor(0.0f)), x, tensor(0.0f))},
+          {"where(pow(less(x, +0), 2), x, +0)",
+           where(pow(less(x, tensor(0.0f)), tensor(2.0f)), x, tensor(0.0f))},
+          {"where(less(2.5, where(less(x, +0), 3, 2)), x, +0)",
+           where(less(tensor(2.5f), where(less(x, tensor(0.0f)), tensor(3.0f), tensor(2.0f))), x,
+                 tensor(0.0f))},
+          {"where(less(x, less(x, x)), x, +0)", where(less(x, less(x, x)), x, tensor(0.0f))},
+          {"where(less(x, relu(x)), x, +0)", where(less(x, relu(x)), x, tensor(0.0f))},
+          {"where(less(u8, minimum(+0, u8)), u8, -0)",
+           where(less(u8, minimum(tensor(0.0f), u8)), u8, tensor(-0.0f))},
+          {"where(equal(u8, 2), u8 * -0.5, -0)",
+           where(equal(u8, tensor(2.0f)), u8 * tensor(-0.5f), tensor(-0.0f))},
+          {"where(less(0.5, equal(u8, 1)), -u8, -0)",
+           where(less(tensor(0.5f), equal(u8, tensor(1.0f))), -u8, tensor(-0.0f))},
+          {"minimum(where(x<0, -0, 5), 1)",
+           minimum(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(5.0f)), tensor(1.0f))},
+          {"row stage where(x, 1, -0)",
+           (rows - sum(rows, {1}, true)) + where(rows, tensor(1.0f), tensor(-0.0f))},
+          {"inlined where loop arm",
+           max(tensor(1.0f) / where(less(rows, tensor(0.0f)), k1 * tensor(-0.0f), k1), {1})}}) {
+      const auto gen = generate(root, cuda);
+      check(gen.source.find("intellect_select(") != std::string::npos,
+            std::string(name) + " uses bitwise select");
+      check(cuda_detail::prepare_cuda_access(gen, {.reuse_scratch = true})->verified_access(),
+            std::string(name) + " keeps verified buffer access");
+    }
+    if (mode == ScheduleMode::Default) {
+      const auto ids8 = tensor({8}, {0, 2, 4, 6, 8, 10, 12, 14});
+      for (const auto &[name, table_v, val_v] :
+           {std::tuple{"scatter(-0, -1)", -0.0f, -1.0f}, {"scatter(-1, -0)", -1.0f, -0.0f}}) {
+        const auto gen = generate(
+            scatter(expand(tensor(table_v), {64, 64}), ids8, expand(tensor(val_v), {8, 64})), cuda);
+        check(gen.launches.at(0).schedule.kind == ScheduleKind::CudaScatter &&
+                  gen.source.find("gridDim.y") != std::string::npos,
+              std::string(name) + " shields -0 constant in scatter stage");
+      }
+      const auto plain_scatter = generate(
+          scatter(expand(tensor(0.0f), {64, 64}), ids8, expand(tensor(1.0f), {8, 64})), cuda);
+      check(plain_scatter.launches.at(0).schedule.kind == ScheduleKind::CudaScatter &&
+                plain_scatter.source.find("gridDim.y") == std::string::npos &&
+                plain_scatter.source.find("intellect_select(") == std::string::npos,
+            "scatter(+0, 1) emits no shield or bitwise select");
+    }
+    GenerateOptions unopt = cuda;
+    unopt.optimize = false;
+    const auto inlined = generate(
+        max(where(rows, tensor(1.0f), tensor(1.0f) * tensor(-0.0f)), {1}), unopt);
+    check(inlined.source.find("intellect_select(") != std::string::npos &&
+              inlined.source.find("!= 0.0f) ?") == std::string::npos,
+          "unoptimized inlined where loop arm keeps bitwise select");
+    const auto neg_mask = generate(
+        where(tensor(1.0f) * tensor(-1.0f), -less(x, tensor(0.0f)), tensor(0.0f) * tensor(-1.0f)),
+        unopt);
+    check(neg_mask.source.find("__fmul_rn(__uint_as_float(__float_as_uint(") != std::string::npos,
+          "negated comparison mask shields negative multiply");
+    const auto empty = generate(minimum(-a, abs(zeros({0}))), cuda);
+    check(empty.launches.empty() && empty.source.empty(), "empty minimum(-a, abs(empty)) emits no launches");
+  }
 }
 static void scheduled_sources() {
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default})
@@ -786,6 +923,7 @@ int main() {
 #endif
     scratch_reuse_qualifiers();
     constant_tie_sources();
+    nan_and_signed_zero_sources();
     scheduled_sources();
     reduction_sources();
     row_sources();
