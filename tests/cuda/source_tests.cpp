@@ -12,6 +12,7 @@
 #include "support/cuda_ops.hpp"
 #include "support/schedule_cases.hpp"
 #include <bit>
+#include <cfenv>
 #include <climits>
 #include <functional>
 #include <iostream>
@@ -186,6 +187,16 @@ static void nan_and_signed_zero_sources() {
   const auto scatter_vals = tensor({4, 8}, std::vector<float>(32, 1.0f));
   const auto a = tensor(std::bit_cast<float>(0x3fd6e74au));
   const auto k1 = maximum(tensor(1.0f), tensor(1.0f));
+  const auto doubled = minimum(x, tensor(1.0f)) * tensor(2.0f);
+  const auto halved = minimum(x, tensor(1.0f)) / tensor(2.0f);
+
+#ifdef FE_INVALID
+  const auto with_snan = maximum(x, tensor(std::bit_cast<float>(0x7f800001u)));
+  std::feclearexcept(FE_INVALID);
+  const auto snan_source = generate(with_snan, {genType::CUDA}).source;
+  check(std::fetestexcept(FE_INVALID) == 0, "generating maximum(x, sNaN) must not raise FE_INVALID");
+  check(snan_source.find("0x7f800001u") != std::string::npos, "maximum preserves the signaling NaN literal");
+#endif
 
   for (auto mode : {ScheduleMode::Baseline, ScheduleMode::Default}) {
     GenerateOptions cuda{genType::CUDA};
@@ -234,6 +245,8 @@ static void nan_and_signed_zero_sources() {
          {std::pair{"maximum(u8, -0)", maximum(u8, tensor(-0.0f))},
           {"where(x, 1, -0)", where(x, tensor(1.0f), tensor(-0.0f))},
           {"where(less(x, +0), x, +0)", where(less(x, tensor(0.0f)), x, tensor(0.0f))},
+          {"where after minimum * 2", where(less(doubled, tensor(0.0f)), doubled, tensor(0.0f))},
+          {"where after minimum / 2", where(less(halved, tensor(0.0f)), halved, tensor(0.0f))},
           {"where(less(x, -0), x, +0)", where(less(x, tensor(-0.0f)), x, tensor(0.0f))},
           {"where(!!less(x, +0), x, +0)",
            where(equal(equal(less(x, tensor(0.0f)), tensor(0.0f)), tensor(0.0f)), x, tensor(0.0f))},

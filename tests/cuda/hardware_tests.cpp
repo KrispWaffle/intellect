@@ -368,6 +368,12 @@ public:
       same(where(less(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f)), optimize, "where(less(x, 0), 1, -0)");
       same(where(less(x, tensor(0.0f)), tensor(-0.0f), tensor(1.0f)), optimize, "where(less(x, 0), -0, 1)");
       same(where(less(x, tensor(0.0f)), x, tensor(0.0f)), optimize, "where(less(x, +0), x, +0)");
+      const auto doubled = minimum(x, tensor(1.0f)) * tensor(2.0f);
+      const auto halved = minimum(x, tensor(1.0f)) / tensor(2.0f);
+      same(where(less(doubled, tensor(0.0f)), doubled, tensor(0.0f)), optimize,
+           "where after minimum * 2");
+      same(tensor(1.0f) / where(less(halved, tensor(0.0f)), halved, tensor(0.0f)), optimize,
+           "reciprocal of where after minimum / 2");
       same(where(less(x, tensor(-0.0f)), x, tensor(0.0f)), optimize, "where(less(x, -0), x, +0)");
       same(where(less(x, tensor(0.0f)), tensor(0.0f), x), optimize, "where(less(x, +0), +0, x)");
       same(where(less(tensor(0.0f), x), x, tensor(-0.0f)), optimize, "where(less(+0, x), x, -0)");

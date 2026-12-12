@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <bit>
 #include <climits>
-#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
@@ -245,11 +244,10 @@ uint8_t result_const_bits(const IOp &node, ArgBits &&arg_bits, IsConst &&arg_con
   }
   case Op::MAXIMUM: {
     const uint8_t b0 = arg_bits(0), b1 = arg_bits(1);
-    bool rhs_non_neg = false;
-    if (node.src[1]->op == Op::CONST && node.src[1]->dtype == Dtype::FLOAT) {
-      const float val = std::get<float>(node.src[1]->arg);
-      rhs_non_neg = !std::isnan(val) && (float_bits(val) & 0x80000000u) == 0;
-    }
+    // Compare the encodings from +0 through +inf so a signaling NaN cannot raise FE_INVALID.
+    const auto &rhs = node.src[1];
+    const bool rhs_non_neg = rhs->op == Op::CONST && rhs->dtype == Dtype::FLOAT &&
+                             float_bits(std::get<float>(rhs->arg)) <= 0x7f800000u;
     const uint8_t nnz = ((b0 & b1 & const_non_neg_zero) || rhs_non_neg) ? const_non_neg_zero
                                                                         : const_none;
     return with_inherited(((b0 | b1) & ~const_non_neg_zero) | nnz);
@@ -270,8 +268,8 @@ uint8_t result_const_bits(const IOp &node, ArgBits &&arg_bits, IsConst &&arg_con
     const uint8_t neg = ((arg_bits(0) | arg_bits(1)) & const_neg) != 0
                             ? (const_neg | const_neg_zero)
                             : const_none;
-    const uint8_t nnz = neg == 0 ? const_non_neg_zero : const_none;
-    return with_inherited(const_pos_zero | const_unit | neg | nnz);
+    // const_neg only tracks constants. A runtime operand such as minimum(x, 1) can still be -0.
+    return with_inherited(const_pos_zero | const_unit | neg);
   }
   case Op::POW:
   case Op::LOG:

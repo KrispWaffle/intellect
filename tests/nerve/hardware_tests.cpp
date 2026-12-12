@@ -102,6 +102,8 @@ static void nan_and_signed_zero_comparisons() {
   const auto x_rows = tensor({4, 4}, {-1.0f, -2.0f, -3.0f, -4.0f, 1.0f, 2.0f, 3.0f, 4.0f,
                                       -0.0f, +0.0f, -0.5f, 0.5f, qnan, -1.0f, 1.0f, 0.0f});
   const auto k1 = maximum(tensor(1.0f), tensor(1.0f));
+  const auto doubled = minimum(x, tensor(1.0f)) * tensor(2.0f);
+  const auto halved = minimum(x, tensor(1.0f)) / tensor(2.0f);
   const std::vector<std::pair<std::string, TensorPtr>> cases = {
       {"minimum(-a, abs(x))", minimum(tensor(-a), abs(x))},
       {"minimum(abs(x), +0)", minimum(abs(x), tensor(0.0f))},
@@ -112,6 +114,9 @@ static void nan_and_signed_zero_comparisons() {
        where(u8_rows, u8_rows - sum(u8_rows, {1}, true), maximum(u8_rows, tensor(-0.0f)))},
       {"where(less(x, 0), 1, -0)", where(less(x, tensor(0.0f)), tensor(1.0f), tensor(-0.0f))},
       {"where(less(x, +0), x, +0)", where(less(x, tensor(0.0f)), x, tensor(0.0f))},
+      {"where after minimum * 2", where(less(doubled, tensor(0.0f)), doubled, tensor(0.0f))},
+      {"reciprocal of where after minimum / 2",
+       tensor(1.0f) / where(less(halved, tensor(0.0f)), halved, tensor(0.0f))},
       {"where(less(x, -0), x, +0)", where(less(x, tensor(-0.0f)), x, tensor(0.0f))},
       {"where(less(x, less(x, x)), x, +0)", where(less(x, less(x, x)), x, tensor(0.0f))},
       {"where(less(x, minimum(+0, u8)), x, +0)", where(less(x, minimum(tensor(0.0f), u8)), x, tensor(0.0f))},
